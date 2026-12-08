@@ -1,0 +1,61 @@
+# OPSIONAL. Pakai ini hanya jika Anda ingin aplikasi + MySQL berada dalam
+# satu resource Coolify (Build Pack = Docker Compose). Kalau MySQL dibuat
+# sebagai resource Database terpisah, file ini tidak perlu di-upload.
+#
+# Env yang perlu diisi di Coolify:
+#   APP_DOMAIN=chat.goodworks.biz.id
+#   MYSQL_ROOT_PASSWORD=<acak kuat>
+#   MYSQL_DATABASE=db_wa_blast
+#   MYSQL_USER=chatloop
+#   MYSQL_PASSWORD=<acak kuat>
+#   JWT_SECRET=<openssl rand -hex 32>
+#   SUPERADMIN_USERNAME=superadmin
+#   SUPERADMIN_PASSWORD=<12-72 karakter>
+#   LICENSE_KEY=WA-XXXX-XXXX-XXXX-XXXX
+
+services:
+  chatloop:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SERVICE_FQDN_CHATLOOP_3030: ${APP_DOMAIN}
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: ${MYSQL_USER}
+      DB_PASS: ${MYSQL_PASSWORD}
+      DB_NAME: ${MYSQL_DATABASE}
+      JWT_SECRET: ${JWT_SECRET}
+      SUPERADMIN_USERNAME: ${SUPERADMIN_USERNAME:-superadmin}
+      SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD}
+      LICENSE_KEY: ${LICENSE_KEY}
+      TZ: Asia/Jakarta
+    volumes:
+      - chatloop-data:/app/data
+    expose:
+      - "3030"
+
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+volumes:
+  chatloop-data:
+  mysql-data:

@@ -1,0 +1,45 @@
+CONTOH STRUKTUR PENGETAHUAN AI
+Ganti bagian dalam kurung dengan data bisnis yang sudah dipastikan.
+Jangan menerbitkan contoh yang belum diisi.
+Dokumen ini bisa disalin ke Word/Google Docs, kemudian diekspor sebagai PDF.
+
+IDENTITAS DAN KONTAK
+Nama bisnis: [nama bisnis]
+Produk/layanan yang dijual: [daftar]
+Jam layanan CS: [hari, jam, zona waktu]
+Kontak resmi: [kontak yang boleh dibagikan kepada pelanggan]
+
+PRODUK: [NAMA PRODUK YANG JELAS]
+Harga: [nominal dan mata uang]
+Periode pembayaran: [sekali bayar/bulanan/tahunan]
+Isi paket: [daftar yang benar]
+Syarat penggunaan: [batasan yang berlaku]
+Berlaku mulai: [tanggal]
+Berlaku sampai: [tanggal, jika ada]
+
+CARA MEMBELI
+Langkah pemesanan: [langkah yang berlaku]
+Metode pembayaran: [metode yang tersedia]
+Proses pengiriman/akses: [proses yang bisa dipastikan]
+
+PERTANYAAN UMUM
+Pertanyaan: [pertanyaan pelanggan]
+Jawaban: [jawaban yang sudah dipastikan, sebutkan produk secara spesifik]
+
+KEBIJAKAN RETUR/REFUND
+Syarat: [syarat sebenarnya]
+Batas waktu: [batas waktu sebenarnya]
+Cara mengajukan: [langkah dan pihak yang memeriksa]
+Kebijakan umum boleh dijelaskan AI. Persetujuan kasus pribadi ditangani CS.
+
+PERLU DITANGANI CS
+- Pelanggan meminta berbicara dengan manusia.
+- Pengajuan refund, sengketa pembayaran, atau pengecualian kebijakan pribadi.
+- Keputusan yang belum diberi kewenangan kepada AI.
+- Informasi penting tetap tidak tersedia atau sumber saling bertentangan.
+
+CATATAN
+Pisahkan nama dan harga setiap produk agar tidak tertukar.
+Hindari memasukkan password, API key, atau data pribadi pelanggan.
+Setelah mengimpor, periksa teks per halaman dan terbitkan bahan yang benar.
+Uji pertanyaan biasa, pertanyaan lanjutan, dan permintaan pengalihan ke CS.

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  {{if .Busy}}<meta http-equiv="refresh" content="2">{{end}}
+  <title>ChatLoop</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #202824; background: #fff; color-scheme: light; }
+    body { margin: 0; padding: 40px 20px; }
+    main { max-width: 440px; margin: auto; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    p { line-height: 1.5; margin: 12px 0; }
+    label { display: block; font-size: 14px; font-weight: 600; margin: 16px 0 6px; }
+    input { box-sizing: border-box; width: 100%; font: inherit; padding: 10px 12px; border: 1px solid #a9b2ad; border-radius: 4px; }
+    input:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #187244; outline-offset: 3px; }
+    button, .button { display: inline-block; box-sizing: border-box; background: #187244; color: white; border: 1px solid #187244; border-radius: 4px; font: inherit; font-weight: 600; padding: 11px 16px; text-align: center; text-decoration: none; cursor: pointer; margin-top: 20px; }
+    .primary { width: 100%; }
+    .text-button { background: transparent; color: #536059; border: 0; padding: 8px 0; font-size: 14px; font-weight: 400; }
+    .muted, small { color: #536059; font-size: 14px; }
+    .error { color: #9e2929; border-left: 3px solid #bd3737; padding-left: 12px; }
+    .account { border-block: 1px solid #e3e7e4; padding: 12px 0; margin: 20px 0; }
+    details { margin-top: 24px; font-size: 14px; }
+    summary { cursor: pointer; color: #536059; }
+    a { color: #187244; }
+    footer { border-top: 1px solid #e3e7e4; margin-top: 28px; padding-top: 8px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ChatLoop</h1>
+    <p role="status">{{.Status}}</p>
+    {{if .Problem}}<p class="error" role="alert">{{.Problem}}</p>{{end}}
+
+    {{if .Configured}}
+      <div class="account">
+        <p>Username: <strong>{{.Username}}</strong></p>
+        <p class="muted">Gunakan password akun Anda untuk masuk.</p>
+        {{if .LicenseSaved}}<p class="muted">Lisensi tersimpan. Tidak perlu memasukkan key lagi.</p>{{end}}
+      </div>
+    {{end}}
+
+    {{if .Ready}}
+      <a class="button primary" href="{{.DashboardURL}}">Buka ChatLoop</a>
+    {{else if .Busy}}
+      <p class="muted">Mohon tunggu. ChatLoop akan terbuka setelah siap.</p>
+    {{else if .Configured}}
+      <form method="post" action="/retry">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="primary" type="submit">Coba buka ChatLoop</button>
+      </form>
+      <details {{if not .LicenseSaved}}open{{end}}>
+        <summary>Ganti lisensi</summary>
+        <p>Isi hanya jika Anda menerima key pengganti.</p>
+        <form method="post" action="/license">
+          <input type="hidden" name="csrf" value="{{.CSRF}}">
+          <label for="license">Key lisensi baru</label>
+          <input id="license" name="license" autocomplete="off" maxlength="128" required>
+          <button type="submit">Simpan dan buka</button>
+        </form>
+      </details>
+    {{else if .CanSetup}}
+      <p class="muted">Cukup isi sekali di komputer ini.</p>
+      <form method="post" action="/setup">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <label for="license">Key lisensi</label>
+        <input id="license" name="license" autocomplete="off" maxlength="128" value="{{.LicenseInput}}" required>
+        <label for="username">Username untuk login</label>
+        <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[A-Za-z0-9_.\-]{3,64}" minlength="3" maxlength="64" value="{{.Username}}" required>
+        <label for="password">Buat password</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required>
+        <label for="confirm">Ulangi password</label>
+        <input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="72" required>
+        <p class="muted">Password 12–72 karakter: huruf, angka, atau simbol ! @ . _ -. Simpan username dan password Anda.</p>
+        <button class="primary" type="submit">Simpan dan buka ChatLoop</button>
+      </form>
+    {{else}}
+      <form method="post" action="/retry">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="primary" type="submit">Coba lagi</button>
+      </form>
+    {{end}}
+
+    <details>
+      <summary>Bantuan</summary>
+      <p class="muted">Untuk membuka kembali, klik dua kali ChatLoop.exe. Data dan akun tetap tersimpan di komputer ini.</p>
+      <a href="/diagnostics?token={{.CSRF}}">Unduh laporan diagnostik</a>
+    </details>
+    <footer>
+      <form method="post" action="/stop">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="text-button" type="submit">Tutup ChatLoop</button>
+      </form>
+      <p class="muted">Biarkan ChatLoop berjalan agar jadwal dan balasan otomatis tetap aktif.</p>
+    </footer>
+  </main>
+</body>
+</html>

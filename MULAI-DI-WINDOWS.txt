@@ -1,0 +1,33 @@
+CHATLOOP — JALANKAN SOURCE DI WINDOWS 11 (X64)
+
+1. Pasang Node.js LTS untuk Windows x64 sekali saja:
+   https://nodejs.org/en/download
+
+2. Ekstrak seluruh ZIP ke folder baru, misalnya di Documents.
+
+3. Buka folder yang berisi package.json. Klik kanan di area kosong folder,
+   lalu pilih Open in Terminal. Bisa juga ketik cmd di kolom alamat folder.
+
+4. Ketik perintah ini di terminal, lalu tekan Enter:
+
+   npm.cmd start
+
+Tunggu persiapan pertama selesai. Halaman setup akan terbuka di browser.
+Masukkan lisensi dari member area, pilih username, lalu buat password.
+Tidak perlu memasang Go atau database sendiri.
+
+Untuk membuka lagi: jalankan npm.cmd start dari folder yang sama.
+Biarkan terminal terbuka; boleh diminimalkan.
+Untuk berhenti: pilih Tutup ChatLoop atau tekan Ctrl+C, lalu tunggu selesai.
+
+Data tersimpan di %LOCALAPPDATA%\ChatLoop. Jangan hapus folder data saat update.
+Perintah npm.cmd start bisa digunakan di PowerShell maupun Command Prompt.
+Jika npm.cmd belum dikenali, tutup seluruh Terminal setelah memasang Node.js,
+lalu buka lagi dari folder ini. Pengaturan Execution Policy tidak perlu diubah.
+
+Go tetap membuat program Windows lokal saat menjalankan source. Jika ada
+deteksi Windows Security, hentikan setup dan laporkan nama deteksinya.
+Pertahankan perlindungan antivirus tetap aktif.
+
+Panduan lengkap: docs/INSTALL-WINDOWS-SOURCE.md
+Instalasi lama dengan MySQL/XAMPP sendiri: docs/INSTALL-LOCAL.md

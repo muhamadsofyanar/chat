@@ -1,0 +1,32 @@
+{
+  "name": "whatsapp-blast-source",
+  "private": true,
+  "version": "1.11.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "description": "WA AI Assistant — launcher development lintas macOS/Windows/Linux",
+  "scripts": {
+    "start": "node scripts/start-member.mjs",
+    "dev": "node scripts/dev.mjs",
+    "dev:backend": "go run ./backend",
+    "dev:frontend": "npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173",
+    "build": "go build ./... && go vet ./backend/... && npm --prefix frontend run build",
+    "test": "node scripts/test-backend.mjs && npm run test:release",
+    "setup": "npm ci && go mod download && npm --prefix frontend ci",
+    "setup:env": "node scripts/setup-env.mjs",
+    "test:release": "node --test scripts/tests/*.test.mjs",
+    "release:exports": "node scripts/release/export.mjs",
+    "pack": "node scripts/pack-master.mjs",
+    "pack:member": "node scripts/pack-master.mjs",
+    "pack:master": "node scripts/pack-master.mjs",
+    "pack:windows-preview": "node scripts/build-member-windows.mjs",
+    "verify:windows-preview": "node scripts/verify-windows-preview.mjs",
+    "verify:member": "node scripts/verify-member.mjs",
+    "pack:linux": "node scripts/build-member-linux.mjs"
+  },
+  "dependencies": {
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1"
+  }
+}

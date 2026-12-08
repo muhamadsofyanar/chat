@@ -1,0 +1,9 @@
+{
+  "name": "chatloop-embedding-runtime",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "@huggingface/transformers": "4.3.1"
+  }
+}

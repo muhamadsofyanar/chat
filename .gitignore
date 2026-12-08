@@ -1,0 +1,74 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Databases & Runtime sessions
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+/data/*
+!/data/.gitkeep
+/backend/data/
+.license-machine-id
+
+# Private exports and keys (keep source migrations and public certificates)
+backup/
+backups/
+secrets/
+credentials/
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.bak
+*.dump
+/*.sql
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# Dependencies
+node_modules/
+source-runtime/
+*/node_modules/
+frontend/node_modules/
+
+# Build output & Distribution ZIPs
+dist/
+build/
+frontend/dist/
+/release-manifest.json
+backend/tmp/
+.tmp/
+*/.tmp/
+tmp/
+/wa-assistant
+/wa-assistant.exe
+/backend/wa-assistant
+/backend/wa-assistant.exe
+/backend/main
+/backend/main.exe
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
+
+# Internal dev notes
+AGENTS.md
+.idea/
+.vscode/
+.codex/
+.agents/
+.hermes/
+coverage/

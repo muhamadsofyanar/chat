@@ -1,0 +1,148 @@
+// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+
+package handlers
+
+import (
+	"wa-assistant/backend/database"
+	"wa-assistant/backend/models"
+	"wa-assistant/backend/services"
+
+	"github.com/gin-gonic/gin"
+)
+
+func GetNumberStatus(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	m := services.WA(id)
+	number, name := m.GetInfo()
+	qr, pairCode, pairError, ttl := "", "", "", 0
+	if workspacePermissions(c).Connect {
+		qr, pairCode, pairError, ttl = m.GetQR(), m.GetPairCode(), m.GetPairError(), m.GetQRTTL()
+	}
+	c.JSON(200, gin.H{
+		"status":     m.GetStatus(),
+		"inbox_sync": m.InboxStateSyncStatus(),
+		"qr":         qr,
+		"qr_ttl":     ttl,
+		"pair_code":  pairCode,
+		"pair_error": pairError,
+		"number":     number,
+		"name":       name,
+	})
+}
+
+// ConnectPairingNumber menyambungkan nomor lewat kode pairing (alternatif QR).
+func ConnectPairingNumber(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Phone string `json:"phone"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"error": "Format data tidak valid"})
+		return
+	}
+	phone := services.NormalizePhone(req.Phone)
+	if valid, _ := services.ValidatePhoneForWA(phone); !valid {
+		c.JSON(400, gin.H{"error": "Masukkan nomor WhatsApp yang valid, lengkap dengan kode negara."})
+		return
+	}
+	var a models.Agent
+	database.DB.First(&a, id)
+	status, err := services.WA(id).ConnectPairing(a.DeviceJID, phone)
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	logCSActivity(c, id, "", "connect", "Meminta kode penautan WhatsApp")
+	c.JSON(200, gin.H{"status": status})
+}
+
+func ConnectNumber(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	// Sesi WA selalu diizinkan — instalasi internal tanpa langganan.
+	var a models.Agent
+	database.DB.First(&a, id)
+	status, err := services.WA(id).Connect(a.DeviceJID)
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	logCSActivity(c, id, "", "connect", "Memulai koneksi WhatsApp")
+	c.JSON(200, gin.H{"status": status})
+}
+
+// CheckNumbersOnWA memvalidasi apakah nomor-nomor benar terdaftar di WhatsApp (pra-blast).
+func CheckNumbersOnWA(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Numbers []string `json:"numbers"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Numbers) == 0 {
+		c.JSON(400, gin.H{"error": "Daftar nomor wajib diisi"})
+		return
+	}
+	if len(req.Numbers) > 1000 {
+		c.JSON(400, gin.H{"error": "Maksimal 1000 nomor per pengecekan"})
+		return
+	}
+	if !services.WA(id).IsConnected() {
+		c.JSON(400, gin.H{"error": "WhatsApp belum tersambung"})
+		return
+	}
+	result, err := services.WA(id).CheckOnWhatsApp(req.Numbers)
+	if err != nil {
+		c.JSON(502, gin.H{"error": err.Error()})
+		return
+	}
+	registered := make([]string, 0, len(result))
+	notRegistered := make([]string, 0)
+	for num, isIn := range result {
+		if isIn {
+			registered = append(registered, num)
+		} else {
+			notRegistered = append(notRegistered, num)
+		}
+	}
+	c.JSON(200, gin.H{"data": gin.H{
+		"results":          result,
+		"registered":       registered,
+		"not_registered":   notRegistered,
+		"total":            len(result),
+		"registered_count": len(registered),
+	}})
+}
+
+// LogoutNumber memutus & menghapus sesi WhatsApp agent, lalu mengosongkan device tersimpan
+// supaya tidak auto-reconnect ke sesi lama. Untuk menyambung lagi perlu scan QR.
+func LogoutNumber(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	if err := services.WA(id).Logout(); err != nil {
+		c.JSON(502, gin.H{"error": "WhatsApp belum berhasil diputus. Coba lagi."})
+		return
+	}
+	var a models.Agent
+	if database.DB.First(&a, id).Error == nil {
+		if a.InboxOwnerNumber == "" {
+			a.InboxOwnerNumber = normalizedWhatsAppAccount(a.Number)
+		}
+		a.DeviceJID = ""
+		a.Number = ""
+		database.DB.Save(&a)
+	}
+	logCSActivity(c, id, "", "disconnect", "Memutus koneksi WhatsApp")
+	c.JSON(200, gin.H{"status": "disconnected"})
+}

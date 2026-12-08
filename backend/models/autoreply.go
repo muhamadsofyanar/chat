@@ -1,0 +1,18 @@
+// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+
+package models
+
+import "time"
+
+// AutoReply = aturan balasan instan berbasis kata kunci (tanpa AI). Dicek sebelum AI.
+type AutoReply struct {
+	ID        uint      `gorm:"primaryKey" json:"id"`
+	AgentID   uint      `gorm:"index;not null" json:"agent_id"`
+	Keywords  string    `gorm:"type:text" json:"keywords"`                  // dipisah koma
+	MatchType string    `gorm:"size:16;default:contains" json:"match_type"` // contains, exact, prefix
+	Reply     string    `gorm:"type:text" json:"reply"`
+	Enabled   bool      `gorm:"not null;default:true" json:"enabled"`
+	SortOrder int       `gorm:"not null;default:0" json:"sort_order"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}

@@ -125,6 +125,22 @@ func main() {
 	handlers.StartLoginThrottleSweeper()
 
 	r := gin.Default()
+	if config.Env("APP_ENV", "development") == "production" {
+		// Do not trust arbitrary forwarded client IP headers.
+		if err := r.SetTrustedProxies(nil); err != nil {
+			log.Fatal(err)
+		}
+	}
+	r.GET("/healthz", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancel()
+		db, err := database.DB.DB()
+		if err != nil || db.PingContext(ctx) != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
 	maxRequestMB := config.EnvInt("MAX_REQUEST_MB", 64)
 
 	registerFrontendRoutes(r, config.Env("STATIC_DIR", "frontend/dist"))

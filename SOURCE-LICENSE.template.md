@@ -5,7 +5,7 @@ pada manifest dari NgertiKode.id untuk operasional bisnisnya sendiri. Pemilik
 lisensi boleh memasang dan memodifikasi source code sesuai kebutuhan bisnisnya.
 
 ```text
-License Key: WA-K2ZY-J7N3-REGS-AYR3
+License Key: [LICENSE_KEY disimpan di environment runtime]
 Licensed To: Muhamad Sofyan
 Licensed Email: mhmdsofyan88@gmail.com
 Order / Invoice: INV-20261208104107-7A396C1D80

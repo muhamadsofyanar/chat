@@ -4,7 +4,7 @@ Salinan source code ini hanya boleh digunakan oleh pemilik lisensi resmi yang te
 
 ```text
 License ID: 167560
-License Key: WA-K2ZY-J7N3-REGS-AYR3
+License Key: [LICENSE_KEY disimpan di environment runtime]
 Licensed To: Muhamad Sofyan
 Licensed Email: mhmdsofyan88@gmail.com
 Order / Invoice: INV-20261208104107-7A396C1D80

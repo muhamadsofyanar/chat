@@ -3429,6 +3429,9 @@ func (w *waInstance) VerifyBroadcastGroup(ctx context.Context, groupJID string) 
 	selfPN, selfLID := client.Store.ID.User, client.Store.LID.User
 	for _, p := range info.Participants {
 		if (selfPN != "" && (p.JID.User == selfPN || p.PhoneNumber.User == selfPN)) || (selfLID != "" && (p.JID.User == selfLID || p.LID.User == selfLID)) {
+			if info.IsAnnounce && !p.IsAdmin && !p.IsSuperAdmin {
+				return fmt.Errorf("grup hanya mengizinkan admin mengirim pesan")
+			}
 			return nil
 		}
 	}

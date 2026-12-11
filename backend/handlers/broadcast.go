@@ -3,6 +3,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -213,14 +214,7 @@ func CreateBroadcast(c *gin.Context) {
 				guardRecipients = append(guardRecipients, r)
 			}
 		}
-		groups := make([]string, 0, len(guardRecipients))
-		for _, r := range guardRecipients {
-			groups = append(groups, r.Number)
-		}
-		if err := services.WA(id).VerifyBroadcastGroups(c.Request.Context(), groups); err != nil {
-			c.JSON(503, gin.H{"error": "Grup belum dapat diverifikasi", "detail": err.Error()})
-			return
-		}
+		// Membership and posting permission are checked per recipient by the worker.
 	} else {
 		guardRecipients = normalizeGuardRecipients(reqRecipients)
 	}
@@ -786,7 +780,21 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 		// hanya karena server WA menerima antrian pesan.
 		var sendTo string
 		if isGroupBroadcast {
-			sendTo = r.Number // JID grup (..@g.us) yang sudah divalidasi saat penjadwalan
+			if err := services.WA(agentID).VerifyBroadcastGroup(context.Background(), r.Number); err != nil {
+				if !services.WA(agentID).IsConnected() {
+					finishBroadcast(broadcastID, "interrupted", sent, failed, skipped)
+					return
+				}
+				markRecipient(r.ID, "skipped", err.Error())
+				skipped++
+				updateBroadcastCounters(broadcastID, sent, failed, skipped)
+				continue
+			}
+			if isBroadcastCancelRequested(broadcastID) {
+				finalizeCancelledBroadcast(broadcastID)
+				return
+			}
+			sendTo = r.Number
 		} else {
 			sendTo = services.NormalizePhone(r.Number)
 			if ok, reason := services.ValidatePhoneForWA(sendTo); !ok {
@@ -885,7 +893,7 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 
 	// Status akhir jujur: kalau tidak ada satu pun terkirim & ada yang gagal, ini "failed", bukan "done".
 	finalStatus := "done"
-	if sent == 0 && failed > 0 {
+	if sent == 0 && (failed > 0 || skipped > 0) {
 		finalStatus = "failed"
 	}
 	finishBroadcast(broadcastID, finalStatus, sent, failed, skipped)

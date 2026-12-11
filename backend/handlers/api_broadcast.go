@@ -127,14 +127,7 @@ func APICreateBroadcast(c *gin.Context) {
 				recips = append(recips, r)
 			}
 		}
-		groups := make([]string, 0, len(recips))
-		for _, r := range recips {
-			groups = append(groups, r.Number)
-		}
-		if err := services.WA(id).VerifyBroadcastGroups(c.Request.Context(), groups); err != nil {
-			c.JSON(503, gin.H{"error": "Grup belum dapat diverifikasi", "detail": err.Error()})
-			return
-		}
+		// Membership and posting permission are checked per recipient by the worker.
 	} else {
 		recips = normalizeGuardRecipients(req.Recipients)
 	}

@@ -407,7 +407,11 @@ func chatAgentic(agent models.Agent, systemPrompt, tone, userMsg string, history
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	turnTimeout := 60 * time.Second
+	if activePreset().Key == "codingportal" {
+		turnTimeout = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, turnTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return ChatResult{Escalate: true, HandoffReason: "agent_unavailable"}, safeAgentRuntimeError(err)

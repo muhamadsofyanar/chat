@@ -1,0 +1,2 @@
+# Preview 2
+Coding Portal: answer check deadline 35s (previously 20s), turn deadline 90s (previously 60s), deterministic reviewer temperature 0. Other providers retain prior deadlines. Evidence validation and handoff remain mandatory. This is timeout tolerance, not a demonstrated speed improvement. Parent context may still impose a shorter deadline. No database or license changes. Build and live tests pending.

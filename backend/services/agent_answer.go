@@ -504,7 +504,11 @@ func makeAnswerTools(agentID uint, state *agentTurnState) ([]tool.BaseTool, erro
 		state.answerChecks++
 		state.tools = append(state.tools, "check_answer")
 		state.mu.Unlock()
-		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		reviewTimeout := 20 * time.Second
+		if activePreset().Key == "codingportal" {
+			reviewTimeout = 35 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(ctx, reviewTimeout)
 		defer cancel()
 		ctx, span := startAISpan(ctx, "check_answer", "tool")
 		defer span.End()
@@ -565,6 +569,9 @@ func makeAnswerTools(agentID uint, state *agentTurnState) ([]tool.BaseTool, erro
 // source data. It cannot execute tools or actions. This reduces unsupported
 // paraphrases; it is still a model judgment, not a proof of semantic truth.
 func modelAnswerReviewer(cm model.ToolCallingChatModel, options ...model.Option) answerReviewFunc {
+	if observed, ok := cm.(*observedChatModel); ok && observed.provider == "codingportal" {
+		options = append([]model.Option{model.WithTemperature(0)}, options...)
+	}
 	if observed, ok := cm.(*observedChatModel); ok && observed.provider == "deepseek" {
 		// The judge emits a small structured verdict, independently of the
 		// planning/extraction model. Long reasoning here exhausted the tool's

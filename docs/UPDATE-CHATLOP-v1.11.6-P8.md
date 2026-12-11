@@ -1,0 +1,2 @@
+# P8
+Coding Portal initial history uses a 3500-byte target, retaining the newest complete turn even if oversized. Older scoped history tools remain available. This is not a total token cap. Fast social replies recognize additional exact greetings; existing context and handoff guards remain unchanged. Standalone fast social tests passed; full build and history integration test not run (Go 1.26.10 unavailable). Status delivery unchanged.

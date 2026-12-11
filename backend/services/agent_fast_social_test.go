@@ -18,3 +18,14 @@ func TestFastSocialReplyExact(t *testing.T) {
 		t.Error("missing identity should not be invented")
 	}
 }
+
+func TestFastSocialAdditionalGreetings(t *testing.T) {
+	for _, q := range []string{"Selamat pagi", "Assalamualaikum warahmatullahi wabarakatuh"} {
+		if fastSocialReply(q, "Asisten Sofyan") == "" {
+			t.Errorf("missing greeting: %s", q)
+		}
+	}
+	if fastSocialReply("Selamat pagi, berapa harga PT?", "Asisten Sofyan") != "" {
+		t.Fatal("mixed intent must not use shortcut")
+	}
+}

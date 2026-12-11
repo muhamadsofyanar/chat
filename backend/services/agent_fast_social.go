@@ -7,9 +7,9 @@ func fastSocialReply(message, name string) string {
 	q := strings.ToLower(strings.TrimSpace(message))
 	q = strings.TrimSpace(strings.TrimRight(q, "?! ."))
 	switch q {
-	case "halo", "hai", "hello", "hi":
+	case "halo", "hai", "hello", "hi", "selamat pagi", "selamat siang", "selamat sore", "selamat malam":
 		return "Halo! Ada yang bisa saya bantu?"
-	case "assalamualaikum", "assalamu'alaikum", "assalamu’alaikum":
+	case "assalamualaikum", "assalamu'alaikum", "assalamu’alaikum", "assalamualaikum warahmatullahi wabarakatuh", "assalamu'alaikum warahmatullahi wabarakatuh":
 		return "Waalaikumussalam. Ada yang bisa saya bantu?"
 	case "siapa kamu", "kamu siapa", "ini dengan siapa", "siapa nama kamu", "kamu ai", "kamu bot", "apakah kamu ai":
 		name = strings.TrimSpace(name)

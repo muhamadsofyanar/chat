@@ -184,6 +184,11 @@ func nativeAIModelConfig(p aiPreset, tokens int, temperature float32) *einomodel
 // reasoning_content. Eino preserves the real reasoning fields within this run.
 func agentHistoryMessages(p aiPreset, history []models.ChatHistory) []*schema.Message {
 	var out []*schema.Message
+	// Limit only the initial Coding Portal transcript; the scoped history
+	// tools retain access to older messages when a reference needs recall.
+	if p.Key == "codingportal" {
+		history = codingPortalPromptHistory(history)
+	}
 	if p.Key == "deepseek" && len(history) > 0 {
 		var transcript []map[string]string
 		for _, row := range history {

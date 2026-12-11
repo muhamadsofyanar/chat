@@ -108,13 +108,5 @@ Paket tidak menyertakan akun, lisensi, API key, atau data pelanggan dari instala
 
 <!-- NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3 -->
 
-## Deployment VPS / Coolify
-
-Lihat [panduan instalasi Coolify](docs/INSTALL-COOLIFY.md).
-
-## Coolify diagnostic patch 1.11.1 (local)
-
-Uses MySQL 8.0.46 Debian as tested on the target VPS. Preserve all existing volumes and runtime credentials. The vendor V3 trust and verification rules are unchanged. Inspect app logs for `[license]` HTTP status and verification status; do not share license keys or device state. LICENSE_API_SECRET is not used by V3. No vendor release version is changed.
-
-## Coolify diagnostic patch 1.11.2 (local)
-Non-200 license responses now produce a bounded, classified diagnostic without logging raw vendor messages or credentials. Verification and signed lease rules remain unchanged. An unclassified response requires vendor investigation. Preserve volumes and existing environment variables.
+## Deployment Coolify (patch lokal v1.11.3)
+Lihat [panduan Coolify](docs/INSTALL-COOLIFY.md).

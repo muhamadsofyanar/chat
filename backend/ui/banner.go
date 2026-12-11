@@ -120,14 +120,12 @@ func LicenseError(reason string) {
 		" 1) Beli lisensi di ngertikode.id",
 		" 2) Isi di file .env:",
 		"      LICENSE_KEY=WA-xxxx",
-		"      LICENSE_API_SECRET=... (dari manifest)",
-		"      LICENSE_API_URL=https://api.ngertikode.id",
-		" 3) Jalankan lagi  ->  npm run dev",
+		" 3) Jalankan kembali aplikasi.",
 		"",
-		"Pastikan .env di root project, lalu restart",
-		"terminal dev setelah menyimpan.",
+		"Docker/Coolify: isi LICENSE_KEY di runtime ENV.",
+		"Jika API gagal, periksa log dan hubungi vendor.",
 		"",
-		"Docs  docs/PANDUAN-INSTALASI.pdf",
+		"Docs  docs/INSTALL-LOCAL.md",
 	)
 	printBox(os.Stderr, colorRed, "Chatloop.id", body)
 	os.Exit(1)

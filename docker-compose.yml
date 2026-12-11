@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    restart: unless-stopped
+    restart: "on-failure:5"
     environment:
       APP_URL: https://chat.goodworks.biz.id
       CORS_ALLOWED_ORIGINS: https://chat.goodworks.biz.id
@@ -16,6 +16,7 @@ services:
       SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?Set SECRET_ENCRYPTION_KEY in Coolify}
       SUPERADMIN_USERNAME: ${SUPERADMIN_USERNAME:-superadmin}
       SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:?Set SUPERADMIN_PASSWORD in Coolify}
+      LICENSE_MACHINE_ID_PATH: /app/data/.license-machine-id
       LICENSE_KEY: ${LICENSE_KEY:?Set LICENSE_KEY in Coolify}
     expose:
       - '3030'

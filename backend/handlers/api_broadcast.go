@@ -115,23 +115,18 @@ func APICreateBroadcast(c *gin.Context) {
 
 	var recips []broadcastGuardRecipient
 	if target == "group" {
-		groups, err := services.WA(id).GetGroups()
-		if err != nil {
-			c.JSON(503, gin.H{"error": "Daftar grup belum tersedia"})
-			return
-		}
-		allowed := map[string]bool{}
-		for _, group := range groups {
-			allowed[group.JID] = true
-		}
 		seen := map[string]bool{}
 		for _, r := range req.Recipients {
 			r.Number = strings.TrimSpace(r.Number)
-			if !services.IsGroupJID(r.Number) || !allowed[r.Number] {
+			if !services.IsGroupJID(r.Number) {
 				c.JSON(400, gin.H{"error": "Grup tidak valid atau bukan anggota"})
 				return
 			}
 			if !seen[r.Number] {
+				if err := services.WA(id).VerifyBroadcastGroup(c.Request.Context(), r.Number); err != nil {
+					c.JSON(503, gin.H{"error": "Grup belum dapat diverifikasi: " + r.Number, "detail": err.Error()})
+					return
+				}
 				seen[r.Number] = true
 				recips = append(recips, r)
 			}

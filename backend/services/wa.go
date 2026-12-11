@@ -3400,6 +3400,33 @@ func (w *waInstance) GetGroups() ([]WAGroup, error) {
 	return out, nil
 }
 
+// VerifyBroadcastGroup checks only the selected group, never trusting Inbox history as membership.
+func (w *waInstance) VerifyBroadcastGroup(ctx context.Context, groupJID string) error {
+	w.mu.Lock()
+	client := w.client
+	w.mu.Unlock()
+	if client == nil || !client.IsConnected() || client.Store.ID == nil {
+		return fmt.Errorf("WhatsApp belum tersambung")
+	}
+	jid, err := types.ParseJID(groupJID)
+	if err != nil || jid.Server != types.GroupServer || jid.User == "" {
+		return fmt.Errorf("JID grup tidak valid")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	info, err := client.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return fmt.Errorf("verifikasi grup gagal: %w", err)
+	}
+	selfPN, selfLID := client.Store.ID.User, client.Store.LID.User
+	for _, p := range info.Participants {
+		if (selfPN != "" && (p.JID.User == selfPN || p.PhoneNumber.User == selfPN)) || (selfLID != "" && (p.JID.User == selfLID || p.LID.User == selfLID)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("keanggotaan grup tidak terverifikasi")
+}
+
 // InboxGroupChoices is a local discovery snapshot, not proof of membership.
 func (w *waInstance) InboxGroupChoices() ([]WAGroup, error) {
 	var rows []models.InboxReadState

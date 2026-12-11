@@ -40,7 +40,7 @@ func (w *waInstance) PostStatusContext(ctx context.Context, text, mimetype strin
 	w.mu.Lock()
 	client := w.client
 	w.mu.Unlock()
-	if client == nil {
+	if client == nil || !client.IsLoggedIn() {
 		return fmt.Errorf("WhatsApp belum tersambung")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -91,7 +91,10 @@ func postStatusWithClient(ctx context.Context, client statusWAClient, text, mime
 		}
 		up, err := client.Upload(ctx, media, kind)
 		if err != nil {
-			return fmt.Errorf("unggah media status gagal: %w", err)
+			if ctx.Err() != nil {
+				return fmt.Errorf("unggah media status melewati batas waktu atau dibatalkan; belum dikirim: %w", ctx.Err())
+			}
+			return fmt.Errorf("unggah media status gagal; belum dikirim: %w", err)
 		}
 		if info.Kind == "video" {
 			msg = &waProto.Message{VideoMessage: &waProto.VideoMessage{

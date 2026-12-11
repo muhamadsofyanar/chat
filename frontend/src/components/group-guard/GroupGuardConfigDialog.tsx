@@ -294,6 +294,7 @@ function ConfigEditor({ agentId, group, initialForm, fullScreen, onClose }: {
                     placeholder={'6281234567890\n6289876543210'}
                     helperText="Gunakan format nomor WhatsApp. Pisahkan dengan baris baru atau koma."
                   />
+                  <TextField fullWidth size="small" sx={{mt: 2}} label="Domain yang diizinkan" value={form.allow_domains ?? ""} disabled={!form.enabled} multiline onChange={event => set({allow_domains: event.target.value})} helperText="Contoh: sekolah.id. Pisahkan dengan koma atau baris baru. Aturan spam lain tetap berlaku."/>
                 </RuleSection>
               </Paper>
             </Stack>

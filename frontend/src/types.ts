@@ -592,6 +592,7 @@ export interface GroupGuardConfig {
   flood_count: number;
   flood_window_sec: number;
   allow_numbers: string;
+  allow_domains?: string;
 }
 
 export interface GroupModerationLog {

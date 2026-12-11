@@ -3362,7 +3362,7 @@ func botIsAdminOf(client *whatsmeow.Client, g *types.GroupInfo) bool {
 	selfLID := client.Store.LID.User // kosong kalau belum punya LID
 	for _, p := range g.Participants {
 		isSelf := p.JID.User == selfPN || p.PhoneNumber.User == selfPN
-		if selfLID != "" && p.LID.User == selfLID {
+		if selfLID != "" && (p.LID.User == selfLID || p.JID.User == selfLID) {
 			isSelf = true
 		}
 		if isSelf {

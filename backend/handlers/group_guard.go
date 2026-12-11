@@ -5,6 +5,7 @@ package handlers
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -228,10 +229,41 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	log.Printf("[grup] agent %d grup %s: spam '%s' dari %s -> %s/%s", agentID, m.GroupJID, reason, m.SenderPN, action, status)
 }
 
+// Allow only exact hosts or their subdomains; ambiguous links remain blocked.
+func hasBlockedGroupLink(text, allow string) bool {
+	for _, token := range strings.Fields(text) {
+		match := groupLinkRe.FindStringIndex(token)
+		if match == nil {
+			continue
+		}
+		raw := strings.TrimRight(token[match[0]:], ".,;!?)\"'")
+		if !strings.Contains(raw, "://") {
+			raw = "https://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return true
+		}
+		host := strings.ToLower(u.Hostname())
+		allowed := false
+		for _, domain := range splitList(allow) {
+			domain = strings.ToLower(strings.TrimSpace(domain))
+			if domain != "" && (host == domain || strings.HasSuffix(host, "."+domain)) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return true
+		}
+	}
+	return false
+}
+
 func detectGroupSpam(cfg models.GroupGuardConfig, agentID uint, m services.GroupMessageMeta) string {
 	text := strings.TrimSpace(m.Text)
 	low := strings.ToLower(text)
-	if cfg.BlockLinks && text != "" && groupLinkRe.MatchString(text) {
+	if cfg.BlockLinks && text != "" && hasBlockedGroupLink(text, cfg.AllowDomains) {
 		return "tautan/link"
 	}
 	if cfg.BlockPhones && groupPhoneRe.MatchString(text) {
@@ -242,7 +274,11 @@ func detectGroupSpam(cfg models.GroupGuardConfig, agentID uint, m services.Group
 			return "kata terlarang: " + w
 		}
 	}
-	if floodHit(agentID, m.GroupJID, m.SenderPN, cfg.FloodCount, cfg.FloodWindowSec) {
+	senderKey := m.SenderPN
+	if senderKey == "" {
+		senderKey = m.SenderJID
+	}
+	if senderKey != "" && floodHit(agentID, m.GroupJID, senderKey, cfg.FloodCount, cfg.FloodWindowSec) {
 		return "flood (pesan beruntun)"
 	}
 	return ""
@@ -306,6 +342,7 @@ type groupConfigBody struct {
 	FloodCount     int    `json:"flood_count"`
 	FloodWindowSec int    `json:"flood_window_sec"`
 	AllowNumbers   string `json:"allow_numbers"`
+	AllowDomains   string `json:"allow_domains"`
 }
 
 // GroupConfig mengembalikan setelan moderasi satu grup (default kalau belum ada).
@@ -367,6 +404,7 @@ func SaveGroupConfig(c *gin.Context) {
 	cfg.FloodCount = b.FloodCount
 	cfg.FloodWindowSec = b.FloodWindowSec
 	cfg.AllowNumbers = b.AllowNumbers
+	cfg.AllowDomains = b.AllowDomains
 	if err := database.DB.Save(&cfg).Error; err != nil {
 		c.JSON(500, gin.H{"error": "Gagal menyimpan setelan"})
 		return

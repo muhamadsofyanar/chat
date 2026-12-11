@@ -19,10 +19,11 @@ import GroupGuardConfigDialog from './group-guard/GroupGuardConfigDialog';
 import GroupModerationFeed from './group-guard/GroupModerationFeed';
 import { LoadingState, SummaryGrid } from './group-guard/GroupGuardShared';
 import PageHeader from './PageHeader';
-import { useManagedGroups } from '../hooks';
+import { useManagedGroups, useSaveGroupConfig } from '../hooks';
+import api from '../services/api';
 import type { WAGroup } from '../types';
 
-type GroupFilter = 'all' | 'active' | 'needs-admin';
+type GroupFilter = 'all' | 'active' | 'needs-admin' | 'admin';
 
 export default function GroupGuardPanel({ agentId }: { agentId: number }) {
   const [tab, setTab] = useState(0);
@@ -52,6 +53,9 @@ export default function GroupGuardPanel({ agentId }: { agentId: number }) {
 
 function GroupList({ agentId }: { agentId: number }) {
   const { data: groups = [], isLoading, isError, refetch, isFetching } = useManagedGroups(agentId);
+  const save = useSaveGroupConfig(agentId);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkResult, setBulkResult] = useState('');
   const [editing, setEditing] = useState<WAGroup | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<GroupFilter>('all');
@@ -67,10 +71,25 @@ function GroupList({ agentId }: { agentId: number }) {
     const keyword = query.trim().toLowerCase();
     return groups
       .filter(group => !keyword || group.name.toLowerCase().includes(keyword) || group.jid.toLowerCase().includes(keyword))
-      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : !group.bot_is_admin))
+      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : filter === 'admin' ? group.bot_is_admin : !group.bot_is_admin))
       .sort((a, b) => Number(b.guard_enabled) - Number(a.guard_enabled) || a.name.localeCompare(b.name, 'id'));
   }, [filter, groups, query]);
 
+  const bulkEnable = async () => {
+    const targets = visibleGroups.filter(g => g.bot_is_admin);
+    if (!targets.length || !window.confirm(`Aktifkan hapus tautan dan keluarkan otomatis untuk ${targets.length} grup admin yang tampil? Aturan lain dipertahankan.`)) return;
+    setBulkBusy(true);
+    let ok = 0;
+    try {
+      for (const g of targets) {
+        try {
+          const {data} = await api.get(`/agents/${agentId}/group-config`, {params: {gjid: g.jid}});
+          await save.mutateAsync({...data.data, group_jid: g.jid, group_name: g.name, enabled: true, delete_spam: true, auto_kick: true, flag_for_kick: false, block_links: true});
+          ok++;
+        } catch { /* report partial result */ }
+      }
+    } finally { setBulkBusy(false); setBulkResult(`${ok} berhasil, ${targets.length-ok} gagal`); }
+  };
   if (isError) {
     return (
       <EmptyState
@@ -130,6 +149,7 @@ function GroupList({ agentId }: { agentId: number }) {
             sx={{ alignSelf: { xs: 'stretch', md: 'center' }, '& .MuiToggleButton-root': { flex: { xs: 1, md: 'initial' } } }}
           >
             <ToggleButton value="all">Semua</ToggleButton>
+            <ToggleButton value="admin">Saya admin</ToggleButton>
             <ToggleButton value="active">Aktif</ToggleButton>
             <ToggleButton value="needs-admin">Perlu admin</ToggleButton>
           </ToggleButtonGroup>
@@ -143,6 +163,8 @@ function GroupList({ agentId }: { agentId: number }) {
         </Stack>
       </Paper>
 
+      <Button sx={{mb: 1}} disabled={bulkBusy || !visibleGroups.some(g => g.bot_is_admin)} onClick={() => void bulkEnable()}> {bulkBusy ? "Memproses..." : "Aktifkan hapus + keluarkan pada grup admin hasil filter"}</Button>
+      {bulkResult && <Alert severity="info">{bulkResult}</Alert>}
       {isLoading && <LoadingState label="Memuat grup..." />}
       {!isLoading && groups.length === 0 && (
         <EmptyState

@@ -224,6 +224,7 @@ func callVerifyAPI(req ChatLoopLicenseRequest) (SignedChatLoopLease, string, err
 	defer response.Body.Close()
 	log.Printf("[license] verification HTTP status=%d", response.StatusCode)
 	if response.StatusCode != http.StatusOK {
+		logVerifyFailure(response)
 		return SignedChatLoopLease{}, statusFromHTTP(response.StatusCode), fmt.Errorf("HTTP %d", response.StatusCode)
 	}
 	var wrapper successWrapper
@@ -235,6 +236,32 @@ func callVerifyAPI(req ChatLoopLicenseRequest) (SignedChatLoopLease, string, err
 		return SignedChatLoopLease{}, StatusInvalidSignature, errors.New("invalid license envelope")
 	}
 	return *wrapper.Data, "", nil
+}
+
+// Diagnostics only: never log raw server bodies, request proofs or credentials.
+func logVerifyFailure(response *http.Response) {
+	var failure struct {
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 32768)).Decode(&failure); err != nil {
+		log.Print("[license] error response is not readable JSON")
+		return
+	}
+	message := strings.ToLower(failure.Message)
+	category := "unclassified_vendor_message"
+	switch {
+	case strings.Contains(message, "signer") || strings.Contains(message, "signing"):
+		category = "vendor_signing_service"
+	case strings.Contains(message, "device proof") || strings.Contains(message, "device clock"):
+		category = "device_proof_or_clock"
+	case strings.Contains(message, "maintenance") || strings.Contains(message, "unavailable"):
+		category = "service_unavailable"
+	case strings.Contains(message, "database"):
+		category = "vendor_database"
+	case strings.Contains(message, "rate limit"):
+		category = "rate_limit"
+	}
+	log.Printf("[license] vendor response category=%s", category)
 }
 
 func verifyLease(envelope SignedChatLoopLease, req ChatLoopLicenseRequest, now time.Time, fresh bool) (ChatLoopLease, error) {

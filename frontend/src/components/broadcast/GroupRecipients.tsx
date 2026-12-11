@@ -1,7 +1,7 @@
 // NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
 
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Box, Button, Checkbox, Chip, CircularProgress, InputAdornment, List, ListItemButton, ListItemText, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, CircularProgress, InputAdornment, List, ListItemButton, ListItemText, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import api from '../../services/api';
 import type { WAGroup } from '../../types';
@@ -10,6 +10,8 @@ export default function GroupRecipients({ groups, selected, onChange, loading, f
   agentId: number; groups: WAGroup[]; selected: string[]; onChange: (ids: string[]) => void; loading: boolean; failed: boolean; onReload: () => void; error?: string;
 }) {
   const [search, setSearch] = useState('');
+  const [permission, setPermission] = useState('all');
+  const permissionOf = (group: WAGroup) => group.send_permission || 'unknown';
   const [presets, setPresets] = useState<Record<string, string[]>>({});
   const [presetName, setPresetName] = useState('');
   const [presetError, setPresetError] = useState('');
@@ -35,7 +37,7 @@ export default function GroupRecipients({ groups, selected, onChange, loading, f
     try { await api.delete(path, {params:{name}}); setPresets(old => { const next = {...old}; delete next[name]; return next; }); setPresetError(''); }
     catch { setPresetError('Preset gagal dihapus.'); } finally { setBusy(false); }
   };
-  const filtered = useMemo(() => groups.filter(group => (group.name || group.jid).toLowerCase().includes(search.trim().toLowerCase())), [groups, search]);
+  const filtered = useMemo(() => groups.filter(group => (group.name || group.jid).toLowerCase().includes(search.trim().toLowerCase()) && (permission === 'all' || (permission === 'admin' ? group.bot_is_admin : (group.send_permission || 'unknown') === permission))), [groups, search, permission]);
   const filteredIds = filtered.map(group => group.jid);
   const allFilteredSelected = filteredIds.length > 0 && filteredIds.every(id => selected.includes(id));
   const loadPreset = (name: string, ids: string[], duplicate = false) => {
@@ -48,6 +50,15 @@ export default function GroupRecipients({ groups, selected, onChange, loading, f
     <Typography variant="body2" color="text.secondary">Daftar dari Inbox; keanggotaan dapat berubah. Pastikan pengiriman diizinkan pengelola grup.</Typography>
     <TextField size="small" label="Cari grup" value={search} onChange={event => setSearch(event.target.value)}
       slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> } }} />
+    <TextField select size="small" label="Filter izin grup" value={permission} onChange={event => setPermission(event.target.value)}>
+      <MenuItem value="all">Semua grup ({groups.length})</MenuItem>
+      <MenuItem value="allowed">Dapat dikirimi pesan ({groups.filter(g => permissionOf(g) === 'allowed').length})</MenuItem>
+      <MenuItem value="admin_only">Khusus admin — tidak bisa kirim ({groups.filter(g => permissionOf(g) === 'admin_only').length})</MenuItem>
+      <MenuItem value="admin">Saya admin ({groups.filter(g => g.bot_is_admin).length})</MenuItem>
+      <MenuItem value="unknown">Belum terverifikasi ({groups.filter(g => permissionOf(g) === 'unknown').length})</MenuItem>
+    </TextField>
+    <Typography variant="caption">Status berdasarkan snapshot grup, bukan jaminan pengiriman. Muat ulang untuk membaca pembaruan. Filter tidak menghapus pilihan sebelumnya.</Typography>
+    <Button disabled={loading || failed || !selected.length} onClick={() => onChange(selected.filter(id => filteredIds.includes(id)))}>Pertahankan hanya pilihan dalam hasil filter</Button>
     <Stack direction="row" spacing={1}>
       <TextField size="small" label="Nama preset" value={presetName} onChange={event => setPresetName(event.target.value)} fullWidth />
       <Button onClick={savePreset} disabled={!presetName.trim() || !selected.length || loading || failed || busy}>Simpan</Button>
@@ -75,7 +86,7 @@ export default function GroupRecipients({ groups, selected, onChange, loading, f
           : <List disablePadding sx={{ maxHeight: 300, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
             {filtered.map(group => <ListItemButton key={group.jid} onClick={() => onChange(selected.includes(group.jid) ? selected.filter(id => id !== group.jid) : [...selected, group.jid])}>
               <Checkbox edge="start" checked={selected.includes(group.jid)} tabIndex={-1} slotProps={{ input: { 'aria-label': `Pilih grup ${group.name || group.jid}` } }} />
-              <ListItemText primary={group.name || group.jid} secondary={group.participants ? `${group.participants} anggota` : "Jumlah anggota belum diketahui"} slotProps={{ primary: { noWrap: true } }} />
+              <ListItemText primary={group.name || group.jid} secondary={`${group.participants ? `${group.participants} anggota` : "Jumlah anggota belum diketahui"} · ${permissionOf(group) === "allowed" ? "Dapat dikirimi" : permissionOf(group) === "admin_only" ? "Khusus admin" : "Belum terverifikasi"}${group.bot_is_admin ? " · Saya admin" : ""}`} slotProps={{ primary: { noWrap: true } }} />
             </ListItemButton>)}
           </List>}
     <Typography variant="caption" color={error ? 'error' : 'text.secondary'}>{error || `${selected.length} grup dipilih`}</Typography>

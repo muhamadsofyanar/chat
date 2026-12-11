@@ -3310,7 +3310,8 @@ type WAGroup struct {
 	Participants int    `json:"participants"`
 	// BotIsAdmin = apakah nomor yang tertaut (Wai) menjadi admin di grup ini.
 	// Penentu apakah fitur moderasi (kick/hapus) bisa dijalankan di grup tersebut.
-	BotIsAdmin bool `json:"bot_is_admin"`
+	BotIsAdmin     bool   `json:"bot_is_admin"`
+	SendPermission string `json:"send_permission,omitempty"`
 }
 
 // legacyGroupSenderAlias mengembalikan alias digit yang dahulu tercipta ketika
@@ -3371,6 +3372,23 @@ func botIsAdminOf(client *whatsmeow.Client, g *types.GroupInfo) bool {
 	return false
 }
 
+// broadcastGroupPermission describes the joined-group snapshot, not a send guarantee.
+func broadcastGroupPermission(client *whatsmeow.Client, g *types.GroupInfo) string {
+	if client.Store.ID == nil {
+		return "unknown"
+	}
+	selfPN, selfLID := client.Store.ID.User, client.Store.LID.User
+	for _, p := range g.Participants {
+		if (selfPN != "" && (p.JID.User == selfPN || p.PhoneNumber.User == selfPN)) || (selfLID != "" && (p.JID.User == selfLID || p.LID.User == selfLID)) {
+			if g.IsAnnounce && !p.IsAdmin && !p.IsSuperAdmin {
+				return "admin_only"
+			}
+			return "allowed"
+		}
+	}
+	return "unknown"
+}
+
 // GetGroups mengambil daftar grup yang diikuti beserta status admin bot di tiap grup.
 func (w *waInstance) GetGroups() ([]WAGroup, error) {
 	w.mu.Lock()
@@ -3392,7 +3410,7 @@ func (w *waInstance) GetGroups() ([]WAGroup, error) {
 		names[g.JID.String()] = g.Name
 		out = append(out, WAGroup{
 			JID: g.JID.String(), Name: g.Name, Participants: len(g.Participants),
-			BotIsAdmin: botIsAdminOf(client, g),
+			BotIsAdmin: botIsAdminOf(client, g), SendPermission: broadcastGroupPermission(client, g),
 		})
 	}
 	w.groupNamesMu.Lock()
@@ -3510,9 +3528,10 @@ func (w *waInstance) InboxGroupChoices() ([]WAGroup, error) {
 		}
 	}
 	for _, g := range w.CachedGroups() {
-		if g.Name != "" || byID[g.JID].JID == "" {
-			byID[g.JID] = g
+		if g.Name == "" {
+			g.Name = byID[g.JID].Name
 		}
+		byID[g.JID] = g
 	}
 	out := make([]WAGroup, 0, len(byID))
 	for _, g := range byID {

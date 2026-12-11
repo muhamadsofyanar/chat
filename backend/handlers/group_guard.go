@@ -182,6 +182,14 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 		return
 	}
 
+	if botIsAdmin && (cfg.DeleteSpam || cfg.AutoKick) {
+		freshAdmins, freshBotAdmin, err := services.WA(agentID).GroupModerationInfo(m.GroupJID)
+		if err != nil || !freshBotAdmin {
+			botIsAdmin = false
+		} else if freshAdmins[m.SenderPN] || freshAdmins[jidUser(m.SenderJID)] {
+			return
+		}
+	}
 	deleted := false
 	if cfg.DeleteSpam && botIsAdmin && m.MessageID != "" {
 		if err := services.WA(agentID).DeleteGroupMessage(m.GroupJID, m.SenderJID, m.MessageID); err == nil {
@@ -200,9 +208,10 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 		if err := services.WA(agentID).KickFromGroup(m.GroupJID, m.SenderJID); err == nil {
 			action = "kicked"
 		} else {
+			status = "pending"
 			log.Printf("[grup] auto-kick gagal (agent %d grup %s): %v", agentID, m.GroupJID, err)
 		}
-	} else if cfg.FlagForKick && botIsAdmin {
+	} else if cfg.FlagForKick || cfg.AutoKick || (cfg.DeleteSpam && !deleted) {
 		status = "pending" // tunggu konfirmasi manusia
 	}
 
@@ -399,13 +408,30 @@ func ConfirmKick(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Data pengirim tidak lengkap untuk dikeluarkan"})
 		return
 	}
+	if entry.Status != "pending" {
+		c.JSON(409, gin.H{"error": "Entri sudah ditangani"})
+		return
+	}
+	admins, botAdmin, err := services.WA(id).GroupModerationInfo(entry.GroupJID)
+	if err != nil || !botAdmin || admins[entry.Sender] || admins[jidUser(entry.SenderJID)] {
+		c.JSON(403, gin.H{"error": "Izin admin atau identitas anggota tidak memenuhi syarat"})
+		return
+	}
+	var cfg models.GroupGuardConfig
+	if err := database.DB.Where("agent_id = ? AND group_jid = ?", id, entry.GroupJID).First(&cfg).Error; err != nil || !cfg.Enabled || numInList(cfg.AllowNumbers, entry.Sender) {
+		c.JSON(403, gin.H{"error": "Aturan tidak aktif atau anggota dikecualikan"})
+		return
+	}
 	if err := services.WA(id).KickFromGroup(entry.GroupJID, entry.SenderJID); err != nil {
 		c.JSON(502, gin.H{"error": "Gagal mengeluarkan (pastikan Wai admin & tersambung): " + err.Error()})
 		return
 	}
-	database.DB.Model(&entry).Updates(map[string]any{
+	if err := database.DB.Model(&models.GroupModerationLog{}).Where("agent_id = ? AND group_jid = ? AND sender_jid = ? AND status = ?", id, entry.GroupJID, entry.SenderJID, "pending").Updates(map[string]any{
 		"action": "kicked", "status": "done", "acted_by": fmt.Sprintf("%d", c.GetUint("user_id")),
-	})
+	}).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Anggota dikeluarkan tetapi log gagal diperbarui"})
+		return
+	}
 	c.JSON(200, gin.H{"message": "Anggota dikeluarkan"})
 }
 

@@ -574,6 +574,7 @@ export interface WAGroup {
   name: string;
   participants: number;
   bot_is_admin: boolean;
+  send_permission?: 'allowed' | 'admin_only' | 'unknown';
   guard_enabled?: boolean;
 }
 

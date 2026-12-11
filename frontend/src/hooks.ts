@@ -991,7 +991,7 @@ export function useManagedGroups(agentId: number, enabled = true) {
 export function useBroadcastGroups(agentId: number, enabled = true) {
   return useQuery({
     queryKey: ['broadcast-groups', agentId],
-    queryFn: async () => (await api.get(`/agents/${agentId}/groups`, { params: { source: 'inbox' } })).data.data as WAGroup[],
+    queryFn: async () => (await api.get(`/agents/${agentId}/groups`, { params: { source: 'inbox', refresh: '1' } })).data.data as WAGroup[],
     enabled, retry: false, staleTime: 30_000,
   });
 }

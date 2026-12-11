@@ -1,0 +1,2 @@
+# P3 — AI readiness diagnostics
+Based on P2. Activation rejection now shows the server's required failed checks and details in a dialog. Readiness panel displays details and supports manual refresh. Existing server readiness gate remains unchanged, including required embedding index when configured, answer and handoff proofs. No schema, Docker or license changes. Build and browser testing pending. Group membership validation, Fast AI and Status fixes remain pending.

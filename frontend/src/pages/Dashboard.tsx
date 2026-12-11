@@ -688,8 +688,13 @@ export default function Dashboard() {
     } catch (error) {
       setAiEnabled(!val);
       const data = (error as { response?: { data?: { error?: string; readiness?: AIReadiness } } }).response?.data;
-      swalToast(data?.error || 'Gagal mengubah status AI', 'error');
-      if (data?.readiness) { setTab('agent-ai'); setAgentAIView('persona'); }
+      if (Array.isArray(data?.readiness?.checks)) {
+        const missing = data.readiness.checks.filter(check => check.required && !check.ready);
+        setTab('agent-ai'); setAgentAIView('persona');
+        await swalAlert('Persiapan AI belum lengkap', 'warning', missing.map(check => `${check.label}: ${check.detail}`).join(' • ') || data.error || 'Periksa kembali persiapan AI.');
+      } else {
+        swalToast(data?.error || 'Gagal mengubah status AI', 'error');
+      }
     }
   };
 

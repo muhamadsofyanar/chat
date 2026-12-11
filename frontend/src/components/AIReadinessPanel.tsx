@@ -11,7 +11,7 @@ type Props = {
 };
 
 export default function AIReadinessPanel({ agentId, dirty, onProfile, onKnowledge, onTest, onModel }: Props) {
-  const query = useQuery({ queryKey: ['agent', agentId, 'ai-readiness'], queryFn: async () => (await api.get<AIReadiness>(`/agents/${agentId}/ai-readiness`)).data, enabled: !!agentId, refetchInterval: 30000 });
+  const query = useQuery({ queryKey: ['agent', agentId, 'ai-readiness'], queryFn: async () => (await api.get<AIReadiness>(`/agents/${agentId}/ai-readiness`)).data, enabled: !!agentId, refetchInterval: 30000, staleTime: 0, refetchOnMount: 'always' });
   const actions: Record<string, { label: string; onClick?: () => void }> = {
     persona: { label: 'Simpan profil dan gaya bahasa', onClick: onProfile },
     provider: { label: onModel ? 'Hubungkan penyedia AI' : 'Minta admin menghubungkan penyedia AI', onClick: onModel },
@@ -22,16 +22,16 @@ export default function AIReadinessPanel({ agentId, dirty, onProfile, onKnowledg
   };
   const missing = Array.isArray(query.data?.checks) ? query.data.checks.filter(check => check.required && !check.ready) : [];
   return <Stack spacing={1.5}>
-    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Sebelum diaktifkan</Typography>
+    <Stack direction="row" alignItems="center" justifyContent="space-between"><Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Sebelum diaktifkan</Typography><Button size="small" disabled={query.isFetching} onClick={() => void query.refetch()}>Periksa ulang</Button></Stack>
     {query.isPending ? <Typography variant="body2" color="text.secondary">Memeriksa persiapan…</Typography>
       : query.isError || !Array.isArray(query.data?.checks) ? <Alert severity="error" action={<Button color="inherit" disabled={query.isFetching} onClick={() => void query.refetch()}>Coba lagi</Button>}>Status belum bisa dimuat.</Alert>
       : dirty ? <Typography variant="body2" color="text.secondary">Simpan perubahan profil, lalu uji ulang percakapan.</Typography>
       : query.data.ready ? <Alert severity="success">Persiapan lengkap. Pastikan hasil simulasi sudah sesuai.</Alert>
-      : <Stack spacing={.5}>{missing.map(check => {
+      : <Stack spacing={1}>{missing.map(check => {
         const action = actions[check.code] || { label: check.label };
-        return action.onClick
+        return <Stack key={check.code} spacing={.25}><Typography variant="body2" color="error.main">{check.label}</Typography><Typography variant="caption" color="text.secondary">{check.detail}</Typography>{action.onClick
           ? <Button key={check.code} variant="text" size="small" onClick={action.onClick} sx={{ justifyContent: 'flex-start', textAlign: 'left', alignSelf: 'flex-start' }}>{action.label}</Button>
-          : <Typography key={check.code} variant="body2" color="text.secondary">{action.label}</Typography>;
+          : <Typography key={check.code} variant="body2" color="text.secondary">{action.label}</Typography>}</Stack>;
       })}</Stack>}
     <Typography variant="caption" color="text.secondary">Simulasi tidak mengirim pesan WhatsApp.</Typography>
   </Stack>;

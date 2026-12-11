@@ -366,14 +366,8 @@ func Groups(c *gin.Context) {
 		return
 	}
 	if c.Query("source") == "inbox" {
-		if c.Query("refresh") == "1" {
-			if _, err := services.WA(id).GetGroups(); err != nil {
-				c.JSON(502, gin.H{"error": "Metadata grup gagal diperbarui"})
-				return
-			}
-		} else {
-			services.WA(id).RefreshInboxGroupsAsync()
-		}
+		// Return local discovery immediately; network refresh is throttled and asynchronous.
+		services.WA(id).RefreshInboxGroupsAsync()
 		groups, err := services.WA(id).InboxGroupChoices()
 		if err != nil {
 			c.JSON(500, gin.H{"error": "Daftar grup Inbox gagal dibaca"})

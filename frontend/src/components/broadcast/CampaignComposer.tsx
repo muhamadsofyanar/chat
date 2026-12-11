@@ -99,7 +99,7 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
     const variableError = messageVariableError(message, recipients);
     if (variableError) return variableError;
     if (target === 'group') return groupsQuery.isPending ? 'Tunggu hingga daftar grup selesai dimuat.'
-      : groupsQuery.isError ? 'Daftar grup belum tersedia. Muat ulang terlebih dahulu.'
+      : (groupsQuery.isError && !groupsQuery.data) ? 'Daftar grup belum tersedia. Muat ulang terlebih dahulu.'
         : selectedGroups.some(jid => !groups.some(group => group.jid === jid)) ? 'Ada grup yang tidak tersedia. Pilih ulang grup.'
           : !selectedGroups.length ? 'Pilih minimal satu grup.' : '';
     return parsed.error || (parsed.invalid ? `${parsed.invalid} baris tidak valid. Perbaiki atau gunakan Format otomatis.`
@@ -171,7 +171,7 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
             <ToggleButton value="number">Nomor pribadi</ToggleButton><ToggleButton value="group">Grup WhatsApp</ToggleButton>
           </ToggleButtonGroup>}
           {target === 'number' ? <RecipientField agentId={agentId} value={recipientsText} onChange={value => { setRecipientsText(value); clearErrors(); }} error={errors.recipients} onLoadingChange={setLoadingRecipients} compact customVariables />
-            : <GroupRecipients key={agentId} agentId={agentId} groups={groups} selected={selectedGroups} onChange={value => { setSelectedGroups(value); clearErrors(); }} loading={groupsQuery.isPending} failed={groupsQuery.isError} onReload={() => void groupsQuery.refetch()} error={errors.recipients} />}
+            : <GroupRecipients key={agentId} agentId={agentId} groups={groups} selected={selectedGroups} onChange={value => { setSelectedGroups(value); clearErrors(); }} loading={groupsQuery.isPending} failed={groupsQuery.isError && !groupsQuery.data} onReload={() => void groupsQuery.refetch()} error={errors.recipients} />}
           {target === 'number' && parsed.duplicate > 0 && <Typography variant="caption" color="text.secondary">{parsed.duplicate} nomor duplikat digabung; data pertama dipakai.</Typography>}
           <Divider />
           {scheduled && <>

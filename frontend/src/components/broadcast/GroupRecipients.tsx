@@ -37,7 +37,7 @@ export default function GroupRecipients({ groups, selected, onChange, loading, f
   };
   const filtered = useMemo(() => groups.filter(group => (group.name || group.jid).toLowerCase().includes(search.trim().toLowerCase())), [groups, search]);
   return <Stack spacing={1.5}>
-    <Typography variant="body2" color="text.secondary">Pesan dikirim ke dalam grup yang dipilih.</Typography>
+    <Typography variant="body2" color="text.secondary">Daftar dari Inbox; keanggotaan dapat berubah. Pastikan pengiriman diizinkan pengelola grup.</Typography>
     <TextField size="small" label="Cari grup" value={search} onChange={event => setSearch(event.target.value)}
       slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> } }} />
     <Stack direction="row" spacing={1}>
@@ -52,12 +52,12 @@ export default function GroupRecipients({ groups, selected, onChange, loading, f
     {presetError && <Alert severity="warning">{presetError}</Alert>}
     <Button onClick={onReload} disabled={loading}>Muat ulang grup</Button>
     {loading ? <Box sx={{ py: 3, textAlign: 'center' }}><CircularProgress size={24} /></Box>
-      : failed ? <Alert severity="error" action={<Button color="inherit" onClick={onReload}>Coba lagi</Button>}>Grup belum bisa dimuat. Pastikan WhatsApp terhubung.</Alert>
+      : failed ? <Alert severity="error" action={<Button color="inherit" onClick={onReload}>Coba lagi</Button>}>Daftar grup Inbox gagal dimuat. Coba lagi atau periksa log aplikasi.</Alert>
         : !filtered.length ? <Typography color="text.secondary" variant="body2" sx={{ py: 3, textAlign: 'center' }}>{groups.length ? 'Grup tidak ditemukan.' : 'Belum ada grup.'}</Typography>
           : <List disablePadding sx={{ maxHeight: 300, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
             {filtered.map(group => <ListItemButton key={group.jid} onClick={() => onChange(selected.includes(group.jid) ? selected.filter(id => id !== group.jid) : [...selected, group.jid])}>
               <Checkbox edge="start" checked={selected.includes(group.jid)} tabIndex={-1} slotProps={{ input: { 'aria-label': `Pilih grup ${group.name || group.jid}` } }} />
-              <ListItemText primary={group.name || group.jid} secondary={`${group.participants} anggota`} slotProps={{ primary: { noWrap: true } }} />
+              <ListItemText primary={group.name || group.jid} secondary={group.participants ? `${group.participants} anggota` : "Jumlah anggota belum diketahui"} slotProps={{ primary: { noWrap: true } }} />
             </ListItemButton>)}
           </List>}
     <Typography variant="caption" color={error ? 'error' : 'text.secondary'}>{error || `${selected.length} grup dipilih`}</Typography>

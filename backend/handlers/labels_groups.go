@@ -365,6 +365,15 @@ func Groups(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "WhatsApp belum tersambung"})
 		return
 	}
+	if c.Query("source") == "inbox" {
+		groups, err := services.WA(id).InboxGroupChoices()
+		if err != nil {
+			c.JSON(500, gin.H{"error": "Daftar grup Inbox gagal dibaca"})
+			return
+		}
+		c.JSON(200, gin.H{"data": groups})
+		return
+	}
 	groups, err := services.WA(id).GetGroups()
 	if err != nil {
 		c.JSON(502, gin.H{"error": err.Error()})

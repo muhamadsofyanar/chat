@@ -1,0 +1,2 @@
+# v1.11.6 Preview 1
+Blast composer uses agent-scoped InboxReadState and in-memory group names rather than fetching joined groups on every open. Moderation and API listing unchanged. Inbox entries may be stale; immediate broadcast still requires existing live membership validation, which may fail if WhatsApp group lookup times out. Scheduled behavior unchanged. No schema, license or Docker changes. Build and live tests pending. AI and Status fixes not included.

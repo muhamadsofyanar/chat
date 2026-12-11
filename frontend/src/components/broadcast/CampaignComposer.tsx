@@ -13,7 +13,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SendIcon from '@mui/icons-material/Send';
 import EventIcon from '@mui/icons-material/EventOutlined';
-import { useCreateBroadcast, useCreateSchedule, useManagedGroups, useProducts } from '../../hooks';
+import { useCreateBroadcast, useCreateSchedule, useBroadcastGroups, useProducts } from '../../hooks';
 import { AUDIO_FILE_ACCEPT, attachmentError, isAudioAttachment } from '../../services/audioAttachment';
 import { defaultBroadcastSafetyForm } from '../../services/broadcastSafety';
 import { swalConfirm, swalToast } from '../../services/swal';
@@ -61,7 +61,7 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
   const { data: products = [] } = useProducts(agentId);
   const create = useCreateBroadcast(agentId);
   const createSchedule = useCreateSchedule(agentId);
-  const groupsQuery = useManagedGroups(agentId, open && target === 'group');
+  const groupsQuery = useBroadcastGroups(agentId, open && target === 'group');
   const groups = groupsQuery.data || [];
   const rotation = useBroadcastRotation(agentId);
   const parsed = useMemo(() => broadcastRecipients(recipientsText), [recipientsText]);

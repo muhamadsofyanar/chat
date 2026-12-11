@@ -3400,6 +3400,33 @@ func (w *waInstance) GetGroups() ([]WAGroup, error) {
 	return out, nil
 }
 
+// InboxGroupChoices is a local discovery snapshot, not proof of membership.
+func (w *waInstance) InboxGroupChoices() ([]WAGroup, error) {
+	var rows []models.InboxReadState
+	if err := database.DB.Select("sender", "chat_name").Where("agent_id = ? AND sender LIKE ?", w.agentID, "%@g.us").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	byID := map[string]WAGroup{}
+	for _, row := range rows {
+		if jid := NormalizeInboxSender(row.Sender); IsGroupJID(jid) {
+			byID[jid] = WAGroup{JID: jid, Name: row.ChatName}
+		}
+	}
+	for _, g := range w.CachedGroups() {
+		if g.Name != "" || byID[g.JID].JID == "" {
+			byID[g.JID] = g
+		}
+	}
+	out := make([]WAGroup, 0, len(byID))
+	for _, g := range byID {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].Name+out[i].JID) < strings.ToLower(out[j].Name+out[j].JID)
+	})
+	return out, nil
+}
+
 // GroupName membaca nama grup dari cache koneksi; tidak melakukan request
 // jaringan saat endpoint Inbox dipolling.
 func (w *waInstance) GroupName(groupJID string) string {

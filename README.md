@@ -1,4 +1,4 @@
-# NgertiKode.id | ChatLoop v1.11.0
+# NgertiKode.id | CHATLOP v1.13.0 RC
 
 ChatLoop — platform WhatsApp untuk bisnis: auto-reply AI berbasis knowledge base,
 inbox multi-agent, blast/broadcast dengan pengaman anti-blokir, CRM, jadwal, status, dan lainnya.

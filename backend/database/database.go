@@ -3,6 +3,7 @@
 package database
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -162,20 +163,35 @@ func backfillInboxLastMsgAt() {
 // dibuka kembali. Receipt lama tidak dapat diminta ulang dari WhatsApp, jadi status
 // ini dibedakan sebagai read_inferred sampai receipt read asli datang.
 func backfillHistoricalDeliveryStatus() {
-	// MySQL multi-table update replaces one UPDATE per conversation.
-	result := DB.Exec(`UPDATE chat_histories AS outgoing
-		JOIN (SELECT agent_id, sender, MAX(created_at) AS last_at
-		      FROM chat_histories WHERE TRIM(COALESCE(message, '')) <> ''
-		      GROUP BY agent_id, sender) AS incoming
-		ON incoming.agent_id = outgoing.agent_id AND incoming.sender = outgoing.sender
-		SET outgoing.delivery_status = 'read_inferred'
-		WHERE outgoing.created_at < incoming.last_at AND outgoing.wa_msg_id <> ''
-		AND TRIM(COALESCE(outgoing.reply, '')) <> ''
-		AND outgoing.delivery_status IN ('', 'sent', 'delivered')`)
-	if result.Error != nil {
-		log.Printf("Backfill status pesan lama gagal: %v", result.Error)
-	} else if result.RowsAffected > 0 {
-		log.Printf("Backfill status terbaca untuk %d pesan lama berdasarkan balasan pelanggan sesudahnya", result.RowsAffected)
+	type latestIncoming struct {
+		AgentID uint
+		Sender  string
+		LastAt  time.Time
+	}
+	var rows []latestIncoming
+	if err := DB.Model(&models.ChatHistory{}).
+		Select("agent_id, sender, MAX(created_at) AS last_at").
+		Where("TRIM(COALESCE(message, '')) <> ''").
+		Group("agent_id, sender").
+		Scan(&rows).Error; err != nil {
+		log.Printf("Backfill status pesan lama gagal membaca bukti interaksi: %v", err)
+		return
+	}
+
+	var updated int64
+	for _, row := range rows {
+		result := DB.Model(&models.ChatHistory{}).
+			Where(
+				"agent_id = ? AND sender = ? AND created_at < ? AND wa_msg_id <> '' AND TRIM(COALESCE(reply, '')) <> '' AND delivery_status IN ?",
+				row.AgentID, row.Sender, row.LastAt, []string{"", "sent", "delivered"},
+			).
+			Update("delivery_status", "read_inferred")
+		if result.Error == nil {
+			updated += result.RowsAffected
+		}
+	}
+	if updated > 0 {
+		log.Printf("Backfill status terbaca untuk %d pesan lama berdasarkan balasan pelanggan sesudahnya", updated)
 	}
 }
 
@@ -205,7 +221,7 @@ func LegacyGroupPhoneAlias(s string) string {
 // JID grup adalah identitas thread kanonik dan tidak boleh kehilangan @g.us.
 func normalizedSenderFieldValue(value string) (string, bool) {
 	value = strings.TrimSpace(value)
-	if value == "" || !strings.HasSuffix(strings.ToLower(value), "@s.whatsapp.net") {
+	if value == "" || strings.HasSuffix(strings.ToLower(value), "@g.us") {
 		return "", false
 	}
 	clean := strings.SplitN(value, "@", 2)[0]
@@ -318,17 +334,15 @@ func MergeLegacyGroupThread(agentID uint, legacySender, canonicalJID string) (in
 	var affected int64
 
 	var legacyState models.InboxReadState
-	legacyResult := tx.Where("agent_id = ? AND sender = ?", agentID, legacySender).Order("id").Limit(1).Find(&legacyState)
-	if legacyResult.Error != nil {
-		return rollback(legacyResult.Error)
+	legacyErr := tx.Where("agent_id = ? AND sender = ?", agentID, legacySender).First(&legacyState).Error
+	if legacyErr != nil && !errors.Is(legacyErr, gorm.ErrRecordNotFound) {
+		return rollback(legacyErr)
 	}
-	if legacyResult.RowsAffected > 0 {
+	if legacyErr == nil {
 		var canonicalState models.InboxReadState
-		canonicalResult := tx.Where("agent_id = ? AND sender = ?", agentID, canonicalJID).Order("id").Limit(1).Find(&canonicalState)
+		canonicalErr := tx.Where("agent_id = ? AND sender = ?", agentID, canonicalJID).First(&canonicalState).Error
 		switch {
-		case canonicalResult.Error != nil:
-			return rollback(canonicalResult.Error)
-		case canonicalResult.RowsAffected == 0:
+		case errors.Is(canonicalErr, gorm.ErrRecordNotFound):
 			result := tx.Model(&models.InboxReadState{}).
 				Where("id = ?", legacyState.ID).
 				Update("sender", canonicalJID)
@@ -336,6 +350,8 @@ func MergeLegacyGroupThread(agentID uint, legacySender, canonicalJID string) (in
 				return rollback(result.Error)
 			}
 			affected += result.RowsAffected
+		case canonicalErr != nil:
+			return rollback(canonicalErr)
 		default:
 			unread := canonicalState.WhatsAppUnreadCount
 			if legacyState.WhatsAppSynced && (!canonicalState.WhatsAppSynced || legacyState.UpdatedAt.After(canonicalState.UpdatedAt)) {

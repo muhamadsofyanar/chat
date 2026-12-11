@@ -73,7 +73,8 @@ const (
 	mediaWASendTimeout         = 90 * time.Second
 	// History grup dibatasi agar initial sync dari akun dengan banyak grup tidak
 	// memenuhi antrean database dan membuat Inbox terasa macet.
-	groupHistoryPerChatLimit = 100
+	groupHistoryPerChatLimit  = 100
+	groupHistoryPerChunkLimit = 1000
 )
 
 var errHistoryAnchorUnavailable = errors.New("belum ada pesan acuan untuk catch-up")
@@ -176,7 +177,6 @@ type HistoryChatState struct {
 	UnreadCount  int
 	MarkedUnread bool
 	Archived     bool
-	ArchiveKnown bool // Explicit archive field present in history payload.
 	Timestamp    time.Time
 }
 type HistoryChatStateHandler func(agentID uint, states []HistoryChatState)
@@ -239,8 +239,6 @@ type ChatPresenceHandler func(agentID uint, sender string, active bool)
 type MessageRevokeHandler func(agentID uint, messageID string)
 
 type waInstance struct {
-	groupRecoveryMu      sync.Mutex
-	groupRecoveryAt      map[string]time.Time
 	contactNamesMu       sync.Mutex
 	contactNamesCache    savedContactCache
 	mu                   sync.Mutex
@@ -687,7 +685,8 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		w.qrCode = ""
 		client := w.client
 		w.contactsSynced = true
-		w.readStatesSynced = false
+		syncReadStates := !w.readStatesSynced
+		w.readStatesSynced = true
 		w.readPollSeq++
 		readPollSeq := w.readPollSeq
 		w.mu.Unlock()
@@ -707,11 +706,26 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// event yang tertinggal selesai diterima.
 		w.scheduleReconciliation("connected", 2*time.Second)
 		Go("syncGroupNames", func() { w.refreshInboxGroups() })
-		Go("readStateReconciler", func() {
-			// Restore the original startup delay; use the same worker for retries and polling.
-			time.Sleep(3 * time.Second)
-			w.reconcileReadStates(readPollSeq)
-		})
+		if syncReadStates {
+			Go("syncReadStates", func() {
+				// Tunggu sinkronisasi awal whatsmeow selesai agar regular_low tidak
+				// berebut dengan patch startup. Retry menangani koneksi yang baru stabil.
+				time.Sleep(3 * time.Second)
+				var err error
+				for attempt := 1; attempt <= 3; attempt++ {
+					if err = w.syncReadStates(); err == nil {
+						log.Printf("WA agent %d: status baca antar perangkat tersinkron", w.agentID)
+						return
+					}
+					log.Printf("WA agent %d gagal sinkron status baca (percobaan %d/3): %v", w.agentID, attempt, err)
+					time.Sleep(time.Duration(attempt*3) * time.Second)
+				}
+				w.mu.Lock()
+				w.readStatesSynced = false
+				w.mu.Unlock()
+			})
+		}
+		Go("readStateReconciler", func() { w.reconcileReadStates(readPollSeq) })
 
 	case *events.Disconnected:
 		// Putus sementara (jaringan) — whatsmeow akan auto-reconnect sendiri.
@@ -799,7 +813,14 @@ func (w *waInstance) handleEvent(evt interface{}) {
 
 	case *events.MarkChatAsRead:
 		if onWhatsAppReadState != nil && v.Action != nil {
-			number := w.callSender(v.JID)
+			number := v.JID.User
+			if v.JID.Server == types.GroupServer {
+				number = v.JID.String()
+			} else if v.JID.Server != types.DefaultUserServer {
+				if resolved, err := phoneNumberForJID(context.Background(), w.client, v.JID); err == nil {
+					number = resolved
+				}
+			}
 			if number != "" {
 				read := v.Action.GetRead()
 				stateAt := w.orderedLiveMessageTime(number, v.Timestamp)
@@ -891,17 +912,6 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		if v.Name != nil {
 			w.rememberInboxGroup(&types.GroupInfo{JID: v.JID, GroupName: *v.Name})
 		}
-	case *events.UndecryptableMessage:
-		if v.Info.Chat.Server == types.GroupServer && !v.Info.IsFromMe {
-			chat, participant, id := v.Info.Chat.ToNonAD().String(), v.Info.Sender.ToNonAD().String(), string(v.Info.ID)
-			if w.reserveGroupRecovery(chat, id, time.Now()) {
-				Go("groupMessageRecovery", func() {
-					if err := w.RequestUnavailableMessage(chat, id, false, participant); err != nil {
-						log.Printf("WA agent %d: pemulihan pesan grup gagal: %v", w.agentID, err)
-					}
-				})
-			}
-		}
 	case *events.Message:
 		// status@broadcast (Status/Story) dan @newsletter adalah saluran sistem
 		// WhatsApp, bukan pelanggan. whatsmeow menandai pesan broadcast sebagai
@@ -947,14 +957,14 @@ func (w *waInstance) handleEvent(evt interface{}) {
 			return
 		}
 		// Respon PLACEHOLDER_MESSAGE_RESEND: simpan/update saja, jangan jalankan AI.
-		if v.UnavailableRequestID != "" {
+		if v.UnavailableRequestID != "" && !v.Info.IsGroup {
 			w.storeResentMessage(v)
 			return
 		}
 		// Semua pesan grup (masuk maupun kiriman kita dari HP/WA Web) masuk jalur
 		// khusus grup. Letakkan sebelum IsFromMe agar balasan grup dari perangkat lain
 		// tidak hilang. Jalur ini tetap tidak pernah memicu AI/CRM/webhook personal.
-		if v.Info.IsGroup || v.Info.Chat.Server == types.GroupServer {
+		if v.Info.IsGroup {
 			if onGroupMessage != nil {
 				text := groupMessageText(v)
 				if strings.TrimSpace(text) == "" {
@@ -1120,9 +1130,7 @@ func (w *waInstance) storeResentMessage(v *events.Message) {
 	if chat.Server == types.HiddenUserServer && !v.Info.RecipientAlt.IsEmpty() && v.Info.IsFromMe {
 		chat = v.Info.RecipientAlt
 	}
-	if chat.Server == types.GroupServer {
-		num = chat.ToNonAD().String()
-	} else if v.Info.IsFromMe {
+	if v.Info.IsFromMe {
 		num = chat.User
 	} else {
 		contact := v.Info.Sender
@@ -1254,6 +1262,7 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 		}
 	}
 	msgInChunk := 0
+	groupMsgInChunk := 0
 	for _, conv := range evt.Data.GetConversations() {
 		chatJID, err := types.ParseJID(conv.GetID())
 		if err != nil || chatJID.Server == types.BroadcastServer || chatJID.Server == types.NewsletterServer {
@@ -1288,17 +1297,26 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 			continue
 		}
 		w.storeHistoricalChatPin(sender, conv.GetPinned())
+		w.storeHistoricalChatArchive(sender, conv.GetArchived())
 		unread := int(conv.GetUnreadCount())
 		lastMsgAt := historyConversationTime(conv)
 		states = append(states, HistoryChatState{
 			Sender: sender, UnreadCount: unread, MarkedUnread: conv.GetMarkedAsUnread(),
-			Archived: conv.GetArchived(), ArchiveKnown: conv.Archived != nil,
+			Archived:  conv.GetArchived(),
 			Timestamp: lastMsgAt, Name: historyConversationName(conv, sender),
 		})
 		historyMessages := conv.GetMessages()
-		// Import every group message supplied by WhatsApp. Database writes remain
-		// bounded by the existing 250-message batch; do not starve later groups.
-
+		if isGroup {
+			remaining := groupHistoryPerChunkLimit - groupMsgInChunk
+			if remaining <= 0 {
+				continue
+			}
+			limit := groupHistoryPerChatLimit
+			if remaining < limit {
+				limit = remaining
+			}
+			historyMessages = newestHistoryMessages(historyMessages, limit)
+		}
 		for _, historyMsg := range historyMessages {
 			diagnostics.Messages++
 			webMsg := historyMsg.GetMessage()
@@ -1430,6 +1448,9 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 				DeliveryStatus: historyDeliveryStatus(webMsg.GetStatus(), msgEvt.Info.IsFromMe),
 			})
 			msgInChunk++
+			if isGroup {
+				groupMsgInChunk++
+			}
 			if mediaType != "" {
 				batch[len(batch)-1].MediaMetadata, _ = proto.Marshal(msgEvt.Message)
 			}
@@ -4800,8 +4821,14 @@ func (w *waInstance) syncReadStates() error {
 	if client == nil || !client.IsConnected() || !client.IsLoggedIn() {
 		return errors.New("WhatsApp belum tersambung")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	if err := w.restoreCachedChatPins(ctx, client); err != nil {
+		return fmt.Errorf("gagal membaca status chat tersimpan: %w", err)
+	}
+	if err := w.restoreCachedChatArchives(ctx, client); err != nil {
+		return fmt.Errorf("gagal membaca status arsip tersimpan: %w", err)
+	}
 	w.archiveSeenMu.Lock()
 	w.archiveSeen = make(map[string]bool)
 	w.archiveSeenMu.Unlock()
@@ -4809,17 +4836,6 @@ func (w *waInstance) syncReadStates() error {
 		w.archiveSeenMu.Lock()
 		w.archiveSeen = nil
 		w.archiveSeenMu.Unlock()
-		// Fall back to local cache only after the authoritative fetch fails.
-		cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := w.restoreCachedChatArchives(cacheCtx, client); err != nil {
-			log.Printf("WA agent %d: pemulihan cache arsip tertunda: %v", w.agentID, err)
-		}
-		cacheCancel()
-		cacheCtx, cacheCancel = context.WithTimeout(context.Background(), 20*time.Second)
-		if err := w.restoreCachedChatPins(cacheCtx, client); err != nil {
-			log.Printf("WA agent %d: pemulihan cache sematan tertunda: %v", w.agentID, err)
-		}
-		cacheCancel()
 		return fmt.Errorf("gagal mengambil app-state status baca: %w", err)
 	}
 	w.archiveSeenMu.Lock()
@@ -4833,16 +4849,13 @@ func (w *waInstance) syncReadStates() error {
 }
 
 // reconcileReadStates menjadi fallback saat notifikasi app-state dari server
-// terlewat. Periksa tiap 20 detik jika ada unread, atau 60 detik saat idle agar
+// terlewat. Periksa tiap 10 detik jika ada unread, atau 30 detik saat idle agar
 // perubahan sematan chat juga diterima ketika tidak ada pesan baru.
 func (w *waInstance) reconcileReadStates(seq uint64) {
-	ticker := time.NewTicker(20 * time.Second)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	idleTicks := 0
-	for first := true; ; first = false {
-		if !first {
-			<-ticker.C
-		}
+	for range ticker.C {
 		w.mu.Lock()
 		client := w.client
 		active := w.readPollSeq == seq && client != nil && client.IsConnected() && client.IsLoggedIn()
@@ -4853,39 +4866,17 @@ func (w *waInstance) reconcileReadStates(seq uint64) {
 		var unreadStates int64
 		if err := database.DB.Model(&models.InboxReadState{}).
 			Where("agent_id = ? AND whats_app_unread_count > 0", w.agentID).
-			Count(&unreadStates).Error; err != nil && !first {
+			Count(&unreadStates).Error; err != nil {
 			continue
 		}
 		idleTicks++
-		if !first && unreadStates == 0 && idleTicks%3 != 0 && w.InboxStateSyncStatus().State == "synced" {
+		if unreadStates == 0 && idleTicks%3 != 0 {
 			continue
 		}
-		w.mu.Lock()
-		needsFull := !w.readStatesSynced
-		recoveryAt := w.inboxRecoveryAt
-		state := w.inboxStateSync.State
-		w.mu.Unlock()
-		// Avoid repeatedly fetching a collection while the primary device is
-		// being given time to return its authenticated recovery snapshot.
-		if inboxRecoveryCoolingDown(recoveryAt, state, time.Now()) {
-			continue
-		}
-		var err error
-		if needsFull {
-			err = w.syncReadStates()
-			if err == nil {
-				w.mu.Lock()
-				if w.readPollSeq == seq && w.client == client {
-					w.readStatesSynced = true
-				}
-				w.mu.Unlock()
-			}
-		} else {
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-			err = w.syncInboxAppState(ctx, client, false)
-			cancel()
-		}
-		if err != nil && !errors.Is(err, whatsmeow.ErrNotConnected) && !errors.Is(err, errInboxRecoveryPending) {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		err := w.syncInboxAppState(ctx, client, false)
+		cancel()
+		if err != nil && !errors.Is(err, whatsmeow.ErrNotConnected) {
 			log.Printf("WA agent %d: rekonsiliasi status baca tertunda: %v", w.agentID, err)
 		}
 	}

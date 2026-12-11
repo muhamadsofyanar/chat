@@ -78,28 +78,3 @@ func TestInboxGroupDiscoveryPreservesUnreadAndNewerActivity(t *testing.T) {
 		t.Fatal("discovery changed unread/timeline", state)
 	}
 }
-
-func TestGroupDiscoveryAndPartialHistoryPreserveArchive(t *testing.T) {
-	db, _ := csWorkspaceDB(t)
-	if err := db.AutoMigrate(&models.InboxReadState{}); err != nil {
-		t.Fatal(err)
-	}
-	sender := "120363000000001@g.us"
-	if err := OnWAChatArchive(1, services.ChatArchiveUpdate{Sender: sender, Archived: true, FromHistory: true}); err != nil {
-		t.Fatal(err)
-	}
-	for _, input := range []services.HistoryChatState{
-		{Sender: sender, Name: "Group", MetadataOnly: true},
-		{Sender: sender},
-		{Sender: sender, ArchiveKnown: true},
-	} {
-		OnWAHistoryChatState(1, []services.HistoryChatState{input})
-		var state models.InboxReadState
-		if err := db.Where("agent_id = ? AND sender = ?", 1, sender).First(&state).Error; err != nil {
-			t.Fatal(err)
-		}
-		if state.Archived == input.ArchiveKnown {
-			t.Fatalf("unexpected archive state: %+v", input)
-		}
-	}
-}

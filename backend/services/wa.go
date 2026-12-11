@@ -3430,6 +3430,47 @@ func (w *waInstance) VerifyBroadcastGroup(ctx context.Context, groupJID string) 
 	return fmt.Errorf("keanggotaan grup tidak terverifikasi")
 }
 
+// VerifyBroadcastGroups bounds concurrent membership lookups and cancels on failure.
+func (w *waInstance) VerifyBroadcastGroups(ctx context.Context, groups []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	jobs := make(chan string)
+	failures := make(chan error, 1)
+	var wg sync.WaitGroup
+	for i := 0; i < 3 && i < len(groups); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for group := range jobs {
+				if err := w.VerifyBroadcastGroup(ctx, group); err != nil {
+					select {
+					case failures <- fmt.Errorf("%s: %w", group, err):
+					default:
+					}
+					cancel()
+					return
+				}
+			}
+		}()
+	}
+feed:
+	for _, group := range groups {
+		select {
+		case <-ctx.Done():
+			break feed
+		case jobs <- group:
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	select {
+	case err := <-failures:
+		return err
+	default:
+		return ctx.Err()
+	}
+}
+
 // RefreshInboxGroupsAsync refreshes discovery on demand, at most once per minute per agent.
 func (w *waInstance) RefreshInboxGroupsAsync() {
 	w.groupRefreshMu.Lock()

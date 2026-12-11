@@ -123,13 +123,17 @@ func APICreateBroadcast(c *gin.Context) {
 				return
 			}
 			if !seen[r.Number] {
-				if err := services.WA(id).VerifyBroadcastGroup(c.Request.Context(), r.Number); err != nil {
-					c.JSON(503, gin.H{"error": "Grup belum dapat diverifikasi: " + r.Number, "detail": err.Error()})
-					return
-				}
 				seen[r.Number] = true
 				recips = append(recips, r)
 			}
+		}
+		groups := make([]string, 0, len(recips))
+		for _, r := range recips {
+			groups = append(groups, r.Number)
+		}
+		if err := services.WA(id).VerifyBroadcastGroups(c.Request.Context(), groups); err != nil {
+			c.JSON(503, gin.H{"error": "Grup belum dapat diverifikasi", "detail": err.Error()})
+			return
 		}
 	} else {
 		recips = normalizeGuardRecipients(req.Recipients)

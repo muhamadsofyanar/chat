@@ -209,13 +209,17 @@ func CreateBroadcast(c *gin.Context) {
 				return
 			}
 			if !seen[r.Number] {
-				if err := services.WA(id).VerifyBroadcastGroup(c.Request.Context(), r.Number); err != nil {
-					c.JSON(503, gin.H{"error": "Grup belum dapat diverifikasi: " + r.Number, "detail": err.Error()})
-					return
-				}
 				seen[r.Number] = true
 				guardRecipients = append(guardRecipients, r)
 			}
+		}
+		groups := make([]string, 0, len(guardRecipients))
+		for _, r := range guardRecipients {
+			groups = append(groups, r.Number)
+		}
+		if err := services.WA(id).VerifyBroadcastGroups(c.Request.Context(), groups); err != nil {
+			c.JSON(503, gin.H{"error": "Grup belum dapat diverifikasi", "detail": err.Error()})
+			return
 		}
 	} else {
 		guardRecipients = normalizeGuardRecipients(reqRecipients)

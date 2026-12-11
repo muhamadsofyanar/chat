@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -137,6 +138,7 @@ func verifyCurrentLicense() bool {
 		if callErr == nil {
 			lease, verifyErr := verifyLease(envelope, req, time.Now(), true)
 			if verifyErr != nil {
+				log.Print("[license] signed lease validation failed")
 				status, callErr = StatusInvalidSignature, verifyErr
 			} else {
 				state.Lease = envelope
@@ -220,6 +222,7 @@ func callVerifyAPI(req ChatLoopLicenseRequest) (SignedChatLoopLease, string, err
 		return SignedChatLoopLease{}, StatusNetworkError, err
 	}
 	defer response.Body.Close()
+	log.Printf("[license] verification HTTP status=%d", response.StatusCode)
 	if response.StatusCode != http.StatusOK {
 		return SignedChatLoopLease{}, statusFromHTTP(response.StatusCode), fmt.Errorf("HTTP %d", response.StatusCode)
 	}
@@ -311,6 +314,7 @@ func setVerificationState(valid bool, status, message, packageType string) {
 	defer stateMu.Unlock()
 	VerifyResult, VerifyStatus, VerifyMessage, VerifyPackageType = valid, status, message, packageType
 	if !valid {
+		log.Printf("[license] verification failed: status=%q", status)
 		activeLeaseSignature = ""
 		monotonicLeaseDeadline = time.Time{}
 		nextOnlineCheck = time.Time{}

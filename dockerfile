@@ -10,7 +10,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY backend/ ./backend/
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags='-s -w' -o /out/wa-server ./backend
+COPY scripts/lib/license-build.mjs ./scripts/lib/license-build.mjs
+COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
+RUN mkdir -p /out && node --input-type=module -e "import { buildProtectedGo } from './scripts/lib/license-build.mjs'; buildProtectedGo(process.cwd(), './backend', '/out/wa-server', 'linux');"
 
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tzdata ffmpeg poppler-utils && rm -rf /var/lib/apt/lists/* \
@@ -23,4 +25,5 @@ ENV HOST=0.0.0.0 PORT=3030 STATIC_DIR=/app/frontend/dist DB_PATH=/app/data/wa-as
 USER chatlop
 EXPOSE 3030
 HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 CMD curl -fsS http://127.0.0.1:3030/healthz || exit 1
-ENTRYPOINT ["/app/wa-server"]
+COPY scripts/coolify-entrypoint.sh /app/coolify-entrypoint.sh
+ENTRYPOINT ["/bin/sh", "/app/coolify-entrypoint.sh"]

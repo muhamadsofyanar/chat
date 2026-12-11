@@ -110,3 +110,6 @@ Paket tidak menyertakan akun, lisensi, API key, atau data pelanggan dari instala
 
 ## Deployment Coolify (patch lokal v1.11.3)
 Lihat [panduan Coolify](docs/INSTALL-COOLIFY.md).
+
+## Patch lokal v1.11.4 — Linux Runtime Compatibility
+Docker build menggunakan fungsi buildProtectedGo resmi dari scripts/lib/license-build.mjs (linux/amd64), termasuk validasi trust sebelum kompilasi. Entrypoint melakukan preflight read-only tanpa mencetak rahasia atau identitas. Tidak ada perubahan protokol, trust, database, atau volume dari v1.11.3. Path Dockerfile dibuat eksplisit; warning Coolify belum dapat dipastikan hilang. HTTP 503 vendor_signing_service tetap membutuhkan pemeriksaan vendor jika berulang. Build Docker belum diuji lokal.

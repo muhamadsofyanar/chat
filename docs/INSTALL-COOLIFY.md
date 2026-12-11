@@ -14,3 +14,6 @@ Catatan: Go 1.26.10 dan Node 24 mengikuti kebutuhan sumber; image dan dependency
 
 ## Patch lokal v1.11.3
 Identitas instalasi ditetapkan eksplisit pada /app/data/.license-machine-id (path efektif sebelumnya sama). Jangan reset identitas atau volume. Restart aplikasi dibatasi lima percobaan gagal; setelah penyebab diperbaiki, start/redeploy manual. LICENSE_KEY adalah satu-satunya kredensial lisensi runtime V3; trust asli tertanam dan tidak diubah. HTTP 503 dengan kategori vendor_signing_service memerlukan pemeriksaan signer LMS vendor; patch ini tidak memperbaiki server vendor.
+
+## Patch lokal v1.11.4 — Linux Runtime Compatibility
+Docker build menggunakan fungsi buildProtectedGo resmi dari scripts/lib/license-build.mjs (linux/amd64), termasuk validasi trust sebelum kompilasi. Entrypoint melakukan preflight read-only tanpa mencetak rahasia atau identitas. Tidak ada perubahan protokol, trust, database, atau volume dari v1.11.3. Path Dockerfile dibuat eksplisit; warning Coolify belum dapat dipastikan hilang. HTTP 503 vendor_signing_service tetap membutuhkan pemeriksaan vendor jika berulang. Build Docker belum diuji lokal.

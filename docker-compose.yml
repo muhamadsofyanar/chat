@@ -2,7 +2,7 @@ services:
   app:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: ./Dockerfile
     restart: "on-failure:5"
     environment:
       APP_URL: https://chat.goodworks.biz.id

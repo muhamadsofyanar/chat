@@ -15,10 +15,10 @@ import DeepSeekConfigFields from './DeepSeekConfigFields';
 import AIModelSelect from './AIModelSelect';
 
 type AIConfig = {
-  ai_provider: 'openrouter' | 'deepseek'; api_key: string; api_model: string;
-  deepseek_api_key: string; deepseek_model: string; vision_model: string; embedding_model: string;
+  ai_provider: 'openrouter' | 'deepseek' | 'codingportal' | 'custom'; api_key: string; api_model: string;
+  custom_api_key: string; custom_model: string; codingportal_api_key: string; codingportal_model: string; deepseek_api_key: string; deepseek_model: string; vision_model: string; embedding_model: string;
 };
-const emptyAIConfig: AIConfig = { ai_provider: 'openrouter', api_key: '', api_model: '', deepseek_api_key: '', deepseek_model: '', vision_model: '', embedding_model: '' };
+const emptyAIConfig: AIConfig = { ai_provider: 'openrouter', api_key: '', api_model: '', custom_api_key: '', custom_model: '', codingportal_api_key: '', codingportal_model: '', deepseek_api_key: '', deepseek_model: '', vision_model: '', embedding_model: '' };
 
 type Props = {
   agent?: Agent;
@@ -71,7 +71,7 @@ export default function SetupWizard(props: Props) {
   const loadAIConfig = async () => {
     try {
       const { data } = await api.get<AIConfig>('/settings/api-config');
-      const config = { ...emptyAIConfig, ...data, ai_provider: data.ai_provider === 'deepseek' ? 'deepseek' as const : 'openrouter' as const };
+      const config = { ...emptyAIConfig, ...data, ai_provider: data.ai_provider === 'custom' ? 'custom' as const : data.ai_provider === 'codingportal' ? 'codingportal' as const : data.ai_provider === 'deepseek' ? 'deepseek' as const : 'openrouter' as const };
       setAiConfig(config); setAiSaved(config); setAiError('');
     } catch {
       setAiError('Pengaturan AI belum dapat dimuat. Coba lagi, atau atur lewat menu AI & Model.');
@@ -80,10 +80,10 @@ export default function SetupWizard(props: Props) {
   useEffect(() => { if (step >= 2 && !aiSaved) void loadAIConfig(); }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const aiProvider = aiConfig.ai_provider;
-  const aiKey = aiProvider === 'deepseek' ? aiConfig.deepseek_api_key : aiConfig.api_key;
-  const aiModel = aiProvider === 'deepseek' ? aiConfig.deepseek_model : aiConfig.api_model;
-  const aiConfigured = !!aiSaved && !!(aiProvider === 'deepseek' ? aiSaved.deepseek_api_key : aiSaved.api_key)
-    && !!(aiProvider === 'deepseek' ? aiSaved.deepseek_model : aiSaved.api_model);
+  const aiKey = aiProvider === 'custom' ? aiConfig.custom_api_key : aiProvider === 'codingportal' ? aiConfig.codingportal_api_key : aiProvider === 'deepseek' ? aiConfig.deepseek_api_key : aiConfig.api_key;
+  const aiModel = aiProvider === 'custom' ? aiConfig.custom_model : aiProvider === 'codingportal' ? aiConfig.codingportal_model : aiProvider === 'deepseek' ? aiConfig.deepseek_model : aiConfig.api_model;
+  const aiConfigured = !!aiSaved && aiSaved.ai_provider === aiProvider && !!(aiProvider === 'custom' ? aiSaved.custom_api_key : aiProvider === 'codingportal' ? aiSaved.codingportal_api_key : aiProvider === 'deepseek' ? aiSaved.deepseek_api_key : aiSaved.api_key)
+    && !!(aiProvider === 'custom' ? aiSaved.custom_model : aiProvider === 'codingportal' ? aiSaved.codingportal_model : aiProvider === 'deepseek' ? aiSaved.deepseek_model : aiSaved.api_model);
 
   const saveAIConfig = async () => {
     if (!aiKey.trim() || !aiModel.trim()) { setAiError('Isi API key dan pilih model dulu ya.'); return; }
@@ -225,16 +225,16 @@ export default function SetupWizard(props: Props) {
         <Box sx={{ mt: 3 }}>
           <Stack spacing={2} sx={{ maxWidth: 640 }}>
             <Typography variant="body2">AI butuh otak dulu sebelum bisa diajarin bisnismu. Pilih penyedia, tempel API key kamu, lalu pilih modelnya. Biaya pemakaian dibayar langsung ke penyedia ini.</Typography>
-            {aiConfigured && <Alert severity="success" icon={<CheckCircleIcon />}>Model AI sudah tersambung ({aiProvider === 'deepseek' ? 'DeepSeek' : 'OpenRouter'}). Kamu bisa langsung lanjut.</Alert>}
+            {aiConfigured && <Alert severity="success" icon={<CheckCircleIcon />}>Model AI sudah tersambung ({aiProvider === 'custom' ? 'Custom AI' : aiProvider === 'codingportal' ? 'Coding Portal' : aiProvider === 'deepseek' ? 'DeepSeek' : 'OpenRouter'}). Kamu bisa langsung lanjut.</Alert>}
             {aiError && <Alert severity="warning" action={<Button color="inherit" size="small" onClick={() => void loadAIConfig()}>Coba lagi</Button>}>{aiError}</Alert>}
             <FormControl fullWidth>
               <InputLabel id="wizard-provider-label">Penyedia AI</InputLabel>
               <Select labelId="wizard-provider-label" label="Penyedia AI" value={aiProvider} onChange={e => setAiConfig(c => ({ ...c, ai_provider: e.target.value as AIConfig['ai_provider'] }))}>
-                <MenuItem value="deepseek">DeepSeek — lebih murah, disarankan</MenuItem>
+                <MenuItem value="custom">Custom AI (server)</MenuItem><MenuItem value="codingportal">Coding Portal</MenuItem><MenuItem value="deepseek">DeepSeek — lebih murah, disarankan</MenuItem>
                 <MenuItem value="openrouter">OpenRouter — banyak pilihan model</MenuItem>
               </Select>
             </FormControl>
-            {aiProvider === 'deepseek' ? (
+            {aiProvider === 'custom' ? <Stack spacing={2}><TextField label="API key Custom AI" type="password" value={aiConfig.custom_api_key} onChange={e => setAiConfig(c => ({...c, custom_api_key:e.target.value}))} /><AIModelSelect label="Model Custom AI" provider="custom" apiKey={aiConfig.custom_api_key} model={aiConfig.custom_model} onModel={v => setAiConfig(c => ({...c,custom_model:v}))} enabled={!!aiConfig.custom_api_key.trim()} /><TextField label="ID model manual" value={aiConfig.custom_model} onChange={e => setAiConfig(c => ({...c,custom_model:e.target.value}))} /></Stack> : aiProvider === 'codingportal' ? <Stack spacing={2}><TextField label="API key Coding Portal" type="password" value={aiConfig.codingportal_api_key} onChange={e => setAiConfig(c => ({...c, codingportal_api_key:e.target.value}))} /><AIModelSelect label="Model Coding Portal" provider="codingportal" apiKey={aiConfig.codingportal_api_key} model={aiConfig.codingportal_model} onModel={v => setAiConfig(c => ({...c,codingportal_model:v}))} enabled={!!aiConfig.codingportal_api_key.trim()} /><TextField label="ID model manual" value={aiConfig.codingportal_model} onChange={e => setAiConfig(c => ({...c,codingportal_model:e.target.value}))} /></Stack> : aiProvider === 'deepseek' ? (
               <Stack spacing={2.5}>
                 <Alert severity="info">
                   Belum punya token DeepSeek? Buka <Link href="https://platform.deepseek.com/top_up" target="_blank" rel="noopener noreferrer">platform DeepSeek</Link>, pilih menu <strong>Top Up</strong> dan isi saldo dulu. Setelah itu buka menu <strong>API Keys</strong>, buat token baru, salin, lalu tempel di bawah ini.

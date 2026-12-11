@@ -61,7 +61,7 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
   const { data: products = [] } = useProducts(agentId);
   const create = useCreateBroadcast(agentId);
   const createSchedule = useCreateSchedule(agentId);
-  const groupsQuery = useManagedGroups(agentId, open && scheduled && target === 'group');
+  const groupsQuery = useManagedGroups(agentId, open && target === 'group');
   const groups = groupsQuery.data || [];
   const rotation = useBroadcastRotation(agentId);
   const parsed = useMemo(() => broadcastRecipients(recipientsText), [recipientsText]);
@@ -75,7 +75,7 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
   const audio = isAudioAttachment(file);
   const saving = create.isPending || createSchedule.isPending;
   const busy = saving || confirming || loadingTemplate || loadingRecipients;
-  const senderProblem = scheduled ? '' : rotation.problem;
+  const senderProblem = scheduled || target === 'group' ? '' : rotation.problem;
   const delayError = ![minDelay, maxDelay, restEvery, restDuration].every(Number.isInteger)
     ? 'Gunakan angka bulat untuk jeda pengiriman.'
     : minDelay < 1 || maxDelay < minDelay ? 'Jeda minimal 1 detik; maksimal tidak boleh lebih kecil.'
@@ -136,11 +136,11 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
         id = (await createSchedule.mutateAsync(form)).data?.id || null;
         swalToast(`Jadwal tersimpan untuk ${recipients.length} ${target === 'group' ? 'grup' : 'penerima'}.`);
       } else {
-        if (!await swalConfirm(`Mulai Blast ke ${recipients.length} nomor?`, 'Pesan akan dikirim sesuai pratinjau. Kontak yang membalas STOP otomatis dilewati.')) return;
+        if (!await swalConfirm(`Mulai Blast ke ${recipients.length} ${target === 'group' ? 'grup' : 'nomor'}?`, target === 'group' ? 'Pastikan pengiriman diizinkan oleh pengelola grup.' : 'Pesan akan dikirim sesuai pratinjau. Kontak yang membalas STOP otomatis dilewati.')) return;
         const result = await create.mutateAsync({
-        message, recipients, min_delay: minDelay, max_delay: maxDelay,
+        target_type: target, message, recipients, min_delay: minDelay, max_delay: maxDelay,
         rest_every: restEvery, rest_duration: restDuration, file, voice_note: voiceNote, audio_seconds: audioSeconds,
-        agent_ids: rotation.ids.length ? [agentId, ...rotation.ids] : undefined,
+        agent_ids: target === 'number' && rotation.ids.length ? [agentId, ...rotation.ids] : undefined,
         product_id: productId || undefined, safety: defaultBroadcastSafetyForm(),
       });
         id = result.data?.id || null;
@@ -167,11 +167,11 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
             <Typography variant="h6">Data penerima</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>Isi data terlebih dahulu. Kolom tambahannya langsung tersedia sebagai variabel pesan.</Typography>
           </Box>
-          {scheduled && <ToggleButtonGroup value={target} exclusive size="small" aria-label="Tujuan pengiriman" onChange={(_, value) => { if (value) { setTarget(value); clearErrors(); } }}>
+          {<ToggleButtonGroup value={target} exclusive size="small" aria-label="Tujuan pengiriman" onChange={(_, value) => { if (value) { setTarget(value); clearErrors(); } }}>
             <ToggleButton value="number">Nomor pribadi</ToggleButton><ToggleButton value="group">Grup WhatsApp</ToggleButton>
           </ToggleButtonGroup>}
           {target === 'number' ? <RecipientField agentId={agentId} value={recipientsText} onChange={value => { setRecipientsText(value); clearErrors(); }} error={errors.recipients} onLoadingChange={setLoadingRecipients} compact customVariables />
-            : <GroupRecipients groups={groups} selected={selectedGroups} onChange={value => { setSelectedGroups(value); clearErrors(); }} loading={groupsQuery.isPending} failed={groupsQuery.isError} onReload={() => void groupsQuery.refetch()} error={errors.recipients} />}
+            : <GroupRecipients key={agentId} agentId={agentId} groups={groups} selected={selectedGroups} onChange={value => { setSelectedGroups(value); clearErrors(); }} loading={groupsQuery.isPending} failed={groupsQuery.isError} onReload={() => void groupsQuery.refetch()} error={errors.recipients} />}
           {target === 'number' && parsed.duplicate > 0 && <Typography variant="caption" color="text.secondary">{parsed.duplicate} nomor duplikat digabung; data pertama dipakai.</Typography>}
           <Divider />
           {scheduled && <>
@@ -186,13 +186,13 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
           </>}
           <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 2 }}>
             <Typography color="text.secondary" variant="body2">Pengirim</Typography>
-            <Typography variant="body2" sx={{ textAlign: 'right' }}>{rotation.ids.length ? `${rotation.pool.length} nomor` : rotation.agents.find(agent => agent.id === agentId)?.name || 'Nomor utama'}</Typography>
+            <Typography variant="body2" sx={{ textAlign: 'right' }}>{target === 'number' && rotation.ids.length ? `${rotation.pool.length} nomor` : rotation.agents.find(agent => agent.id === agentId)?.name || 'Nomor utama'}</Typography>
           </Stack>
           <Accordion disableGutters elevation={0}>
             <AccordionSummary expandIcon={<ExpandMoreIcon />}><Box><Typography variant="body2">Pengaturan pengiriman</Typography><Typography variant="caption" color="text.secondary">Jeda {minDelay}–{maxDelay} detik</Typography></Box></AccordionSummary>
             <AccordionDetails><Stack spacing={2}>
               <DelayFields {...{ minDelay, maxDelay, restEvery, restDuration, setMinDelay, setMaxDelay, setRestEvery, setRestDuration }} error={delayError} onEditDelay={clearErrors} />
-              {!scheduled && <><Divider /><BroadcastRotationSettings rotation={rotation} /></>}
+              {!scheduled && target === 'number' && <><Divider /><BroadcastRotationSettings rotation={rotation} /></>}
             </Stack></AccordionDetails>
           </Accordion>
           {(senderProblem || delayError) && <Alert severity="warning" action={!scheduled && rotation.failed ? <Button color="inherit" onClick={rotation.refresh}>Coba lagi</Button> : undefined}>{senderProblem || delayError}</Alert>}

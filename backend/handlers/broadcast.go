@@ -141,6 +141,18 @@ func CreateBroadcast(c *gin.Context) {
 		return
 	}
 
+	targetType := strings.TrimSpace(c.PostForm("target_type"))
+	if targetType == "" {
+		targetType = "number"
+	}
+	if targetType != "number" && targetType != "group" {
+		c.JSON(400, gin.H{"error": "Target tidak valid"})
+		return
+	}
+	if targetType == "group" && (strings.TrimSpace(c.PostForm("agent_ids")) != "" || strings.TrimSpace(c.PostForm("contact_name")) != "" || strings.TrimSpace(c.PostForm("contact_number")) != "") {
+		c.JSON(400, gin.H{"error": "Grup tidak mendukung rotasi atau kartu kontak"})
+		return
+	}
 	// Rotasi nomor dari form web. Nomor utama selalu menjadi anggota pertama;
 	// nomor tambahan wajib milik tenant yang sama dan sedang tersambung.
 	pool := []uint{id}
@@ -187,7 +199,32 @@ func CreateBroadcast(c *gin.Context) {
 
 	b := models.Broadcast{}
 
-	guardRecipients := normalizeGuardRecipients(reqRecipients)
+	var guardRecipients []broadcastGuardRecipient
+	if targetType == "group" {
+		groups, err := services.WA(id).GetGroups()
+		if err != nil {
+			c.JSON(503, gin.H{"error": "Daftar grup belum tersedia"})
+			return
+		}
+		allowed := map[string]bool{}
+		for _, group := range groups {
+			allowed[group.JID] = true
+		}
+		seen := map[string]bool{}
+		for _, r := range reqRecipients {
+			r.Number = strings.TrimSpace(r.Number)
+			if !services.IsGroupJID(r.Number) || !allowed[r.Number] {
+				c.JSON(400, gin.H{"error": "Grup tidak valid atau bukan anggota"})
+				return
+			}
+			if !seen[r.Number] {
+				seen[r.Number] = true
+				guardRecipients = append(guardRecipients, r)
+			}
+		}
+	} else {
+		guardRecipients = normalizeGuardRecipients(reqRecipients)
+	}
 	if len(guardRecipients) == 0 {
 		c.JSON(400, gin.H{"error": "Tidak ada nomor valid"})
 		return
@@ -200,6 +237,7 @@ func CreateBroadcast(c *gin.Context) {
 	// Broadcast murni: kirim langsung ke daftar tanpa pengecekan nomor ke WhatsApp
 	// maupun gating consent/risiko. Pengaman tetap berjalan di worker runBroadcast:
 	// opt-out (STOP) dilewati, kuota bulanan & jeda/istirahat dihormati.
+	b.TargetType = targetType
 	b.TenantID = tid
 	b.AgentID = id
 	b.Message = message

@@ -17,6 +17,8 @@ import (
 
 // apiBroadcastReq = body untuk POST /api/v1/broadcasts (broadcast massal via API).
 type apiBroadcastReq struct {
+	TargetType   string                    `json:"target_type"`
+	PresetName   string                    `json:"preset_name"`
 	Message      string                    `json:"message"`
 	Recipients   []broadcastGuardRecipient `json:"recipients"`
 	MinDelay     int                       `json:"min_delay"`
@@ -41,6 +43,32 @@ func APICreateBroadcast(c *gin.Context) {
 	if strings.TrimSpace(req.Message) == "" {
 		c.JSON(400, gin.H{"error": "message wajib diisi."})
 		return
+	}
+	target := strings.TrimSpace(req.TargetType)
+	if target == "" {
+		target = "number"
+	}
+	if target != "number" && target != "group" {
+		c.JSON(400, gin.H{"error": "target_type tidak valid"})
+		return
+	}
+	if target == "group" && len(req.AgentIDs) > 0 {
+		c.JSON(400, gin.H{"error": "Rotasi nomor tidak didukung untuk grup"})
+		return
+	}
+	if req.PresetName != "" {
+		if target != "group" || len(req.Recipients) > 0 {
+			c.JSON(400, gin.H{"error": "Gunakan preset grup atau recipients, bukan keduanya"})
+			return
+		}
+		var preset models.GroupPreset
+		if database.DB.Where("agent_id = ? AND name = ?", id, strings.TrimSpace(req.PresetName)).First(&preset).Error != nil {
+			c.JSON(404, gin.H{"error": "Preset tidak ditemukan"})
+			return
+		}
+		for _, jid := range preset.Groups {
+			req.Recipients = append(req.Recipients, broadcastGuardRecipient{Number: jid})
+		}
 	}
 	if len(req.Recipients) == 0 {
 		c.JSON(400, gin.H{"error": "recipients wajib diisi."})
@@ -85,7 +113,32 @@ func APICreateBroadcast(c *gin.Context) {
 		return
 	}
 
-	recips := normalizeGuardRecipients(req.Recipients)
+	var recips []broadcastGuardRecipient
+	if target == "group" {
+		groups, err := services.WA(id).GetGroups()
+		if err != nil {
+			c.JSON(503, gin.H{"error": "Daftar grup belum tersedia"})
+			return
+		}
+		allowed := map[string]bool{}
+		for _, group := range groups {
+			allowed[group.JID] = true
+		}
+		seen := map[string]bool{}
+		for _, r := range req.Recipients {
+			r.Number = strings.TrimSpace(r.Number)
+			if !services.IsGroupJID(r.Number) || !allowed[r.Number] {
+				c.JSON(400, gin.H{"error": "Grup tidak valid atau bukan anggota"})
+				return
+			}
+			if !seen[r.Number] {
+				seen[r.Number] = true
+				recips = append(recips, r)
+			}
+		}
+	} else {
+		recips = normalizeGuardRecipients(req.Recipients)
+	}
 	if len(recips) == 0 {
 		c.JSON(400, gin.H{"error": "Tidak ada nomor valid."})
 		return
@@ -99,6 +152,7 @@ func APICreateBroadcast(c *gin.Context) {
 	restEvery, restDuration := normalizeBroadcastRest(req.RestEvery, req.RestDuration)
 
 	b := models.Broadcast{
+		TargetType:   target,
 		TenantID:     tid,
 		AgentID:      id,
 		Message:      req.Message,

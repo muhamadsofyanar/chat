@@ -88,7 +88,7 @@ func Init() {
 		&models.AppSetting{},
 		&models.ClosingForm{}, &models.ClosingRecord{},
 		&models.ShippingCity{},
-		&models.GroupGuardConfig{}, &models.GroupModerationLog{},
+		&models.GroupPreset{}, &models.GroupGuardConfig{}, &models.GroupModerationLog{},
 		&models.MetaConversionEvent{},
 	); err != nil {
 		fatalDatabaseStartup("Migrasi database gagal", err)

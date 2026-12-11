@@ -1442,9 +1442,10 @@ export function useBroadcastDetail(agentId: number, bid: number | null) {
 export function useCreateBroadcast(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: { message: string; recipients: { number: string; name: string; variables?: Record<string, string> }[]; min_delay: number; max_delay: number; rest_every: number; rest_duration: number; file: File | null; voice_note?: boolean; audio_seconds?: number; safety: BroadcastSafetyForm; agent_ids?: number[]; product_id?: number }) => {
+    mutationFn: async (body: { target_type?: 'number' | 'group'; message: string; recipients: { number: string; name: string; variables?: Record<string, string> }[]; min_delay: number; max_delay: number; rest_every: number; rest_duration: number; file: File | null; voice_note?: boolean; audio_seconds?: number; safety: BroadcastSafetyForm; agent_ids?: number[]; product_id?: number }) => {
       const fd = new FormData();
       fd.append('message', body.message);
+      fd.append('target_type', body.target_type || 'number');
       fd.append('recipients', JSON.stringify(body.recipients));
       fd.append('min_delay', String(body.min_delay));
       fd.append('max_delay', String(body.max_delay));

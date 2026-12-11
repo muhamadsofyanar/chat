@@ -106,6 +106,9 @@ func dispatchDueStatuses(ctx context.Context, db *gorm.DB, now time.Time, connec
 				state = "interrupted"
 			}
 			log.Printf("[status-story] id=%d agent=%d tahap=%s error=%v", s.ID, s.AgentID, state, err)
+			if uncertain != nil {
+				log.Printf("[status-story] id=%d penyebab_tipe=%T timeout=%t cancelled=%t", s.ID, uncertain.Err, errors.Is(uncertain.Err, context.DeadlineExceeded), errors.Is(uncertain.Err, context.Canceled))
+			}
 		}
 		finishScheduledStatus(db, s.ID, state, detail)
 	}

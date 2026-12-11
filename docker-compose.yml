@@ -5,6 +5,7 @@ services:
       dockerfile: ./Dockerfile
     restart: "on-failure:5"
     environment:
+      CUSTOM_AI_BASE_URL: ${CUSTOM_AI_BASE_URL:-}
       APP_URL: https://chat.goodworks.biz.id
       CORS_ALLOWED_ORIGINS: https://chat.goodworks.biz.id
       DB_HOST: mysql

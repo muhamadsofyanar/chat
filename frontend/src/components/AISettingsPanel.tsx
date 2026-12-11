@@ -14,11 +14,11 @@ import { aiModelName, usesDeepSeekVision } from './aiModelNames';
 import DeepSeekConfigFields from './DeepSeekConfigFields';
 
 type AIConfig = {
-  ai_provider: 'openrouter' | 'deepseek'; api_key: string; api_model: string;
-  deepseek_api_key: string; deepseek_model: string; vision_model: string; embedding_model: string;
+  ai_provider: 'openrouter' | 'deepseek' | 'codingportal' | 'custom'; api_key: string; api_model: string;
+  custom_api_key: string; custom_model: string; codingportal_api_key: string; codingportal_model: string; deepseek_api_key: string; deepseek_model: string; vision_model: string; embedding_model: string;
 };
-const emptyConfig: AIConfig = { ai_provider: 'openrouter', api_key: '', api_model: '', deepseek_api_key: '', deepseek_model: '', vision_model: '', embedding_model: '' };
-const providerName = (provider: string) => provider === 'deepseek' ? 'DeepSeek' : 'OpenRouter';
+const emptyConfig: AIConfig = { ai_provider: 'openrouter', api_key: '', api_model: '', custom_api_key: '', custom_model: '', codingportal_api_key: '', codingportal_model: '', deepseek_api_key: '', deepseek_model: '', vision_model: '', embedding_model: '' };
+const providerName = (provider: string) => provider === 'custom' ? 'Custom AI' : provider === 'codingportal' ? 'Coding Portal' : provider === 'deepseek' ? 'DeepSeek' : 'OpenRouter';
 const errorMessage = (error: unknown, fallback: string) => (error as { response?: { data?: { error?: string } } }).response?.data?.error || fallback;
 
 // Kept mounted by Dashboard so navigating to another menu preserves unsaved edits.
@@ -50,7 +50,7 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
     try {
       const { data } = await api.get<AIConfig>('/settings/api-config', { signal: controller.signal });
       if (controller.signal.aborted) return;
-      const config = { ...emptyConfig, ...data, ai_provider: data.ai_provider === 'deepseek' ? 'deepseek' as const : 'openrouter' as const };
+      const config = { ...emptyConfig, ...data, ai_provider: data.ai_provider === 'custom' ? 'custom' as const : data.ai_provider === 'codingportal' ? 'codingportal' as const : data.ai_provider === 'deepseek' ? 'deepseek' as const : 'openrouter' as const };
       setDraft(config); setSaved(config);
     } catch (error) {
       if (!controller.signal.aborted) setLoadError(errorMessage(error, 'Pengaturan AI belum dapat dimuat. Coba lagi.'));
@@ -65,8 +65,9 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
 
   const changed = saved !== null && (Object.keys(emptyConfig) as (keyof AIConfig)[]).some(key => draft[key].trim() !== saved[key].trim());
   const deepSeek = draft.ai_provider === 'deepseek';
-  const selectedKey = deepSeek ? draft.deepseek_api_key : draft.api_key;
-  const selectedModel = deepSeek ? draft.deepseek_model : draft.api_model;
+  const coding = draft.ai_provider === 'codingportal';
+  const selectedKey = draft.ai_provider === 'custom' ? draft.custom_api_key : coding ? draft.codingportal_api_key : deepSeek ? draft.deepseek_api_key : draft.api_key;
+  const selectedModel = draft.ai_provider === 'custom' ? draft.custom_model : coding ? draft.codingportal_model : deepSeek ? draft.deepseek_model : draft.api_model;
   const openRouterSaved = !!saved?.api_key;
   const openRouterKeyEdited = draft.api_key.trim() !== (saved?.api_key || '').trim();
   const visionReady = openRouterSaved && !openRouterKeyEdited;
@@ -75,7 +76,7 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
   const save = async () => {
     if (!saved || !changed || saving || !selectedKey.trim() || !selectedModel.trim()) return;
     const submitted = Object.fromEntries(Object.entries(draft).map(([key, value]) => [key, value.trim()])) as AIConfig;
-    const body = Object.fromEntries(Object.entries(submitted).filter(([key, value]) => value && (!(key === 'api_key' || key === 'deepseek_api_key') || !value.includes('*'))));
+    const body = Object.fromEntries(Object.entries(submitted).filter(([key, value]) => value && (!(key === 'api_key' || key === 'deepseek_api_key' || key === 'codingportal_api_key' || key === 'custom_api_key') || !value.includes('*'))));
     setSaving(true); setSaveError('');
     try {
       await api.put('/settings/api-config', body);
@@ -84,7 +85,7 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
       for (const key of Object.keys(emptyConfig) as (keyof AIConfig)[]) {
         if (!persisted[key]) Object.assign(persisted, { [key]: saved[key] });
       }
-      for (const key of ['api_key', 'deepseek_api_key'] as const) if (persisted[key]) persisted[key] = '****';
+      for (const key of ['api_key', 'deepseek_api_key', 'codingportal_api_key', 'custom_api_key'] as const) if (persisted[key]) persisted[key] = '****';
       setDraft(persisted); setSaved(persisted);
       swalToast('Konfigurasi AI disimpan. Model langsung aktif.', 'success');
     } catch (error) { setSaveError(errorMessage(error, 'Pengaturan belum tersimpan. Coba lagi.')); }
@@ -109,10 +110,10 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
               <FormControl fullWidth>
                 <InputLabel id="chat-provider-label">Penyedia AI</InputLabel>
                 <Select labelId="chat-provider-label" label="Penyedia AI" value={draft.ai_provider} onChange={event => update('ai_provider', event.target.value as AIConfig['ai_provider'])}>
-                  <MenuItem value="openrouter">OpenRouter</MenuItem><MenuItem value="deepseek">DeepSeek</MenuItem>
+                  <MenuItem value="custom">Custom AI (server)</MenuItem><MenuItem value="codingportal">Coding Portal</MenuItem><MenuItem value="openrouter">OpenRouter</MenuItem><MenuItem value="deepseek">DeepSeek</MenuItem>
                 </Select>
               </FormControl>
-              {deepSeek ? <DeepSeekConfigFields apiKey={draft.deepseek_api_key} model={draft.deepseek_model} onKey={value => update('deepseek_api_key', value)} onModel={value => update('deepseek_model', value)} /> : <Stack spacing={2.5}>
+              {draft.ai_provider === 'custom' ? <Stack spacing={2}><TextField label="API key Custom AI" type="password" value={draft.custom_api_key} onChange={e => update('custom_api_key', e.target.value)} /><AIModelSelect label="Model Custom AI" provider="custom" apiKey={draft.custom_api_key} model={draft.custom_model} onModel={v => update('custom_model', v)} enabled={!!draft.custom_api_key.trim()} /><TextField label="ID model manual" value={draft.custom_model} onChange={e => update('custom_model', e.target.value)} helperText="Base URL diatur melalui CUSTOM_AI_BASE_URL pada server." /></Stack> : coding ? <Stack spacing={2}><TextField label="API key Coding Portal" type="password" autoComplete="new-password" value={draft.codingportal_api_key} onChange={e => update('codingportal_api_key', e.target.value)} /><AIModelSelect label="Model Coding Portal" provider="codingportal" apiKey={draft.codingportal_api_key} model={draft.codingportal_model} onModel={v => update('codingportal_model', v)} enabled={!!draft.codingportal_api_key.trim()} /><TextField label="ID model manual" value={draft.codingportal_model} onChange={e => update('codingportal_model', e.target.value)} /></Stack> : deepSeek ? <DeepSeekConfigFields apiKey={draft.deepseek_api_key} model={draft.deepseek_model} onKey={value => update('deepseek_api_key', value)} onModel={value => update('deepseek_model', value)} /> : <Stack spacing={2.5}>
                 {openRouterKeyField}
                 <AIModelSelect label="Model chat OpenRouter" apiKey={draft.api_key} model={draft.api_model} onModel={value => update('api_model', value)} enabled={!!draft.api_key.trim()}
                   helperText="Satu model untuk membalas chat, memeriksa jawaban, dan menyusun pengetahuan." />
@@ -120,7 +121,7 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
               {!primaryVision && <>
                 <Divider />
                 <Box><Typography sx={{ fontWeight: 600, mb: 0.5 }}>Pembaca gambar</Typography><Typography variant="body2" color="text.secondary">Pilih model yang dapat membaca gambar pelanggan. EmbeddingGemma 2 digunakan untuk pencarian pengetahuan.</Typography></Box>
-                {deepSeek && openRouterKeyField}
+                {(deepSeek || coding) && openRouterKeyField}
                 {!visionReady && <Alert severity="info">Simpan API key OpenRouter untuk memilih pembaca gambar, atau gunakan DeepSeek Flash yang sudah mendukung gambar.</Alert>}
                 <AIModelSelect label="Model gambar OpenRouter" kind="vision" apiKey={saved.api_key} enabled={visionReady} model={draft.vision_model} onModel={value => update('vision_model', value)} />
               </>}
@@ -154,8 +155,8 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
         <Paper variant="outlined" component="aside" sx={{ p: 2.5, position: { lg: 'sticky' }, top: 0 }}>
           <Typography variant="overline" color="text.secondary">Konfigurasi tersimpan</Typography>
           <Typography variant="h5" sx={{ mt: 1 }}>{providerName(saved.ai_provider)}</Typography>
-          <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{aiModelName(saved.ai_provider === 'deepseek' ? saved.deepseek_model : saved.api_model) || 'Model belum dipilih'}</Typography>
-          <Chip size="small" variant="outlined" sx={{ mt: 1.5 }} label={(saved.ai_provider === 'deepseek' ? saved.deepseek_api_key : saved.api_key) ? 'Key tersimpan' : 'Key belum diisi'} />
+          <Typography variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{aiModelName(saved.ai_provider === 'custom' ? saved.custom_model : saved.ai_provider === 'codingportal' ? saved.codingportal_model : saved.ai_provider === 'deepseek' ? saved.deepseek_model : saved.api_model) || 'Model belum dipilih'}</Typography>
+          <Chip size="small" variant="outlined" sx={{ mt: 1.5 }} label={(saved.ai_provider === 'custom' ? saved.custom_api_key : saved.ai_provider === 'codingportal' ? saved.codingportal_api_key : saved.ai_provider === 'deepseek' ? saved.deepseek_api_key : saved.api_key) ? 'Key tersimpan' : 'Key belum diisi'} />
           <Divider sx={{ my: 2 }} />
           <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.75 }}>Pembaca gambar</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{usesDeepSeekVision(saved.ai_provider, saved.deepseek_model) ? (saved.deepseek_api_key ? 'DeepSeek Vision, mengikuti model utama' : 'Key DeepSeek belum diisi') : saved.vision_model && saved.api_key ? `OpenRouter · ${saved.vision_model}` : 'Belum diatur'}</Typography>

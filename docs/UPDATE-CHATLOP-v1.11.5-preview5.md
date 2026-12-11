@@ -1,0 +1,6 @@
+# Preview 5
+Based on Preview 4. Adds Custom AI with administrator-controlled HTTPS endpoint, separate encrypted key and model, catalog loading, settings and onboarding. In Coolify set CUSTOM_AI_BASE_URL to a trusted OpenAI-compatible API root (including /v1 if required), then redeploy and select Custom AI. Do not change the endpoint while retaining credentials intended for a different provider. Catalog loading tests authentication/catalog access only, not chat generation. Use trusted providers that do not redirect requests. Existing OpenRouter vision/embedding settings remain separate.
+
+Status scheduler now records underlying uncertain-send error type and timeout/cancellation flags without logging message content or raw underlying error. This is diagnostic only, not a confirmed fix. Never automatically retry uncertain sends.
+
+No new database migration beyond Preview 4. Compose adds optional environment variable; volumes and licensing unchanged. Go formatting and ZIP integrity checked. Full build blocked by unavailable Go 1.26.10 and frontend dependencies; live tests pending. Back up database and volumes before staging deployment. Test AI catalog, chat simulation, group preset, scheduled blast, and text/image/video status on consenting test accounts. Check Coolify logs for [status-story].

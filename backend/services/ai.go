@@ -193,6 +193,12 @@ func presetByKey(key string) aiPreset {
 
 // activePreset selects the saved chat provider; credentials never cross providers.
 func activePreset() aiPreset {
+	if ActiveAIProvider() == "custom" {
+		return customPreset()
+	}
+	if ActiveAIProvider() == "codingportal" {
+		return codingPortalPreset()
+	}
 	if ActiveAIProvider() == "deepseek" {
 		return deepSeekPreset()
 	}
@@ -215,7 +221,7 @@ func clientForPreset(p aiPreset) *openai.Client {
 	}
 	cfg := openai.DefaultConfig(apiKey)
 	cfg.BaseURL = p.BaseURL
-	httpClient := &http.Client{Timeout: 45 * time.Second}
+	httpClient := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	if p.Key == "deepseek" && p.BaseURL == deepSeekBase {
 		httpClient.Transport = deepSeekSimpleTransport{inner: http.DefaultTransport}
 	}
@@ -226,11 +232,20 @@ func clientForPreset(p aiPreset) *openai.Client {
 }
 
 func apiKeyForPreset(p aiPreset) string {
+	if p.Key == "custom" {
+		if p.BaseURL == "" {
+			return ""
+		}
+		return p.APIKey
+	}
 	if p.APIKey != "" {
 		return p.APIKey
 	}
 	if p.BaseURL == openRouterBase {
 		return apiKeyFromDB("api_key", "OPENROUTER_API_KEY")
+	}
+	if p.BaseURL == codingPortalBase {
+		return apiKeyFromDB("codingportal_api_key", "CODINGPORTAL_API_KEY")
 	}
 	if p.BaseURL == deepSeekBase {
 		return apiKeyFromDB("deepseek_api_key", "DEEPSEEK_API_KEY")

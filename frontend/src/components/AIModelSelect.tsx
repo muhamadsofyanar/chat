@@ -12,7 +12,7 @@ import { aiModelName } from './aiModelNames';
 // Loading a catalog never changes the selected model or saved configuration.
 export default function AIModelSelect({ label, model, onModel, provider = 'openrouter', apiKey = '', kind = 'chat', enabled = true, helperText }: {
   label: string; model: string; onModel: (value: string) => void;
-  provider?: 'openrouter' | 'deepseek'; apiKey?: string; kind?: 'chat' | 'vision' | 'embedding';
+  provider?: 'openrouter' | 'deepseek' | 'codingportal' | 'custom'; apiKey?: string; kind?: 'chat' | 'vision' | 'embedding';
   enabled?: boolean; helperText?: string;
 }) {
   const scope = useMemo(() => ({ provider, apiKey, kind, enabled }), [provider, apiKey, kind, enabled]);
@@ -63,7 +63,7 @@ export default function AIModelSelect({ label, model, onModel, provider = 'openr
             </Box>
           </MenuItem>)}
         </Select>
-        <FormHelperText>{loading ? 'Mengambil katalog resmi…' : models.length ? `${models.length} model tersedia dari ${provider === 'deepseek' ? 'DeepSeek' : 'OpenRouter'}.` : 'Muat katalog untuk melihat pilihan model.'}</FormHelperText>
+        <FormHelperText>{loading ? 'Mengambil katalog resmi…' : models.length ? `${models.length} model tersedia dari ${provider === 'custom' ? 'Custom AI' : provider === 'codingportal' ? 'Coding Portal' : provider === 'deepseek' ? 'DeepSeek' : 'OpenRouter'}.` : 'Muat katalog untuk melihat pilihan model.'}</FormHelperText>
       </FormControl>
       <Button variant="outlined" startIcon={<RefreshIcon />} disabled={!enabled || loading || (kind === 'chat' && !apiKey.trim())} onClick={() => { void load(); }} sx={{ flexShrink: 0, minHeight: 48 }}>
         {loading ? 'Memuat…' : 'Muat model'}

@@ -304,6 +304,7 @@ export interface BroadcastPreflightBody extends BroadcastSafetyForm {
 }
 
 export interface Broadcast {
+  target_type?: 'number' | 'group';
   id: number;
   message: string;
   status: string; // pending, running, resuming, wa_restricted, done, failed, interrupted

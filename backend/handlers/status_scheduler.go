@@ -129,7 +129,9 @@ func callStatusSender(ctx context.Context, s models.ScheduledStatus, send func(c
 func finishScheduledStatus(db *gorm.DB, id uint, state, detail string) {
 	// Final bookkeeping must still run when the application's send context was
 	// cancelled. A failed write leaves running for startup review, never resend.
-	result := db.Model(&models.ScheduledStatus{}).Where("id = ? AND status = ?", id, "running").Updates(map[string]any{"status": state, "error": detail})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := db.WithContext(ctx).Model(&models.ScheduledStatus{}).Where("id = ? AND status = ?", id, "running").Updates(map[string]any{"status": state, "error": detail})
 	if result.Error != nil || result.RowsAffected != 1 {
 		log.Printf("[status-story] id=%d hasil=%s pencatatan_gagal=%v rows=%d", id, state, result.Error, result.RowsAffected)
 		return

@@ -376,6 +376,7 @@ func main() {
 			auth.DELETE("/agents/:id/group-presets", handlers.GroupPresets)
 			auth.GET("/agents/:id/groups", handlers.Groups)
 			auth.GET("/agents/:id/group-members", handlers.GroupMembers)
+			auth.GET("/agents/:id/group-details", handlers.GroupDetails)
 			auth.GET("/agents/:id/group-config", handlers.GroupConfig)
 			auth.PUT("/agents/:id/group-config", handlers.SaveGroupConfig)
 			auth.GET("/agents/:id/group-moderation", handlers.GroupModeration)

@@ -86,6 +86,7 @@ import {
 import type { ChatMsg, Contact, HistorySyncStatus } from '../types';
 
 import { inboxPalette, useInboxPalette } from './inbox/palette';
+import GroupDetailsPanel from './inbox/GroupDetailsPanel';
 import ChatLabelsDialog from './inbox/ChatLabelsDialog';
 import { useDebouncedValue } from '../useDebouncedValue';
 
@@ -4722,6 +4723,7 @@ export default function InboxPanel({
               </Stack>
             </Box>
 
+            {senderIsGroup && <GroupDetailsPanel key={`${agentId}:${sender}`} agentId={agentId} jid={sender} onChat={selectContact} />}
             <Box sx={{ bgcolor: WA.panel, mx: 1.5, mt: 1.5, px: 2, py: 1.5, border: '1px solid', borderColor: WA.border, borderRadius: '8px' }}>
               <Typography sx={{ fontSize: 13, fontWeight: 600, color: WA.greenDark, mb: 1 }}>Label WhatsApp</Typography>
               {(selectedContact?.labels || []).length === 0 ? (
@@ -4758,7 +4760,7 @@ export default function InboxPanel({
                 <InfoRow
                   label="Asisten AI"
                   value={
-                    convo?.internal_notification_recipient ? 'Nonaktif untuk nomor notifikasi CS' : convo?.needs_human || workPausesAI ? 'Dijeda · menunggu penanganan CS' : aiEnabled && convo?.manual_pause_until
+                    senderIsGroup ? 'Nonaktif di grup' : convo?.internal_notification_recipient ? 'Nonaktif untuk nomor notifikasi CS' : convo?.needs_human || workPausesAI ? 'Dijeda · menunggu penanganan CS' : aiEnabled && convo?.manual_pause_until
                       ? `Off sampai ${fmtTime(convo.manual_pause_until)}`
                       : aiEnabled
                         ? 'Aktif'

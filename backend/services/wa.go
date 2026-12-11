@@ -3731,6 +3731,44 @@ func (w *waInstance) KickFromGroup(groupJID, userJID string) error {
 	return err
 }
 
+// GroupParticipantDetails is a read-only view for the authenticated Inbox.
+type GroupParticipantDetails struct {
+	Number string `json:"number"`
+	Name   string `json:"name"`
+	Admin  bool   `json:"admin"`
+}
+
+func (w *waInstance) GroupDetails(ctx context.Context, jidStr string) ([]GroupParticipantDetails, bool, string, error) {
+	w.mu.Lock()
+	client := w.client
+	w.mu.Unlock()
+	if client == nil || !client.IsConnected() {
+		return nil, false, "unknown", fmt.Errorf("WhatsApp belum tersambung")
+	}
+	jid, err := types.ParseJID(jidStr)
+	if err != nil || jid.Server != types.GroupServer {
+		return nil, false, "unknown", fmt.Errorf("ID grup tidak valid")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	gi, err := client.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return nil, false, "unknown", err
+	}
+	names, _ := w.CachedContactNames(ctx)
+	out := make([]GroupParticipantDetails, 0, len(gi.Participants))
+	for _, p := range gi.Participants {
+		num := ""
+		if p.PhoneNumber.Server == types.DefaultUserServer {
+			num = p.PhoneNumber.User
+		} else if p.JID.Server == types.DefaultUserServer {
+			num = p.JID.User
+		}
+		out = append(out, GroupParticipantDetails{Number: num, Name: names[num], Admin: p.IsAdmin || p.IsSuperAdmin})
+	}
+	return out, botIsAdminOf(client, gi), broadcastGroupPermission(client, gi), nil
+}
+
 // GetGroupMembers mengambil nomor anggota sebuah grup (untuk dijadikan penerima).
 func (w *waInstance) GetGroupMembers(jidStr string) ([]WAContact, error) {
 	w.mu.Lock()

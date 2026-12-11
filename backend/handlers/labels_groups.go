@@ -429,3 +429,17 @@ func GroupMembers(c *gin.Context) {
 	}
 	respondWhatsAppRecipients(c, id, numbers)
 }
+
+// GroupDetails is separate from recipient imports and does not modify contacts.
+func GroupDetails(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	members, admin, permission, err := services.WA(id).GroupDetails(c.Request.Context(), c.Query("jid"))
+	if err != nil {
+		c.JSON(502, gin.H{"error": "Info anggota grup belum dapat dimuat"})
+		return
+	}
+	c.JSON(200, gin.H{"data": members, "admin": admin, "permission": permission})
+}

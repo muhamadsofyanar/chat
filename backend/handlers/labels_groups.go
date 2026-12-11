@@ -366,6 +366,7 @@ func Groups(c *gin.Context) {
 		return
 	}
 	if c.Query("source") == "inbox" {
+		services.WA(id).RefreshInboxGroupsAsync()
 		groups, err := services.WA(id).InboxGroupChoices()
 		if err != nil {
 			c.JSON(500, gin.H{"error": "Daftar grup Inbox gagal dibaca"})

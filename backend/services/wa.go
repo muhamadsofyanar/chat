@@ -276,6 +276,9 @@ type waInstance struct {
 	groupNamesMu         sync.RWMutex
 	groupNames           map[string]string
 	groupAliasMu         sync.Mutex
+	groupRefreshMu       sync.Mutex
+	groupRefreshAt       time.Time
+	groupRefreshRunning  bool
 
 	// Jalur login via kode pairing (alternatif QR): user memasukkan kode 8 huruf di WA.
 	pairing   bool   // true bila sesi ini sedang dalam alur kode pairing (bukan QR)
@@ -3425,6 +3428,24 @@ func (w *waInstance) VerifyBroadcastGroup(ctx context.Context, groupJID string) 
 		}
 	}
 	return fmt.Errorf("keanggotaan grup tidak terverifikasi")
+}
+
+// RefreshInboxGroupsAsync refreshes discovery on demand, at most once per minute per agent.
+func (w *waInstance) RefreshInboxGroupsAsync() {
+	w.groupRefreshMu.Lock()
+	if w.groupRefreshRunning || time.Since(w.groupRefreshAt) < time.Minute {
+		w.groupRefreshMu.Unlock()
+		return
+	}
+	w.groupRefreshRunning = true
+	w.groupRefreshAt = time.Now()
+	w.groupRefreshMu.Unlock()
+	go func() {
+		defer func() { w.groupRefreshMu.Lock(); w.groupRefreshRunning = false; w.groupRefreshMu.Unlock() }()
+		if _, err := w.GetGroups(); err != nil {
+			log.Printf("WA agent %d: group discovery refresh failed", w.agentID)
+		}
+	}()
 }
 
 // InboxGroupChoices is a local discovery snapshot, not proof of membership.

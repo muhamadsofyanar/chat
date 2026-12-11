@@ -429,6 +429,16 @@ func chatAgentic(agent models.Agent, systemPrompt, tone, userMsg string, history
 	if p.APIKey == "" {
 		return handoff("provider_unavailable"), fmt.Errorf("%s belum dikonfigurasi", AIProviderLabel(p.Key))
 	}
+	// Only exact, context-free social messages use the deterministic fast path.
+	if !opt.RequiredHandoff && !opt.FollowUpDraft && !opt.CustomerAttachment && strings.TrimSpace(opt.ServiceContext) == "" && strings.TrimSpace(opt.OperationalEvidence) == "" && len(history) == 0 {
+		if reply := fastSocialReply(userMsg, agent.Name); reply != "" {
+			trace.AnswerKind = "social"
+			trace.ResponseValidated = true
+			trace.ResponseChars = len([]rune(reply))
+			RecordSimulationEvent(ctx, "policy_selected", "", "completed", map[string]any{"provider": p.Key, "response_mode": "fast_social", "model": p.Model})
+			return createChatResult(agent.ID, reply, p.Short, false, nil, "", userMsg, history, trace), nil
+		}
+	}
 	policy := responsePolicyForLength(selectAIResponsePolicy(userMsg, userMsg, "", 1), agent.ResponseLength, userMsg)
 	policy = withConversationStyle(policy, tone, userMsg, history)
 	RecordSimulationEvent(ctx, "policy_selected", "", "completed", map[string]any{"provider": p.Key, "response_mode": policy.Mode, "preference_source": policy.PreferenceSource, "max_chars": policy.MaxRunes, "model": p.Model})

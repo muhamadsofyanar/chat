@@ -160,7 +160,7 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	}
 
 	var cfg models.GroupGuardConfig
-	result := database.DB.Where("agent_id = ? AND group_jid = ? AND enabled = ?", agentID, m.GroupJID, true).
+	result = database.DB.Where("agent_id = ? AND group_jid = ? AND enabled = ?", agentID, m.GroupJID, true).
 		Order("id").Limit(1).Find(&cfg)
 	if result.Error != nil {
 		log.Printf("[grup] gagal membaca konfigurasi agent %d: %v", agentID, result.Error)

@@ -4,7 +4,9 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"strings"
@@ -115,10 +117,13 @@ func postStatusWithClient(ctx context.Context, client statusWAClient, text, mime
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	started := time.Now()
 	_, err := client.SendMessage(ctx, types.StatusBroadcastJID, msg)
 	if err != nil {
+		log.Printf("[status-story] tahap=send_ack durasi_ms=%d error_type=%T timeout=%t cancelled=%t", time.Since(started).Milliseconds(), err, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled))
 		return &StatusSendUncertainError{Err: err}
 	}
+	log.Printf("[status-story] tahap=send_ack durasi_ms=%d diterima=true", time.Since(started).Milliseconds())
 	return nil
 }
 

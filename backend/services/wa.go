@@ -73,8 +73,7 @@ const (
 	mediaWASendTimeout         = 90 * time.Second
 	// History grup dibatasi agar initial sync dari akun dengan banyak grup tidak
 	// memenuhi antrean database dan membuat Inbox terasa macet.
-	groupHistoryPerChatLimit  = 100
-	groupHistoryPerChunkLimit = 1000
+	groupHistoryPerChatLimit = 100
 )
 
 var errHistoryAnchorUnavailable = errors.New("belum ada pesan acuan untuk catch-up")
@@ -275,6 +274,7 @@ type waInstance struct {
 	reconcilePending     bool
 	groupNamesMu         sync.RWMutex
 	groupNames           map[string]string
+	groupMetadata        map[string]WAGroup
 	groupAliasMu         sync.Mutex
 	groupRefreshMu       sync.Mutex
 	groupRefreshAt       time.Time
@@ -812,14 +812,7 @@ func (w *waInstance) handleEvent(evt interface{}) {
 
 	case *events.MarkChatAsRead:
 		if onWhatsAppReadState != nil && v.Action != nil {
-			number := v.JID.User
-			if v.JID.Server == types.GroupServer {
-				number = v.JID.String()
-			} else if v.JID.Server != types.DefaultUserServer {
-				if resolved, err := phoneNumberForJID(context.Background(), w.client, v.JID); err == nil {
-					number = resolved
-				}
-			}
+			number := w.callSender(v.JID)
 			if number != "" {
 				read := v.Action.GetRead()
 				stateAt := w.orderedLiveMessageTime(number, v.Timestamp)
@@ -956,14 +949,14 @@ func (w *waInstance) handleEvent(evt interface{}) {
 			return
 		}
 		// Respon PLACEHOLDER_MESSAGE_RESEND: simpan/update saja, jangan jalankan AI.
-		if v.UnavailableRequestID != "" && !v.Info.IsGroup {
+		if v.UnavailableRequestID != "" {
 			w.storeResentMessage(v)
 			return
 		}
 		// Semua pesan grup (masuk maupun kiriman kita dari HP/WA Web) masuk jalur
 		// khusus grup. Letakkan sebelum IsFromMe agar balasan grup dari perangkat lain
 		// tidak hilang. Jalur ini tetap tidak pernah memicu AI/CRM/webhook personal.
-		if v.Info.IsGroup {
+		if v.Info.IsGroup || v.Info.Chat.Server == types.GroupServer {
 			if onGroupMessage != nil {
 				text := groupMessageText(v)
 				if strings.TrimSpace(text) == "" {
@@ -1129,7 +1122,9 @@ func (w *waInstance) storeResentMessage(v *events.Message) {
 	if chat.Server == types.HiddenUserServer && !v.Info.RecipientAlt.IsEmpty() && v.Info.IsFromMe {
 		chat = v.Info.RecipientAlt
 	}
-	if v.Info.IsFromMe {
+	if chat.Server == types.GroupServer {
+		num = chat.ToNonAD().String()
+	} else if v.Info.IsFromMe {
 		num = chat.User
 	} else {
 		contact := v.Info.Sender
@@ -1261,7 +1256,6 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 		}
 	}
 	msgInChunk := 0
-	groupMsgInChunk := 0
 	for _, conv := range evt.Data.GetConversations() {
 		chatJID, err := types.ParseJID(conv.GetID())
 		if err != nil || chatJID.Server == types.BroadcastServer || chatJID.Server == types.NewsletterServer {
@@ -1305,17 +1299,9 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 			Timestamp: lastMsgAt, Name: historyConversationName(conv, sender),
 		})
 		historyMessages := conv.GetMessages()
-		if isGroup {
-			remaining := groupHistoryPerChunkLimit - groupMsgInChunk
-			if remaining <= 0 {
-				continue
-			}
-			limit := groupHistoryPerChatLimit
-			if remaining < limit {
-				limit = remaining
-			}
-			historyMessages = newestHistoryMessages(historyMessages, limit)
-		}
+		// Import every group message supplied by WhatsApp. Database writes remain
+		// bounded by the existing 250-message batch; do not starve later groups.
+
 		for _, historyMsg := range historyMessages {
 			diagnostics.Messages++
 			webMsg := historyMsg.GetMessage()
@@ -1447,9 +1433,6 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 				DeliveryStatus: historyDeliveryStatus(webMsg.GetStatus(), msgEvt.Info.IsFromMe),
 			})
 			msgInChunk++
-			if isGroup {
-				groupMsgInChunk++
-			}
 			if mediaType != "" {
 				batch[len(batch)-1].MediaMetadata, _ = proto.Marshal(msgEvt.Message)
 			}
@@ -3396,6 +3379,10 @@ func (w *waInstance) GetGroups() ([]WAGroup, error) {
 	}
 	w.groupNamesMu.Lock()
 	w.groupNames = names
+	w.groupMetadata = make(map[string]WAGroup, len(out))
+	for _, group := range out {
+		w.groupMetadata[group.JID] = group
+	}
 	w.groupNamesMu.Unlock()
 	// Selesaikan migrasi sebelum daftar grup dikonsumsi Inbox agar thread bernama
 	// dan alias angka tidak sempat tampil sebagai dua kontak berbeda.
@@ -3530,7 +3517,9 @@ func (w *waInstance) CachedGroups() []WAGroup {
 	w.groupNamesMu.RLock()
 	out := make([]WAGroup, 0, len(w.groupNames))
 	for jid, name := range w.groupNames {
-		out = append(out, WAGroup{JID: jid, Name: name})
+		group := w.groupMetadata[jid]
+		group.JID, group.Name = jid, name
+		out = append(out, group)
 	}
 	w.groupNamesMu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
@@ -4814,12 +4803,18 @@ func (w *waInstance) syncReadStates() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	if err := w.restoreCachedChatPins(ctx, client); err != nil {
-		return fmt.Errorf("gagal membaca status chat tersimpan: %w", err)
+	// Cache restoration is best effort; a local lookup failure must not prevent
+	// an authenticated server snapshot from being requested.
+	cacheCtx, cacheCancel := context.WithTimeout(ctx, 5*time.Second)
+	if err := w.restoreCachedChatPins(cacheCtx, client); err != nil {
+		log.Printf("WA agent %d: pemulihan cache sematan tertunda: %v", w.agentID, err)
 	}
-	if err := w.restoreCachedChatArchives(ctx, client); err != nil {
-		return fmt.Errorf("gagal membaca status arsip tersimpan: %w", err)
+	cacheCancel()
+	cacheCtx, cacheCancel = context.WithTimeout(ctx, 5*time.Second)
+	if err := w.restoreCachedChatArchives(cacheCtx, client); err != nil {
+		log.Printf("WA agent %d: pemulihan cache arsip tertunda: %v", w.agentID, err)
 	}
+	cacheCancel()
 	w.archiveSeenMu.Lock()
 	w.archiveSeen = make(map[string]bool)
 	w.archiveSeenMu.Unlock()

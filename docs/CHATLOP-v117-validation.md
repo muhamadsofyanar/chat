@@ -1,0 +1,4 @@
+# v1.11.7 release candidate
+Based on inbox-detail archive. Cache pin and archive restoration each receive five seconds within the existing overall deadline. Status send acknowledgement logs elapsed time, error type and cancellation flags without message content; uncertain sends remain non-retryable. Fast social exact-match variants expanded; existing context restrictions retained.
+
+Before deployment: run `npm ci --no-audit --no-fund` and `npm run build` in frontend, and `go test ./backend/services ./backend/handlers` from root with required Go toolchain. Back up persistent volumes. Verify incoming group messages, archive/pin changes on phone, group picker/presets, AI handoff and status text/image/video. For uncertain status inspect WhatsApp and status-story logs before retrying. Do not delete sessions or bypass license/integrity checks.

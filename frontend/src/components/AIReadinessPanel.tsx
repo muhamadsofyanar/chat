@@ -1,4 +1,4 @@
-﻿// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
 
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button, Stack, Typography } from '@mui/material';
@@ -23,7 +23,7 @@ export default function AIReadinessPanel({ agentId, dirty, onProfile, onKnowledg
   const missing = Array.isArray(query.data?.checks) ? query.data.checks.filter(check => check.required && !check.ready) : [];
   return <Stack spacing={1.5}>
     <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between" }}><Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Sebelum diaktifkan</Typography><Button size="small" disabled={query.isFetching} onClick={() => void query.refetch()}>Periksa ulang</Button></Stack>
-    {query.isPending ? <Typography variant="body2" color="text.secondary">Memeriksa persiapanâ€¦</Typography>
+    {query.isPending ? <Typography variant="body2" color="text.secondary">Memeriksa persiapan…</Typography>
       : query.isError || !Array.isArray(query.data?.checks) ? <Alert severity="error" action={<Button color="inherit" disabled={query.isFetching} onClick={() => void query.refetch()}>Coba lagi</Button>}>Status belum bisa dimuat.</Alert>
       : dirty ? <Typography variant="body2" color="text.secondary">Simpan perubahan profil, lalu uji ulang percakapan.</Typography>
       : query.data.ready ? <Alert severity="success">Persiapan lengkap. Pastikan hasil simulasi sudah sesuai.</Alert>
@@ -36,4 +36,3 @@ export default function AIReadinessPanel({ agentId, dirty, onProfile, onKnowledg
     <Typography variant="caption" color="text.secondary">Simulasi tidak mengirim pesan WhatsApp.</Typography>
   </Stack>;
 }
-

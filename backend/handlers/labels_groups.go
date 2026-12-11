@@ -375,10 +375,18 @@ func Groups(c *gin.Context) {
 		c.JSON(200, gin.H{"data": groups})
 		return
 	}
-	groups, err := services.WA(id).GetGroups()
-	if err != nil {
-		c.JSON(502, gin.H{"error": err.Error()})
-		return
+	// Only use confirmed membership snapshots for moderation, never Inbox-only groups.
+	wa := services.WA(id)
+	groups := wa.CachedGroups()
+	if len(groups) == 0 {
+		var err error
+		groups, err = wa.GetGroups()
+		if err != nil {
+			c.JSON(502, gin.H{"error": err.Error()})
+			return
+		}
+	} else {
+		wa.RefreshInboxGroupsAsync()
 	}
 	// Status penjaga (aktif/tidak) per grup, supaya kelihatan di daftar.
 	var enabledJIDs []string

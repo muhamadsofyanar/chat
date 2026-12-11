@@ -257,13 +257,13 @@ export default function BroadcastPanel({ agentId, seed }: { agentId: number; see
                           color={detailFilter === f.k ? 'primary' : 'default'} variant={detailFilter === f.k ? 'filled' : 'outlined'} />
                       ))}
                     </Stack>
-                    <TextField size="small" fullWidth placeholder="Cari nama atau nomor…" value={detailSearch}
+                    <TextField size="small" fullWidth placeholder={detail.broadcast.target_type === 'group' ? "Cari nama atau ID grup…" : "Cari nama atau nomor…"} value={detailSearch}
                       onChange={e => setDetailSearch(e.target.value)} sx={{ mb: 1 }} />
                     <Box sx={{ display: { xs: 'none', sm: 'block' }, maxHeight: { sm: 420, md: 'min(48vh, 460px)' }, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
                       <Table size="small" stickyHeader>
                         <TableHead>
                           <TableRow>
-                            <TableCell>Nomor</TableCell>
+                            <TableCell>{detail.broadcast.target_type === 'group' ? 'ID grup' : 'Nomor'}</TableCell>
                             <TableCell>Nama</TableCell>
                             {detail.rotation?.enabled && <TableCell>CS</TableCell>}
                             <TableCell align="right">Status</TableCell>
@@ -274,7 +274,7 @@ export default function BroadcastPanel({ agentId, seed }: { agentId: number; see
                             const cs = detail.rotation?.agents?.find(a => a.id === r.agent_id);
                             return (
                               <TableRow key={r.id}>
-                                <TableCell>+{r.number}</TableCell>
+                                <TableCell>{detail.broadcast.target_type === 'group' ? r.number : `+${r.number}`}</TableCell>
                                 <TableCell>{r.name || '-'}</TableCell>
                                 {detail.rotation?.enabled && (
                                   <TableCell>
@@ -299,7 +299,7 @@ export default function BroadcastPanel({ agentId, seed }: { agentId: number; see
                         return (
                           <Stack key={r.id} direction="row" sx={{ alignItems: 'flex-start', justifyContent: 'space-between', gap: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
                             <Box sx={{ minWidth: 0 }}>
-                              <Typography variant="body2" sx={{ fontWeight: 600 }}>+{r.number}</Typography>
+                              <Typography variant="body2" sx={{ fontWeight: 600 }}>{detail.broadcast.target_type === 'group' ? r.number : `+${r.number}`}</Typography>
                               <Typography variant="caption" color="text.secondary">{r.name || 'Tanpa nama'}</Typography>
                               {detail.rotation?.enabled && (
                                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>

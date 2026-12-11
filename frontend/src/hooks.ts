@@ -983,6 +983,8 @@ export function useManagedGroups(agentId: number, enabled = true) {
     queryFn: async () => (await api.get(`/agents/${agentId}/groups`)).data.data as WAGroup[],
     enabled,
     retry: false,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
 }
 

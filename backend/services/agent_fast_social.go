@@ -11,6 +11,10 @@ func fastSocialReply(message, name string) string {
 		return "Halo! Ada yang bisa saya bantu?"
 	case "assalamualaikum", "assalamu'alaikum", "assalamu’alaikum", "assalamualaikum warahmatullahi wabarakatuh", "assalamu'alaikum warahmatullahi wabarakatuh":
 		return "Waalaikumussalam. Ada yang bisa saya bantu?"
+	case "terima kasih", "terimakasih", "makasih", "thanks", "thank you", "terima kasih banyak", "makasih banyak", "terimakasih banyak":
+		return "Sama-sama!"
+	case "keren", "mantap", "ok, keren", "oke, keren", "ok keren", "oke keren":
+		return "Terima kasih!"
 	case "siapa kamu", "kamu siapa", "ini dengan siapa", "siapa nama kamu", "kamu ai", "kamu bot", "apakah kamu ai":
 		name = strings.TrimSpace(name)
 		if name == "" || len([]rune(name)) > 80 || strings.ContainsAny(name, "\r\n<>[]") {

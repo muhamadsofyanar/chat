@@ -29,3 +29,16 @@ func TestFastSocialAdditionalGreetings(t *testing.T) {
 		t.Fatal("mixed intent must not use shortcut")
 	}
 }
+
+func TestFastSocialAppreciation(t *testing.T) {
+	for _, q := range []string{"Terima kasih!", "ok, keren", "makasih", "terima kasih banyak", "oke keren"} {
+		if fastSocialReply(q, "Asisten") == "" {
+			t.Errorf("missing appreciation: %s", q)
+		}
+	}
+	for _, q := range []string{"ok", "terus", "terima kasih, saya mau admin", "mantap, pesan sekarang"} {
+		if fastSocialReply(q, "Asisten") != "" {
+			t.Errorf("unsafe shortcut: %s", q)
+		}
+	}
+}

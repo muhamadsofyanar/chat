@@ -1548,10 +1548,10 @@ export function useAgentUnreadSummary() {
   return useQuery<AgentUnreadSummary>({
     queryKey: ['agent-unread-summary'],
     queryFn: async () => (await api.get('/agent-unread-summary')).data,
-    refetchInterval: 5_000,
-    refetchIntervalInBackground: true,
-    refetchOnWindowFocus: 'always',
-    staleTime: 2_000,
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 5_000,
   });
 }
 

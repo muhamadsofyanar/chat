@@ -13,7 +13,7 @@ import (
 // unchecked-answer recovery, evidence review and verdict repair all share this
 // per-turn ceiling. The graph also reserves an application-only finalization
 // node. This is an application guard, not a latency or cost SLO.
-const maxAgentModelCalls = 16
+const maxAgentModelCalls = 12
 
 var errAgentModelBudget = errors.New("model_call_budget_exhausted")
 

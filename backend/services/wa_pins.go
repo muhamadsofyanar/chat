@@ -105,9 +105,16 @@ func (w *waInstance) syncInboxAppState(ctx context.Context, client *whatsmeow.Cl
 	return err
 }
 
+const inboxRecoveryCooldown = 5 * time.Minute
+
+func inboxRecoveryCoolingDown(at time.Time, state string, now time.Time) bool {
+	return !at.IsZero() && now.Sub(at) < inboxRecoveryCooldown &&
+		(state == "waiting" || state == "recovering" || state == "failed")
+}
+
 func (w *waInstance) recoverInboxAppState(ctx context.Context, send func(context.Context) error) error {
 	w.mu.Lock()
-	if !w.inboxRecoveryAt.IsZero() && time.Since(w.inboxRecoveryAt) < 5*time.Minute {
+	if !w.inboxRecoveryAt.IsZero() && time.Since(w.inboxRecoveryAt) < inboxRecoveryCooldown {
 		w.mu.Unlock()
 		return errInboxRecoveryPending
 	}

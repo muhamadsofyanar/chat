@@ -3,7 +3,6 @@
 package database
 
 import (
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -221,7 +220,7 @@ func LegacyGroupPhoneAlias(s string) string {
 // JID grup adalah identitas thread kanonik dan tidak boleh kehilangan @g.us.
 func normalizedSenderFieldValue(value string) (string, bool) {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.HasSuffix(strings.ToLower(value), "@g.us") {
+	if value == "" || !strings.HasSuffix(strings.ToLower(value), "@s.whatsapp.net") {
 		return "", false
 	}
 	clean := strings.SplitN(value, "@", 2)[0]
@@ -334,15 +333,17 @@ func MergeLegacyGroupThread(agentID uint, legacySender, canonicalJID string) (in
 	var affected int64
 
 	var legacyState models.InboxReadState
-	legacyErr := tx.Where("agent_id = ? AND sender = ?", agentID, legacySender).First(&legacyState).Error
-	if legacyErr != nil && !errors.Is(legacyErr, gorm.ErrRecordNotFound) {
-		return rollback(legacyErr)
+	legacyResult := tx.Where("agent_id = ? AND sender = ?", agentID, legacySender).Order("id").Limit(1).Find(&legacyState)
+	if legacyResult.Error != nil {
+		return rollback(legacyResult.Error)
 	}
-	if legacyErr == nil {
+	if legacyResult.RowsAffected > 0 {
 		var canonicalState models.InboxReadState
-		canonicalErr := tx.Where("agent_id = ? AND sender = ?", agentID, canonicalJID).First(&canonicalState).Error
+		canonicalResult := tx.Where("agent_id = ? AND sender = ?", agentID, canonicalJID).Order("id").Limit(1).Find(&canonicalState)
 		switch {
-		case errors.Is(canonicalErr, gorm.ErrRecordNotFound):
+		case canonicalResult.Error != nil:
+			return rollback(canonicalResult.Error)
+		case canonicalResult.RowsAffected == 0:
 			result := tx.Model(&models.InboxReadState{}).
 				Where("id = ?", legacyState.ID).
 				Update("sender", canonicalJID)
@@ -350,8 +351,6 @@ func MergeLegacyGroupThread(agentID uint, legacySender, canonicalJID string) (in
 				return rollback(result.Error)
 			}
 			affected += result.RowsAffected
-		case canonicalErr != nil:
-			return rollback(canonicalErr)
 		default:
 			unread := canonicalState.WhatsAppUnreadCount
 			if legacyState.WhatsAppSynced && (!canonicalState.WhatsAppSynced || legacyState.UpdatedAt.After(canonicalState.UpdatedAt)) {

@@ -53,7 +53,7 @@ func groupModInfoCached(agentID uint, groupJID string) (map[string]bool, bool) {
 	admins, botIsAdmin, err := services.WA(agentID).GroupModerationInfo(groupJID)
 	if err != nil {
 		if ok {
-			return e.admins, e.botIsAdmin // pakai cache lama kalau ada
+			return e.admins, false // metadata lama tidak boleh mengizinkan tindakan destruktif
 		}
 		return map[string]bool{}, false
 	}
@@ -160,8 +160,13 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	}
 
 	var cfg models.GroupGuardConfig
-	if err := database.DB.Where("agent_id = ? AND group_jid = ? AND enabled = ?", agentID, m.GroupJID, true).
-		First(&cfg).Error; err != nil {
+	result := database.DB.Where("agent_id = ? AND group_jid = ? AND enabled = ?", agentID, m.GroupJID, true).
+		Order("id").Limit(1).Find(&cfg)
+	if result.Error != nil {
+		log.Printf("[grup] gagal membaca konfigurasi agent %d: %v", agentID, result.Error)
+		return
+	}
+	if result.RowsAffected == 0 {
 		return // grup tidak dimonitor
 	}
 	if numInList(cfg.AllowNumbers, m.SenderPN) {
@@ -306,7 +311,12 @@ func GroupConfig(c *gin.Context) {
 		return
 	}
 	var cfg models.GroupGuardConfig
-	if err := database.DB.Where("agent_id = ? AND group_jid = ?", id, gjid).First(&cfg).Error; err != nil {
+	result := database.DB.Where("agent_id = ? AND group_jid = ?", id, gjid).Limit(1).Find(&cfg)
+	if result.Error != nil {
+		c.JSON(500, gin.H{"error": "Gagal membaca setelan grup"})
+		return
+	}
+	if result.RowsAffected == 0 {
 		// default belum tersimpan
 		c.JSON(200, gin.H{"data": models.GroupGuardConfig{
 			AgentID: id, GroupJID: gjid, DeleteSpam: true, FlagForKick: true,
@@ -330,7 +340,10 @@ func SaveGroupConfig(c *gin.Context) {
 	}
 
 	var cfg models.GroupGuardConfig
-	database.DB.Where("agent_id = ? AND group_jid = ?", id, b.GroupJID).First(&cfg)
+	if err := database.DB.Where("agent_id = ? AND group_jid = ?", id, b.GroupJID).Limit(1).Find(&cfg).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Gagal membaca setelan grup"})
+		return
+	}
 	cfg.AgentID = id
 	cfg.TenantID = currentTenantID(c)
 	cfg.GroupJID = b.GroupJID

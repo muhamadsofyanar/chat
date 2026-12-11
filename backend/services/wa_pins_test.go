@@ -477,3 +477,18 @@ func TestReconcileSeedArchivedClearsStaleSeedsOnly(t *testing.T) {
 		t.Fatal("sweep membersihkan cakupan yang salah", cleared)
 	}
 }
+
+func TestInboxRecoveryPollingCooldown(t *testing.T) {
+	now := time.Now()
+	for _, state := range []string{"waiting", "recovering", "failed"} {
+		if !inboxRecoveryCoolingDown(now.Add(-time.Minute), state, now) {
+			t.Fatalf("poll not deferred: %s", state)
+		}
+		if inboxRecoveryCoolingDown(now.Add(-inboxRecoveryCooldown), state, now) {
+			t.Fatalf("poll still deferred: %s", state)
+		}
+	}
+	if inboxRecoveryCoolingDown(now, "synced", now) || inboxRecoveryCoolingDown(time.Time{}, "waiting", now) {
+		t.Fatal("healthy or unrequested recovery deferred")
+	}
+}

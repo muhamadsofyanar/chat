@@ -238,6 +238,8 @@ type ChatPresenceHandler func(agentID uint, sender string, active bool)
 type MessageRevokeHandler func(agentID uint, messageID string)
 
 type waInstance struct {
+	groupRecoveryMu      sync.Mutex
+	groupRecoveryAt      map[string]time.Time
 	contactNamesMu       sync.Mutex
 	contactNamesCache    savedContactCache
 	mu                   sync.Mutex
@@ -903,6 +905,17 @@ func (w *waInstance) handleEvent(evt interface{}) {
 	case *events.GroupInfo:
 		if v.Name != nil {
 			w.rememberInboxGroup(&types.GroupInfo{JID: v.JID, GroupName: *v.Name})
+		}
+	case *events.UndecryptableMessage:
+		if v.Info.Chat.Server == types.GroupServer && !v.Info.IsFromMe {
+			chat, participant, id := v.Info.Chat.ToNonAD().String(), v.Info.Sender.ToNonAD().String(), string(v.Info.ID)
+			if w.reserveGroupRecovery(chat, id, time.Now()) {
+				Go("groupMessageRecovery", func() {
+					if err := w.RequestUnavailableMessage(chat, id, false, participant); err != nil {
+						log.Printf("WA agent %d: pemulihan pesan grup gagal: %v", w.agentID, err)
+					}
+				})
+			}
 		}
 	case *events.Message:
 		// status@broadcast (Status/Story) dan @newsletter adalah saluran sistem
@@ -3628,7 +3641,9 @@ func (w *waInstance) GroupModerationInfo(groupJID string) (admins map[string]boo
 	if err != nil {
 		return nil, false, err
 	}
-	info, err := client.GetGroupInfo(context.Background(), gjid)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	info, err := client.GetGroupInfo(ctx, gjid)
 	if err != nil {
 		return nil, false, err
 	}
@@ -4859,10 +4874,32 @@ func (w *waInstance) reconcileReadStates(seq uint64) {
 		if unreadStates == 0 && idleTicks%3 != 0 {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		err := w.syncInboxAppState(ctx, client, false)
-		cancel()
-		if err != nil && !errors.Is(err, whatsmeow.ErrNotConnected) {
+		w.mu.Lock()
+		needsFull := !w.readStatesSynced
+		recoveryAt := w.inboxRecoveryAt
+		state := w.inboxStateSync.State
+		w.mu.Unlock()
+		// Avoid repeatedly fetching a collection while the primary device is
+		// being given time to return its authenticated recovery snapshot.
+		if inboxRecoveryCoolingDown(recoveryAt, state, time.Now()) {
+			continue
+		}
+		var err error
+		if needsFull {
+			err = w.syncReadStates()
+			if err == nil {
+				w.mu.Lock()
+				if w.readPollSeq == seq && w.client == client {
+					w.readStatesSynced = true
+				}
+				w.mu.Unlock()
+			}
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			err = w.syncInboxAppState(ctx, client, false)
+			cancel()
+		}
+		if err != nil && !errors.Is(err, whatsmeow.ErrNotConnected) && !errors.Is(err, errInboxRecoveryPending) {
 			log.Printf("WA agent %d: rekonsiliasi status baca tertunda: %v", w.agentID, err)
 		}
 	}

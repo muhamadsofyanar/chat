@@ -38,14 +38,15 @@ func statusVideo(t *testing.T) []byte {
 }
 
 type fakeStatusClient struct {
-	mediaKind          whatsmeow.MediaType
-	message            *waProto.Message
-	target             types.JID
-	uploadErr, sendErr error
-	uploads, sends     int
+	mediaKind             whatsmeow.MediaType
+	message               *waProto.Message
+	target                types.JID
+	uploadErr, sendErr    error
+	uploads, sends        int
+	disconnectAfterUpload bool
 }
 
-func (*fakeStatusClient) IsConnected() bool { return true }
+func (f *fakeStatusClient) IsConnected() bool { return !f.disconnectAfterUpload || f.uploads == 0 }
 func (f *fakeStatusClient) Upload(_ context.Context, data []byte, kind whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
 	f.mediaKind = kind
 	f.uploads++
@@ -168,5 +169,17 @@ func TestStatusFailureDoesNotTurnMediaIntoTextOrRetryUncertainSends(t *testing.T
 	client := &fakeStatusClient{}
 	if err := postStatusWithClient(ctx, client, "hello", "", nil); err == nil || client.sends != 0 {
 		t.Fatal("cancelled context sent")
+	}
+}
+
+func TestStatusDisconnectAfterUploadDoesNotSend(t *testing.T) {
+	client := &fakeStatusClient{disconnectAfterUpload: true}
+	err := postStatusWithClient(context.Background(), client, "caption", "image/png", statusPNG(t))
+	if err == nil || client.uploads != 1 || client.sends != 0 {
+		t.Fatalf("expected failure before send: err=%v uploads=%d sends=%d", err, client.uploads, client.sends)
+	}
+	var uncertain *StatusSendUncertainError
+	if errors.As(err, &uncertain) {
+		t.Fatal("pre-send failure must not be uncertain")
 	}
 }

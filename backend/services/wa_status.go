@@ -91,7 +91,9 @@ func postStatusWithClient(ctx context.Context, client statusWAClient, text, mime
 		if info.Kind == "video" {
 			kind = whatsmeow.MediaVideo
 		}
+		uploadStarted := time.Now()
 		up, err := client.Upload(ctx, media, kind)
+		log.Printf("[status-story] tahap=upload durasi_ms=%d berhasil=%t error_type=%T", time.Since(uploadStarted).Milliseconds(), err == nil, err)
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("unggah media status melewati batas waktu atau dibatalkan; belum dikirim: %w", ctx.Err())
@@ -116,6 +118,9 @@ func postStatusWithClient(ctx context.Context, client statusWAClient, text, mime
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if !client.IsConnected() {
+		return fmt.Errorf("WhatsApp terputus sebelum pengiriman status; belum dikirim")
 	}
 	started := time.Now()
 	_, err := client.SendMessage(ctx, types.StatusBroadcastJID, msg)

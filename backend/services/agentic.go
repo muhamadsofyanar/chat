@@ -458,6 +458,9 @@ func chatAgentic(agent models.Agent, systemPrompt, tone, userMsg string, history
 	// Tool arguments/reasoning must fit even when the customer prefers a short reply.
 	maxTokens := 2200
 	temperature := float32(0.2)
+	if p.Key == "codingportal" {
+		temperature = 0
+	}
 	cm, err := einomodel.NewChatModel(ctx, nativeAIModelConfig(p, maxTokens, temperature))
 	if err != nil {
 		return handoff("provider_unavailable"), fmt.Errorf("model agent belum tersedia")

@@ -537,7 +537,9 @@ func InboxContacts(c *gin.Context) {
 	for _, row := range rows {
 		knownThreads[row.Sender] = true
 	}
+	cachedGroupThreads := make(map[string]bool)
 	for _, group := range services.WA(id).CachedGroups() {
+		cachedGroupThreads[group.JID] = true
 		if !knownThreads[group.JID] {
 			rows = append(rows, contactRow{Sender: group.JID, LastMsg: "Grup WhatsApp"})
 			knownThreads[group.JID] = true
@@ -597,7 +599,7 @@ func InboxContacts(c *gin.Context) {
 		}
 	}
 	for _, state := range archivedStates {
-		if state.LastHistorySeenAt == nil && !substantialThread[state.Sender] {
+		if state.LastHistorySeenAt == nil && !substantialThread[state.Sender] && !cachedGroupThreads[state.Sender] {
 			continue
 		}
 		if !knownThreads[state.Sender] {

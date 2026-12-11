@@ -1,0 +1,2 @@
+# v1.12.0 RC — archive recovery
+Group-first deterministic cache scan; archive scan before pin scan; cached group membership accepted as archive-list evidence. Existing live-event timestamp guards retained. No license, database schema or session changes. Go build/test not run: required toolchain unavailable offline. Live archive counts, status story, missing messages and SQL performance remain unverified.

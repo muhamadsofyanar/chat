@@ -4797,14 +4797,14 @@ func (w *waInstance) syncReadStates() error {
 		return errors.New("WhatsApp belum tersambung")
 	}
 	// Give local cache scans their own budget; do not consume the server snapshot budget.
-	cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 20*time.Second)
-	if err := w.restoreCachedChatPins(cacheCtx, client); err != nil {
-		log.Printf("WA agent %d: pemulihan cache sematan tertunda: %v", w.agentID, err)
+	cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := w.restoreCachedChatArchives(cacheCtx, client); err != nil {
+		log.Printf("WA agent %d: pemulihan cache arsip tertunda: %v", w.agentID, err)
 	}
 	cacheCancel()
 	cacheCtx, cacheCancel = context.WithTimeout(context.Background(), 20*time.Second)
-	if err := w.restoreCachedChatArchives(cacheCtx, client); err != nil {
-		log.Printf("WA agent %d: pemulihan cache arsip tertunda: %v", w.agentID, err)
+	if err := w.restoreCachedChatPins(cacheCtx, client); err != nil {
+		log.Printf("WA agent %d: pemulihan cache sematan tertunda: %v", w.agentID, err)
 	}
 	cacheCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)

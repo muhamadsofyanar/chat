@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -188,6 +189,22 @@ func (w *waInstance) handleInboxRecoveryPeerResponse(event *events.Message) bool
 
 // Seed pins already stored by whatsmeow, including older groups that have no
 // local messages. Later pin/unpin events remain authoritative in the handler.
+// Scan groups first, then other chats in deterministic order.
+func orderedCachedChatJIDs(jids map[types.JID]bool) []types.JID {
+	out := make([]types.JID, 0, len(jids))
+	for jid := range jids {
+		out = append(out, jid)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		gi, gj := out[i].Server == types.GroupServer, out[j].Server == types.GroupServer
+		if gi != gj {
+			return gi
+		}
+		return out[i].String() < out[j].String()
+	})
+	return out
+}
+
 func (w *waInstance) restoreCachedChatPins(ctx context.Context, client *whatsmeow.Client) error {
 	if onChatPin == nil || client == nil || client.Store == nil || client.Store.ChatSettings == nil {
 		return nil
@@ -221,7 +238,7 @@ func (w *waInstance) restoreCachedChatPins(ctx context.Context, client *whatsmeo
 			jids[jid] = true
 		}
 	}
-	for jid := range jids {
+	for _, jid := range orderedCachedChatJIDs(jids) {
 		settings, err := client.Store.ChatSettings.GetChatSettings(ctx, jid)
 		if err != nil {
 			return err
@@ -535,7 +552,7 @@ func (w *waInstance) restoreCachedChatArchives(ctx context.Context, client *what
 			jids[jid] = true
 		}
 	}
-	for jid := range jids {
+	for _, jid := range orderedCachedChatJIDs(jids) {
 		settings, err := client.Store.ChatSettings.GetChatSettings(ctx, jid)
 		if err != nil {
 			return err

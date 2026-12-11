@@ -492,3 +492,12 @@ func TestInboxRecoveryPollingCooldown(t *testing.T) {
 		t.Fatal("healthy or unrequested recovery deferred")
 	}
 }
+
+func TestCachedChatRecoveryPrioritizesGroups(t *testing.T) {
+	private := types.NewJID("628111111111", types.DefaultUserServer)
+	group := types.NewJID("120363000000001", types.GroupServer)
+	got := orderedCachedChatJIDs(map[types.JID]bool{private: true, group: true})
+	if len(got) != 2 || got[0] != group || got[1] != private {
+		t.Fatalf("unexpected recovery order: %v", got)
+	}
+}

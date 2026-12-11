@@ -355,8 +355,8 @@ func InboxContacts(c *gin.Context) {
 		Where(`(
 			archived = ?
 			OR last_history_seen_at IS NOT NULL
-			OR (SELECT COUNT(*) FROM chat_histories cx
-				WHERE cx.agent_id = inbox_read_states.agent_id AND cx.sender = inbox_read_states.sender) >= 5
+			OR EXISTS (SELECT 1 FROM chat_histories cx
+				WHERE cx.agent_id = inbox_read_states.agent_id AND cx.sender = inbox_read_states.sender LIMIT 1 OFFSET 4)
 		)`, false).
 		Where(`(
 			(sender LIKE '%@g.us' AND TRIM(COALESCE(chat_name, '')) <> '')
@@ -411,8 +411,8 @@ func InboxContacts(c *gin.Context) {
 				WHERE latest.agent_id = state.agent_id AND latest.sender = state.sender
 				ORDER BY latest.created_at DESC, latest.id DESC LIMIT 1
 			)
-			WHERE state.agent_id = ? AND state.last_msg_at IS NOT NULL
-		`, id).Scan(&rawRows).Error; err != nil {
+			WHERE state.agent_id = ? AND state.last_msg_at IS NOT NULL AND state.sender IN ?
+		`, id, sendersForPreview).Scan(&rawRows).Error; err != nil {
 			c.JSON(500, gin.H{"error": "Pratinjau percakapan belum bisa dimuat"})
 			return
 		}

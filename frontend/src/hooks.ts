@@ -1605,8 +1605,8 @@ export function useAgentStatus(agentId: number) {
     queryKey: ['agent', agentId, 'status'],
     queryFn: async () => (await api.get(`/agents/${agentId}/wa/status`)).data,
     enabled: !!agentId,
-    refetchInterval: 4000,
-    refetchIntervalInBackground: true,
+    refetchInterval: query => query.state.data?.status === 'connected' ? 10_000 : 4000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: 'always',
   });
 }

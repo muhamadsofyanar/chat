@@ -686,8 +686,7 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		w.qrCode = ""
 		client := w.client
 		w.contactsSynced = true
-		syncReadStates := !w.readStatesSynced
-		w.readStatesSynced = true
+		w.readStatesSynced = false
 		w.readPollSeq++
 		readPollSeq := w.readPollSeq
 		w.mu.Unlock()
@@ -707,25 +706,6 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// event yang tertinggal selesai diterima.
 		w.scheduleReconciliation("connected", 2*time.Second)
 		Go("syncGroupNames", func() { w.refreshInboxGroups() })
-		if syncReadStates {
-			Go("syncReadStates", func() {
-				// Tunggu sinkronisasi awal whatsmeow selesai agar regular_low tidak
-				// berebut dengan patch startup. Retry menangani koneksi yang baru stabil.
-				time.Sleep(3 * time.Second)
-				var err error
-				for attempt := 1; attempt <= 3; attempt++ {
-					if err = w.syncReadStates(); err == nil {
-						log.Printf("WA agent %d: status baca antar perangkat tersinkron", w.agentID)
-						return
-					}
-					log.Printf("WA agent %d gagal sinkron status baca (percobaan %d/3): %v", w.agentID, attempt, err)
-					time.Sleep(time.Duration(attempt*3) * time.Second)
-				}
-				w.mu.Lock()
-				w.readStatesSynced = false
-				w.mu.Unlock()
-			})
-		}
 		Go("readStateReconciler", func() { w.reconcileReadStates(readPollSeq) })
 
 	case *events.Disconnected:
@@ -4816,20 +4796,19 @@ func (w *waInstance) syncReadStates() error {
 	if client == nil || !client.IsConnected() || !client.IsLoggedIn() {
 		return errors.New("WhatsApp belum tersambung")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	// Cache restoration is best effort; a local lookup failure must not prevent
-	// an authenticated server snapshot from being requested.
-	cacheCtx, cacheCancel := context.WithTimeout(ctx, 5*time.Second)
+	// Give local cache scans their own budget; do not consume the server snapshot budget.
+	cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	if err := w.restoreCachedChatPins(cacheCtx, client); err != nil {
 		log.Printf("WA agent %d: pemulihan cache sematan tertunda: %v", w.agentID, err)
 	}
 	cacheCancel()
-	cacheCtx, cacheCancel = context.WithTimeout(ctx, 5*time.Second)
+	cacheCtx, cacheCancel = context.WithTimeout(context.Background(), 20*time.Second)
 	if err := w.restoreCachedChatArchives(cacheCtx, client); err != nil {
 		log.Printf("WA agent %d: pemulihan cache arsip tertunda: %v", w.agentID, err)
 	}
 	cacheCancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
 	w.archiveSeenMu.Lock()
 	w.archiveSeen = make(map[string]bool)
 	w.archiveSeenMu.Unlock()
@@ -4850,10 +4829,10 @@ func (w *waInstance) syncReadStates() error {
 }
 
 // reconcileReadStates menjadi fallback saat notifikasi app-state dari server
-// terlewat. Periksa tiap 10 detik jika ada unread, atau 30 detik saat idle agar
+// terlewat. Periksa tiap 20 detik jika ada unread, atau 60 detik saat idle agar
 // perubahan sematan chat juga diterima ketika tidak ada pesan baru.
 func (w *waInstance) reconcileReadStates(seq uint64) {
-	ticker := time.NewTicker(10 * time.Second)
+	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	idleTicks := 0
 	for range ticker.C {
@@ -4871,7 +4850,7 @@ func (w *waInstance) reconcileReadStates(seq uint64) {
 			continue
 		}
 		idleTicks++
-		if unreadStates == 0 && idleTicks%3 != 0 {
+		if unreadStates == 0 && idleTicks%3 != 0 && w.InboxStateSyncStatus().State == "synced" {
 			continue
 		}
 		w.mu.Lock()

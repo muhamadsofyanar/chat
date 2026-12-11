@@ -162,35 +162,20 @@ func backfillInboxLastMsgAt() {
 // dibuka kembali. Receipt lama tidak dapat diminta ulang dari WhatsApp, jadi status
 // ini dibedakan sebagai read_inferred sampai receipt read asli datang.
 func backfillHistoricalDeliveryStatus() {
-	type latestIncoming struct {
-		AgentID uint
-		Sender  string
-		LastAt  time.Time
-	}
-	var rows []latestIncoming
-	if err := DB.Model(&models.ChatHistory{}).
-		Select("agent_id, sender, MAX(created_at) AS last_at").
-		Where("TRIM(COALESCE(message, '')) <> ''").
-		Group("agent_id, sender").
-		Scan(&rows).Error; err != nil {
-		log.Printf("Backfill status pesan lama gagal membaca bukti interaksi: %v", err)
-		return
-	}
-
-	var updated int64
-	for _, row := range rows {
-		result := DB.Model(&models.ChatHistory{}).
-			Where(
-				"agent_id = ? AND sender = ? AND created_at < ? AND wa_msg_id <> '' AND TRIM(COALESCE(reply, '')) <> '' AND delivery_status IN ?",
-				row.AgentID, row.Sender, row.LastAt, []string{"", "sent", "delivered"},
-			).
-			Update("delivery_status", "read_inferred")
-		if result.Error == nil {
-			updated += result.RowsAffected
-		}
-	}
-	if updated > 0 {
-		log.Printf("Backfill status terbaca untuk %d pesan lama berdasarkan balasan pelanggan sesudahnya", updated)
+	// MySQL multi-table update replaces one UPDATE per conversation.
+	result := DB.Exec(`UPDATE chat_histories AS outgoing
+		JOIN (SELECT agent_id, sender, MAX(created_at) AS last_at
+		      FROM chat_histories WHERE TRIM(COALESCE(message, '')) <> ''
+		      GROUP BY agent_id, sender) AS incoming
+		ON incoming.agent_id = outgoing.agent_id AND incoming.sender = outgoing.sender
+		SET outgoing.delivery_status = 'read_inferred'
+		WHERE outgoing.created_at < incoming.last_at AND outgoing.wa_msg_id <> ''
+		AND TRIM(COALESCE(outgoing.reply, '')) <> ''
+		AND outgoing.delivery_status IN ('', 'sent', 'delivered')`)
+	if result.Error != nil {
+		log.Printf("Backfill status pesan lama gagal: %v", result.Error)
+	} else if result.RowsAffected > 0 {
+		log.Printf("Backfill status terbaca untuk %d pesan lama berdasarkan balasan pelanggan sesudahnya", result.RowsAffected)
 	}
 }
 

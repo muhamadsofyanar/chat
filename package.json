@@ -1,7 +1,7 @@
 {
   "name": "whatsapp-blast-source",
   "private": true,
-  "version": "1.13.4",
+  "version": "1.13.6",
   "engines": {
     "node": ">=22.12.0"
   },

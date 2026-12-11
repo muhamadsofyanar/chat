@@ -49,11 +49,13 @@ export default function GroupModerationFeed({ agentId }: { agentId: number }) {
   const { data: rows = [], isLoading, isError, refetch, isFetching } = useGroupModeration(agentId);
   const confirmKick = useConfirmKick(agentId);
   const dismiss = useDismissModeration(agentId);
+  const [groupFilter, setGroupFilter] = useState('');
   const [filter, setFilter] = useState<ActivityFilter>('pending');
 
   const pendingCount = rows.filter(row => row.status === 'pending').length;
   const finishedCount = rows.length - pendingCount;
-  const visibleRows = rows.filter(row => filter === 'all' || (filter === 'pending' ? row.status === 'pending' : row.status !== 'pending'));
+  const visibleRows = rows.filter(row => (!groupFilter || row.group_jid === groupFilter) && (filter === 'all' || (filter === 'pending' ? row.status === 'pending' : row.status !== 'pending')));
+  const groups = [...new Map(rows.map(row => [row.group_jid, row.group_name || row.group_jid])).entries()];
 
   if (isError) {
     return (
@@ -96,6 +98,8 @@ export default function GroupModerationFeed({ agentId }: { agentId: number }) {
       ]} />
 
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, mb: 1.5 }}>
+        <label>Filter grup: <select value={groupFilter} onChange={e => setGroupFilter(e.target.value)}><option value="">Semua grup</option>{groups.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+        <Typography variant="caption" sx={{ display: 'block', my: 1 }}>Menampilkan {visibleRows.length} aktivitas dari maksimal 100 aktivitas terbaru.</Typography>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
           <ToggleButtonGroup
             size="small"

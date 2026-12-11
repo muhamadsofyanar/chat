@@ -208,6 +208,9 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	if cfg.AutoKick && botIsAdmin {
 		if err := services.WA(agentID).KickFromGroup(m.GroupJID, m.SenderJID); err == nil {
 			action = "kicked"
+			if err := database.DB.Model(&models.GroupModerationLog{}).Where("agent_id = ? AND group_jid = ? AND sender_jid = ? AND status = ? AND action = ?", agentID, m.GroupJID, m.SenderJID, "pending", "deleted").Updates(map[string]any{"action": "kicked", "status": "done", "acted_by": "auto"}).Error; err != nil {
+				log.Printf("[grup] gagal memperbarui log moderasi: %v", err)
+			}
 		} else {
 			status = "pending"
 			log.Printf("[grup] auto-kick gagal (agent %d grup %s): %v", agentID, m.GroupJID, err)

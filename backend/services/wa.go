@@ -3764,7 +3764,19 @@ func (w *waInstance) GroupDetails(ctx context.Context, jidStr string) ([]GroupPa
 		} else if p.JID.Server == types.DefaultUserServer {
 			num = p.JID.User
 		}
-		out = append(out, GroupParticipantDetails{Number: num, Name: names[num], Admin: p.IsAdmin || p.IsSuperAdmin})
+		if num == "" {
+			num, _ = phoneNumberForJID(ctx, client, p.JID)
+		}
+		name := names[num]
+		if name == "" && client.Store != nil && client.Store.Contacts != nil {
+			if info, err := client.Store.Contacts.GetContact(ctx, p.JID.ToNonAD()); err == nil {
+				name = strings.TrimSpace(info.FullName)
+				if name == "" {
+					name = strings.TrimSpace(info.FirstName)
+				}
+			}
+		}
+		out = append(out, GroupParticipantDetails{Number: num, Name: name, Admin: p.IsAdmin || p.IsSuperAdmin})
 	}
 	return out, botIsAdminOf(client, gi), broadcastGroupPermission(client, gi), nil
 }

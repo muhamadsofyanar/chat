@@ -279,6 +279,16 @@ export default function BroadcastPanel({ agentId, seed }: { agentId: number; see
 
                   <Box sx={{ minWidth: 0, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
                     <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Daftar Penerima</Typography>
+                    <Button size="small" onClick={() => {
+                      const cell = (value: unknown) => {
+                        const raw = String(value ?? '');
+                        const safe = /^[\s]*[=+@-]/.test(raw) || /^[\t\r\n]/.test(raw) ? "'" + raw : raw;
+                        return '"' + safe.replace(/"/g, '""') + '"';
+                      };
+                      const csv = [['ID / Nomor', 'Nama', 'Status', 'Alasan'], ...shown.map(r => [r.number, r.name, r.status, r.error])].map(row => row.map(cell).join(',')).join('\r\n');
+                      const url = URL.createObjectURL(new Blob(['\uFEFF', csv], {type: 'text/csv;charset=utf-8'}));
+                      const a = document.createElement('a'); a.href = url; a.download = 'laporan-blast.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }} disabled={!shown.length}>Ekspor hasil filter (CSV)</Button>
                     <Stack direction="row" spacing={0.75} sx={{ my: 1, flexWrap: 'wrap', gap: 0.75 }}>
                       {FILTERS.map(f => (
                         <Chip key={f.k} size="small" label={f.label} onClick={() => setDetailFilter(f.k)}

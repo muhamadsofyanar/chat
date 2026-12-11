@@ -176,6 +176,7 @@ type HistoryChatState struct {
 	UnreadCount  int
 	MarkedUnread bool
 	Archived     bool
+	ArchiveKnown bool // Explicit archive field present in history payload.
 	Timestamp    time.Time
 }
 type HistoryChatStateHandler func(agentID uint, states []HistoryChatState)
@@ -706,7 +707,11 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// event yang tertinggal selesai diterima.
 		w.scheduleReconciliation("connected", 2*time.Second)
 		Go("syncGroupNames", func() { w.refreshInboxGroups() })
-		Go("readStateReconciler", func() { w.reconcileReadStates(readPollSeq) })
+		Go("readStateReconciler", func() {
+			// Restore the original startup delay; use the same worker for retries and polling.
+			time.Sleep(3 * time.Second)
+			w.reconcileReadStates(readPollSeq)
+		})
 
 	case *events.Disconnected:
 		// Putus sementara (jaringan) — whatsmeow akan auto-reconnect sendiri.
@@ -1283,12 +1288,11 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 			continue
 		}
 		w.storeHistoricalChatPin(sender, conv.GetPinned())
-		w.storeHistoricalChatArchive(sender, conv.GetArchived())
 		unread := int(conv.GetUnreadCount())
 		lastMsgAt := historyConversationTime(conv)
 		states = append(states, HistoryChatState{
 			Sender: sender, UnreadCount: unread, MarkedUnread: conv.GetMarkedAsUnread(),
-			Archived:  conv.GetArchived(),
+			Archived: conv.GetArchived(), ArchiveKnown: conv.Archived != nil,
 			Timestamp: lastMsgAt, Name: historyConversationName(conv, sender),
 		})
 		historyMessages := conv.GetMessages()
@@ -4796,17 +4800,6 @@ func (w *waInstance) syncReadStates() error {
 	if client == nil || !client.IsConnected() || !client.IsLoggedIn() {
 		return errors.New("WhatsApp belum tersambung")
 	}
-	// Give local cache scans their own budget; do not consume the server snapshot budget.
-	cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	if err := w.restoreCachedChatArchives(cacheCtx, client); err != nil {
-		log.Printf("WA agent %d: pemulihan cache arsip tertunda: %v", w.agentID, err)
-	}
-	cacheCancel()
-	cacheCtx, cacheCancel = context.WithTimeout(context.Background(), 20*time.Second)
-	if err := w.restoreCachedChatPins(cacheCtx, client); err != nil {
-		log.Printf("WA agent %d: pemulihan cache sematan tertunda: %v", w.agentID, err)
-	}
-	cacheCancel()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	w.archiveSeenMu.Lock()
@@ -4816,6 +4809,17 @@ func (w *waInstance) syncReadStates() error {
 		w.archiveSeenMu.Lock()
 		w.archiveSeen = nil
 		w.archiveSeenMu.Unlock()
+		// Fall back to local cache only after the authoritative fetch fails.
+		cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := w.restoreCachedChatArchives(cacheCtx, client); err != nil {
+			log.Printf("WA agent %d: pemulihan cache arsip tertunda: %v", w.agentID, err)
+		}
+		cacheCancel()
+		cacheCtx, cacheCancel = context.WithTimeout(context.Background(), 20*time.Second)
+		if err := w.restoreCachedChatPins(cacheCtx, client); err != nil {
+			log.Printf("WA agent %d: pemulihan cache sematan tertunda: %v", w.agentID, err)
+		}
+		cacheCancel()
 		return fmt.Errorf("gagal mengambil app-state status baca: %w", err)
 	}
 	w.archiveSeenMu.Lock()
@@ -4835,7 +4839,10 @@ func (w *waInstance) reconcileReadStates(seq uint64) {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	idleTicks := 0
-	for range ticker.C {
+	for first := true; ; first = false {
+		if !first {
+			<-ticker.C
+		}
 		w.mu.Lock()
 		client := w.client
 		active := w.readPollSeq == seq && client != nil && client.IsConnected() && client.IsLoggedIn()
@@ -4846,11 +4853,11 @@ func (w *waInstance) reconcileReadStates(seq uint64) {
 		var unreadStates int64
 		if err := database.DB.Model(&models.InboxReadState{}).
 			Where("agent_id = ? AND whats_app_unread_count > 0", w.agentID).
-			Count(&unreadStates).Error; err != nil {
+			Count(&unreadStates).Error; err != nil && !first {
 			continue
 		}
 		idleTicks++
-		if unreadStates == 0 && idleTicks%3 != 0 && w.InboxStateSyncStatus().State == "synced" {
+		if !first && unreadStates == 0 && idleTicks%3 != 0 && w.InboxStateSyncStatus().State == "synced" {
 			continue
 		}
 		w.mu.Lock()

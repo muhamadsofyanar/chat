@@ -140,7 +140,9 @@ func OnWAHistoryChatState(agentID uint, states []services.HistoryChatState) {
 		}
 		// Snapshot riwayat adalah seed dua arah: penjaga di OnWAChatArchive
 		// hanya mengizinkannya mengoreksi seed lama, tidak pernah status live.
-		_ = OnWAChatArchive(agentID, services.ChatArchiveUpdate{Sender: state.Sender, Archived: state.Archived, FromHistory: true})
+		if !state.MetadataOnly && (state.ArchiveKnown || state.Archived) {
+			_ = OnWAChatArchive(agentID, services.ChatArchiveUpdate{Sender: state.Sender, Archived: state.Archived, FromHistory: true})
+		}
 		// Metadata survives an empty/offline group cache and does not mark chats read.
 		if (services.IsGroupJID(state.Sender) || services.IsWhatsAppServiceSender(state.Sender)) && strings.TrimSpace(state.Name) != "" {
 			database.DB.Model(&models.InboxReadState{}).Where("agent_id = ? AND sender = ?", agentID, state.Sender).Update("chat_name", strings.TrimSpace(state.Name))

@@ -3727,8 +3727,22 @@ func (w *waInstance) KickFromGroup(groupJID, userJID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = client.UpdateGroupParticipants(context.Background(), gjid, []types.JID{ujid}, whatsmeow.ParticipantChangeRemove)
-	return err
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err = client.UpdateGroupParticipants(ctx, gjid, []types.JID{ujid}, whatsmeow.ParticipantChangeRemove)
+	if err != nil {
+		return err
+	}
+	gi, err := client.GetGroupInfo(ctx, gjid)
+	if err != nil {
+		return fmt.Errorf("hasil pengeluaran belum terkonfirmasi: %w", err)
+	}
+	for _, p := range gi.Participants {
+		if p.JID.ToNonAD() == ujid.ToNonAD() || p.PhoneNumber.ToNonAD() == ujid.ToNonAD() {
+			return fmt.Errorf("anggota masih tercatat di grup")
+		}
+	}
+	return nil
 }
 
 // GroupParticipantDetails is a read-only view for the authenticated Inbox.

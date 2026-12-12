@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Box, Button, CircularProgress, Chip, Dialog, DialogTitle, DialogContent, Stack, TextField, Typography } from '@mui/material';
+import GroupGuardConfigDialog from '../group-guard/GroupGuardConfigDialog';
 import api from '../../services/api';
 type Member = { number: string; name: string; admin: boolean };
 type Details = { data: Member[]; admin: boolean; permission: string };
 export default function GroupDetailsPanel({agentId, jid, onChat}: {agentId: number; jid: string; onChat: (number: string) => void}) {
+  const [guardOpen, setGuardOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [adminsOnly, setAdminsOnly] = useState(false);
   const [search, setSearch] = useState('');
@@ -22,6 +24,7 @@ export default function GroupDetailsPanel({agentId, jid, onChat}: {agentId: numb
       <Button size="small" disabled={q.isFetching} onClick={() => void q.refetch()}>Muat ulang</Button>
       {q.data && <><Typography variant="body2">{members.length} anggota / {members.filter(m => m.admin).length} admin</Typography>
       <Typography variant="caption">{q.data.admin ? 'Anda admin' : q.data.permission === 'unknown' ? 'Status admin belum diketahui' : 'Anda bukan admin'} / {q.data.permission === 'allowed' ? 'Dapat dikirimi' : q.data.permission === 'admin_only' ? 'Khusus admin' : 'Izin belum diketahui'}</Typography>
+      <Button disabled={!q.data.admin} onClick={() => setGuardOpen(true)}>Atur Anti-Spam</Button>
       <Stack direction="row"><Button variant={!adminsOnly ? "contained" : "outlined"} onClick={() => setAdminsOnly(false)}>Semua</Button><Button variant={adminsOnly ? "contained" : "outlined"} onClick={() => setAdminsOnly(true)}>Admin ({members.filter(m => m.admin).length})</Button></Stack>
       <TextField size="small" placeholder="Cari nama atau nomor" value={search} onChange={e => setSearch(e.target.value)}/>
       {notice && <Typography variant="caption">{notice}</Typography>}
@@ -30,5 +33,6 @@ export default function GroupDetailsPanel({agentId, jid, onChat}: {agentId: numb
         {m.number && <>{m.name && m.name.replace(/\D/g, "") !== m.number && <Typography variant="caption">+{m.number}</Typography>}<Stack direction="row"><Button size="small" onClick={async () => {try {await navigator.clipboard.writeText(`+${m.number}`); setNotice('Nomor disalin');} catch {setNotice('Gagal menyalin nomor');}}}>Salin</Button><Button size="small" onClick={() => {setOpen(false); onChat(m.number);}}>Buka chat</Button></Stack></>}
       </Box>)}</Box></>}
     </Stack></DialogContent></Dialog>}
+    {guardOpen && q.data?.admin && <GroupGuardConfigDialog agentId={agentId} group={{jid, name: "", participants: members.length, bot_is_admin: true}} onClose={() => setGuardOpen(false)}/>}
   </Box>;
 }

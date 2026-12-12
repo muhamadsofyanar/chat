@@ -430,7 +430,10 @@ func GroupModeration(c *gin.Context) {
 		q = q.Where("group_jid = ?", gjid)
 	}
 	var rows []models.GroupModerationLog
-	q.Order("created_at desc").Limit(100).Find(&rows)
+	if err := q.Order("created_at desc, id desc").Limit(100).Find(&rows).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Aktivitas moderasi gagal dimuat"})
+		return
+	}
 	c.JSON(200, gin.H{"data": rows})
 }
 
@@ -483,8 +486,12 @@ func DismissModeration(c *gin.Context) {
 		return
 	}
 	res := database.DB.Model(&models.GroupModerationLog{}).
-		Where("id = ? AND agent_id = ?", c.Param("logid"), id).
+		Where("id = ? AND agent_id = ? AND status = ?", c.Param("logid"), id, "pending").
 		Updates(map[string]any{"status": "dismissed", "acted_by": fmt.Sprintf("%d", c.GetUint("user_id"))})
+	if res.Error != nil {
+		c.JSON(500, gin.H{"error": "Aktivitas gagal diperbarui"})
+		return
+	}
 	if res.RowsAffected == 0 {
 		c.JSON(404, gin.H{"error": "Entri tidak ditemukan"})
 		return

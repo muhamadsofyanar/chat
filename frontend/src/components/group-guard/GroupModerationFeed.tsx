@@ -49,6 +49,7 @@ export default function GroupModerationFeed({ agentId }: { agentId: number }) {
   const { data: rows = [], isLoading, isError, refetch, isFetching } = useGroupModeration(agentId);
   const confirmKick = useConfirmKick(agentId);
   const dismiss = useDismissModeration(agentId);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [grouped, setGrouped] = useState(true);
   const [groupFilter, setGroupFilter] = useState('');
   const [filter, setFilter] = useState<ActivityFilter>('pending');
@@ -70,7 +71,7 @@ export default function GroupModerationFeed({ agentId }: { agentId: number }) {
     return (
       <EmptyState
         icon={<HistoryIcon sx={{ fontSize: 48 }} />}
-        title="Belum ada aktivitas moderasi"
+        title="Aktivitas moderasi gagal dimuat"
         description="Aktivitas deteksi spam dan tindakan Anti-Spam Grup akan tercatat di sini setelah WhatsApp tersambung."
         actionLabel="Coba Lagi"
         onAction={() => refetch()}
@@ -98,6 +99,20 @@ export default function GroupModerationFeed({ agentId }: { agentId: number }) {
     }
   };
 
+  const pendingVisible = visibleRows.filter(row => row.status === 'pending');
+  const dismissVisible = async () => {
+    if (!pendingVisible.length || bulkBusy) return;
+    if (!await swalConfirm('Tandai aktivitas sebagai aman?', `${pendingVisible.length} aktivitas pending yang terlihat akan diabaikan. Tidak ada anggota yang dikeluarkan.`)) return;
+    setBulkBusy(true);
+    let success = 0;
+    try {
+      for (const row of pendingVisible) {
+        try { await dismiss.mutateAsync(row.id); success++; } catch { /* report partial failure */ }
+      }
+      swalToast(`${success} berhasil, ${pendingVisible.length - success} belum berhasil`);
+    } finally { setBulkBusy(false); void refetch(); }
+  };
+
   return (
     <Box>
       <SummaryGrid items={[
@@ -109,6 +124,7 @@ export default function GroupModerationFeed({ agentId }: { agentId: number }) {
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, mb: 1.5 }}>
         <label>Filter grup: <select value={groupFilter} onChange={e => setGroupFilter(e.target.value)}><option value="">Semua grup</option>{groups.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
         <Typography variant="caption" sx={{ display: 'block', my: 1 }}>Menampilkan {visibleRows.length} aktivitas dari maksimal 100 aktivitas terbaru.</Typography>
+        <Button size="small" disabled={bulkBusy || dismiss.isPending || confirmKick.isPending || !pendingVisible.length} onClick={() => void dismissVisible()}>{bulkBusy ? "Memproses..." : `Tandai aman hasil filter (${pendingVisible.length})`}</Button>
         <Button size="small" onClick={() => setGrouped(v => !v)}>{grouped ? "Tampilkan setiap pesan" : "Gabungkan per pengirim"}</Button>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
           <ToggleButtonGroup
@@ -177,10 +193,10 @@ export default function GroupModerationFeed({ agentId }: { agentId: number }) {
                     </Box>
                     {row.status === 'pending' && (
                       <Stack direction="row" spacing={0.75} sx={{ alignSelf: { xs: 'stretch', sm: 'center' } }}>
-                        <Button size="small" variant="outlined" onClick={() => handleDismiss(row)} disabled={kickPending || dismissPending} sx={{ flex: { xs: 1, sm: 'initial' } }}>
+                        <Button size="small" variant="outlined" onClick={() => handleDismiss(row)} disabled={bulkBusy || confirmKick.isPending || dismiss.isPending} sx={{ flex: { xs: 1, sm: 'initial' } }}>
                           {dismissPending ? 'Menyimpan...' : 'Tandai aman (pesan ini)'}
                         </Button>
-                        <Button size="small" color="error" variant="contained" startIcon={<PersonRemoveIcon />} onClick={() => handleKick(row)} disabled={kickPending || dismissPending} sx={{ flex: { xs: 1, sm: 'initial' } }}>
+                        <Button size="small" color="error" variant="contained" startIcon={<PersonRemoveIcon />} onClick={() => handleKick(row)} disabled={bulkBusy || confirmKick.isPending || dismiss.isPending} sx={{ flex: { xs: 1, sm: 'initial' } }}>
                           {kickPending ? 'Memproses...' : 'Keluarkan'}
                         </Button>
                       </Stack>

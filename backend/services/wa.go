@@ -3556,9 +3556,11 @@ func (w *waInstance) GroupName(groupJID string) string {
 func (w *waInstance) CachedGroups() []WAGroup {
 	w.groupNamesMu.RLock()
 	out := make([]WAGroup, 0, len(w.groupNames))
-	for jid, name := range w.groupNames {
-		group := w.groupMetadata[jid]
-		group.JID, group.Name = jid, name
+	for jid, group := range w.groupMetadata {
+		group.JID = jid
+		if name := w.groupNames[jid]; name != "" {
+			group.Name = name
+		}
 		out = append(out, group)
 	}
 	w.groupNamesMu.RUnlock()
@@ -3625,7 +3627,7 @@ func (w *waInstance) CachedParticipantNames(ctx context.Context, participants []
 				if err != nil {
 					continue
 				}
-				for _, value := range []string{info.FullName, info.FirstName} {
+				for _, value := range []string{info.FullName, info.FirstName, info.BusinessName, info.PushName} {
 					if name = strings.TrimSpace(value); name != "" {
 						break
 					}
@@ -3783,10 +3785,20 @@ func (w *waInstance) GroupDetails(ctx context.Context, jidStr string) ([]GroupPa
 		}
 		name := names[num]
 		if name == "" && client.Store != nil && client.Store.Contacts != nil {
-			if info, err := client.Store.Contacts.GetContact(ctx, p.JID.ToNonAD()); err == nil {
-				name = strings.TrimSpace(info.FullName)
-				if name == "" {
-					name = strings.TrimSpace(info.FirstName)
+			candidates := []types.JID{p.JID.ToNonAD()}
+			if num != "" {
+				candidates = append(candidates, types.NewJID(num, types.DefaultUserServer))
+			}
+			for _, candidate := range candidates {
+				if info, err := client.Store.Contacts.GetContact(ctx, candidate); err == nil {
+					for _, value := range []string{info.FullName, info.FirstName, info.BusinessName, info.PushName} {
+						if name = strings.TrimSpace(value); name != "" {
+							break
+						}
+					}
+				}
+				if name != "" {
+					break
 				}
 			}
 		}

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -95,9 +94,10 @@ func (w *waInstance) sendButtonsWithDelayAndGetID(toNumber, body, footer string,
 	defer cancel()
 	_ = client.SendPresence(ctx, types.PresenceAvailable)
 	if delay > 0 {
-		_ = client.SendChatPresence(ctx, to, types.ChatPresenceComposing, types.ChatPresenceMediaText)
+		target := chatPresenceTarget(ctx, client, to)
+		_ = client.SendChatPresence(ctx, target, types.ChatPresenceComposing, types.ChatPresenceMediaText)
 		err = waitWASendDelay(ctx, time.Duration(delay)*time.Second)
-		_ = client.SendChatPresence(ctx, to, types.ChatPresencePaused, types.ChatPresenceMediaText)
+		_ = client.SendChatPresence(ctx, target, types.ChatPresencePaused, types.ChatPresenceMediaText)
 		if err != nil {
 			return "", err
 		}
@@ -112,7 +112,9 @@ func (w *waInstance) sendButtonsWithDelayAndGetID(toNumber, body, footer string,
 		rememberAutomaticReply(w.agentID, id)
 	}
 	nodes := nativeFlowBizNodes()
-	resp, err := client.SendMessage(ctx, to, msg, whatsmeow.SendRequestExtra{ID: id, AdditionalNodes: &nodes})
+	extra := chatSendOptions(to, id)
+	extra.AdditionalNodes = &nodes
+	resp, err := w.sendChatPayload(ctx, client, to, msg, extra)
 	if err != nil {
 		return id, normalizeWASendError(err, interactiveWASendTimeout)
 	}

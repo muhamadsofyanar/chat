@@ -1,9 +1,9 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, Card, CircularProgress, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material';
-import SaveIcon from '@mui/icons-material/SaveOutlined';
-import PlayIcon from '@mui/icons-material/PlayArrowOutlined';
+import { Alert, Box, Button, CircularProgress, FormControlLabel, IconButton, MenuItem, Stack, Switch, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material';
+import PlayIcon from '@mui/icons-material/PlayArrowRounded';
+import PreviewIcon from '@mui/icons-material/WhatsApp';
 import SettingsIcon from '@mui/icons-material/SettingsOutlined';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -15,13 +15,14 @@ import FlowMenuEditor from './flow/FlowMenuEditor';
 import FlowSimulator from './flow/FlowSimulator';
 import FlowSettingsDialog from './flow/FlowSettingsDialog';
 import FlowDraftPreview from './flow/FlowDraftPreview';
+import FlowStep from './flow/FlowStep';
 import {
   cloneDraft, draftFromFlow, draftKey, flowIssues, flowMenuEntries,
   flowPayload, nextFlowKey, pruneFlowBranch, removeFlowOption, restoreDraft,
   type FlowDraft, type FlowIssue,
 } from './flow/flowDraft';
 
-export default function FlowPanel({ agentId }: { agentId: number }) {
+export default function FlowPanel({ agentId, agentName }: { agentId: number; agentName?: string }) {
   const query = useFlow(agentId);
   const parsed = useMemo(() => {
     if (!query.data) return null;
@@ -36,10 +37,10 @@ export default function FlowPanel({ agentId }: { agentId: number }) {
     </Alert>
   </Box>;
   // Each primary number owns its editor and local draft, including pending saves.
-  return <FlowWorkspace key={agentId} agentId={agentId} saved={parsed.saved} imageBaseURL={query.data?.image_base_url || ''} />;
+  return <FlowWorkspace key={agentId} agentId={agentId} name={agentName?.trim() || 'Bisnis Anda'} saved={parsed.saved} imageBaseURL={query.data?.image_base_url || ''} />;
 }
 
-function FlowWorkspace({ agentId, saved, imageBaseURL }: { agentId: number; saved: FlowDraft; imageBaseURL: string }) {
+function FlowWorkspace({ agentId, name, saved, imageBaseURL }: { agentId: number; name: string; saved: FlowDraft; imageBaseURL: string }) {
   const saveFlow = useSaveFlow(agentId);
   const uploadImage = useUploadFlowImage(agentId);
   const busy = saveFlow.isPending || uploadImage.isPending;
@@ -61,6 +62,8 @@ function FlowWorkspace({ agentId, saved, imageBaseURL }: { agentId: number; save
   const [showIssues, setShowIssues] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [simulator, setSimulator] = useState<FlowDraft | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const sideBySide = useMediaQuery('(min-width: 1160px)');
   const editor = useRef<HTMLDivElement>(null);
   const triggerInput = useRef<HTMLInputElement>(null);
   const entries = flowMenuEntries(draft);
@@ -76,7 +79,11 @@ function FlowWorkspace({ agentId, saved, imageBaseURL }: { agentId: number; save
     } catch { setStorageError('Browser tidak dapat menyimpan draf sementara. Simpan alur sebelum meninggalkan halaman.'); }
   };
   const change = (next: FlowDraft) => { setDraft(next); setSaveError(''); persist(next); };
-  const navigate = (id: string) => { setSelected(id); setExpanded(null); setUploadError(''); };
+  const scrollToEditor = (index?: number) => requestAnimationFrame(() => {
+    const target = index === undefined ? editor.current : editor.current?.querySelector('[data-flow-option="' + index + '"]');
+    target?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  });
+  const navigate = (id: string) => { setSelected(id); setExpanded(null); setUploadError(''); scrollToEditor(); };
   const patchOption = (index: number, patch: Partial<FlowOption>) => change({ ...draft, nodes: { ...draft.nodes,
     [nodeId]: { ...draft.nodes[nodeId], options: draft.nodes[nodeId].options.map((option, i) => i === index ? { ...option, ...patch } : option) },
   } });
@@ -85,6 +92,8 @@ function FlowWorkspace({ agentId, saved, imageBaseURL }: { agentId: number; save
     if (previous.action === action) return;
     if (action === 'goto') {
       if (entries.length >= 30) { swalToast('Maksimal 30 menu. Hapus menu yang tidak diperlukan dahulu.', 'error'); return; }
+      if ((previous.reply?.trim() || previous.image) &&
+        !await swalConfirm('Buka submenu?', 'Teks dan gambar balasan pada pilihan ini akan diganti dengan submenu baru.', 'Ganti', 'workspace')) return;
       const id = `n${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
       change({ ...draft, nodes: { ...draft.nodes,
         [nodeId]: { ...draft.nodes[nodeId], options: draft.nodes[nodeId].options.map((option, i) => i === index ? { ...option, action, reply: '', image: undefined, target: id } : option) },
@@ -97,24 +106,25 @@ function FlowWorkspace({ agentId, saved, imageBaseURL }: { agentId: number; save
       [nodeId]: { ...draft.nodes[nodeId], options: draft.nodes[nodeId].options.map((option, i) => i === index ? { ...option, action, reply, target: undefined } : option) },
     } }, previous.action === 'goto' ? previous.target : undefined);
     const removed = entries.length - Object.keys(next.nodes).length;
-    if (removed && !await swalConfirm('Ganti tindakan pilihan ini?', `${removed} submenu yang terhubung beserta isinya akan dihapus dari draf.`)) return;
+    if (removed && !await swalConfirm('Ganti tindakan pilihan ini?', `${removed} submenu yang terhubung beserta isinya akan dihapus dari draf.`, 'Ganti', 'workspace')) return;
     change(next);
   };
   const deleteOption = async (index: number) => {
     const next = removeFlowOption(draft, nodeId, index);
     const removed = entries.length - Object.keys(next.nodes).length;
-    if (!await swalConfirm('Hapus pilihan ini?', removed ? `${removed} submenu yang terhubung beserta isinya akan dihapus dari draf.` : 'Pilihan ini akan dihapus dari draf. Perubahan berlaku setelah disimpan.')) return;
+    if (!await swalConfirm('Hapus pilihan ini?', removed ? `${removed} submenu yang terhubung beserta isinya akan dihapus dari draf.` : 'Perubahan berlaku setelah alur disimpan.', 'Hapus', 'workspace')) return;
     change(next); setExpanded(null);
   };
   const deleteDetached = async () => {
-    if (current.connected || !await swalConfirm('Hapus menu yang tidak terhubung?', 'Menu ini dan bagian yang hanya terhubung melalui menu ini akan dihapus dari draf.')) return;
+    if (current.connected || !await swalConfirm('Hapus menu yang tidak terhubung?', 'Menu ini dan bagian yang hanya terhubung melalui menu ini akan dihapus dari draf.', 'Hapus', 'workspace')) return;
     const nodes = Object.fromEntries(Object.entries(draft.nodes).filter(([id]) => id !== nodeId).map(([id, node]) => [id, { ...node, options: node.options.filter(option => option.action !== 'goto' || option.target !== nodeId) }]));
     change(pruneFlowBranch(draft, { ...draft, nodes }, nodeId)); navigate(draft.root);
   };
   const focusIssue = (issue: FlowIssue) => {
     if (issue.nodeId && draft.nodes[issue.nodeId]) {
+      setUploadError('');
       setSelected(issue.nodeId); setExpanded(issue.optionIndex ?? null);
-      requestAnimationFrame(() => editor.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+      scrollToEditor(issue.optionIndex);
     } else if (issue.field === 'trigger') triggerInput.current?.focus();
     else setSettingsOpen(true);
   };
@@ -134,7 +144,7 @@ function FlowWorkspace({ agentId, saved, imageBaseURL }: { agentId: number; save
     } catch (cause) { setSaveError((cause as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Alur belum berhasil disimpan. Draf tetap tersedia.'); }
   };
   const discard = async () => {
-    if (!await swalConfirm('Batalkan perubahan?', 'Editor kembali ke versi terakhir yang disimpan.')) return;
+    if (!await swalConfirm('Batalkan perubahan?', 'Editor kembali ke versi terakhir yang disimpan.', 'Buang perubahan', 'workspace')) return;
     change(cloneDraft(baseline)); navigate(baseline.root); setNotice(''); setShowIssues(false);
   };
   const upload = async (index: number, file: File) => {
@@ -142,57 +152,116 @@ function FlowWorkspace({ agentId, saved, imageBaseURL }: { agentId: number; save
     try { const image = await uploadImage.mutateAsync(file); patchOption(index, { image: image.image }); }
     catch (cause) { setUploadError((cause as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Gambar gagal diunggah. Coba lagi.'); }
   };
-  return <Box sx={{ maxWidth: 1280, mx: 'auto' }}>
-    <PageHeader title="Alur Otomatis" subtitle="Balasan berdasarkan pilihan pelanggan."
-      action={<>
-        <Button color="inherit" startIcon={<SettingsIcon />} disabled={busy} onClick={() => setSettingsOpen(true)}>Pengaturan</Button>
-        <Button variant="outlined" startIcon={<PlayIcon />} disabled={busy} onClick={() => { if (validate()) setSimulator(cloneDraft(draft)); }}>Coba alur</Button>
-      </>} />
+  const node = draft.nodes[nodeId];
+  const editMenu = (patch: Partial<typeof node>) => change({
+    ...draft, nodes: { ...draft.nodes, [nodeId]: { ...node, ...patch } },
+  });
+  const expand = (index: number | null) => { setExpanded(index); setUploadError(''); };
+  const addChoice = () => {
+    const index = node.options.length;
+    editMenu({ options: [...node.options, { key: nextFlowKey(node.options), label: '', action: 'reply', reply: '' }] });
+    expand(index);
+    scrollToEditor(index);
+  };
+  const addExample = () => {
+    if (node.options.length || nodeId !== draft.root) return;
+    editMenu({ options: [
+      { key: '1', label: '🕒 Jam buka', action: 'reply', reply: 'Kami buka *Senin–Sabtu*, pukul 09.00–17.00 WIB.' },
+      { key: '2', label: '🛍️ Cara pesan', action: 'reply', reply: 'Kirim nama produk dan jumlah yang ingin dipesan. Kami akan membantu mengecek stoknya.' },
+      { key: '3', label: 'Hubungi CS', action: 'handoff', reply: 'Baik, saya teruskan ke tim CS. Mohon tunggu sebentar, ya.' },
+    ] });
+    setNotice('Sesuaikan jam buka dan balasan contoh sebelum menyimpan.');
+    expand(null);
+  };
+  const tryFlow = () => {
+    setPreviewOpen(false);
+    if (!busy && validate()) setSimulator(cloneDraft(draft));
+  };
+  const trigger = draft.trigger.trim();
+  const triggerHint = !trigger ? 'Ketik kata untuk membuka menu.' : draft.matchType === 'prefix'
+    ? `Menu terbuka jika pesan diawali “${trigger}”.` : draft.matchType === 'contains'
+      ? `Menu terbuka jika pesan memuat “${trigger}”.` : `Pelanggan mengetik “${trigger}” untuk membuka menu.`;
+  const enabledChanged = draft.enabled !== baseline.enabled;
+  const state = enabledChanged ? (draft.enabled ? 'Aktif setelah disimpan' : 'Nonaktif setelah disimpan')
+    : hasChanges ? 'Belum disimpan' : draft.nodes[draft.root].options.length ? 'Tersimpan' : 'Belum ada pilihan';
+  const preview = <FlowDraftPreview name={name} draft={draft} nodeId={nodeId} selected={expanded} busy={busy}
+    imageBaseURL={imageBaseURL} onSelect={expand} onTry={tryFlow} onClose={sideBySide ? undefined : () => setPreviewOpen(false)} />;
+  const selector = entries.length > 1 && <TextField select size="small" label="Menu yang diedit" value={nodeId}
+    onChange={event => navigate(event.target.value)} sx={{ width: { xs: '100%', sm: 215 }, minWidth: 0, maxWidth: '100%' }}
+    slotProps={{ select: { MenuProps: { slotProps: { paper: { sx: { maxWidth: 'min(400px, calc(100vw - 32px))' } } } } } }}>
+    {entries.map(entry => <MenuItem key={entry.id} value={entry.id} sx={{ pl: 1.5 + Math.min(entry.depth, 4) * 2, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+      {entry.title}{!entry.connected ? ' (belum terhubung)' : ''}
+    </MenuItem>)}
+  </TextField>;
+
+  return <Box sx={{ maxWidth: 1176, mx: 'auto', minWidth: 0 }}>
+    <PageHeader title="Alur Otomatis" dense compactMobile action={<>
+      <Tooltip title="Pengaturan alur">
+        <IconButton aria-label="Pengaturan alur" disabled={busy} onClick={() => setSettingsOpen(true)}>
+          <SettingsIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      <Button variant="outlined" startIcon={<PlayIcon />} disabled={busy} onClick={tryFlow}
+        sx={{ px: { xs: 1.25, sm: 2.5 }, '@media (max-width: 359px)': { fontSize: 13, '& .MuiButton-startIcon': { display: 'none' } } }}>
+        Coba alur
+      </Button>
+    </>} />
     {notice && <Alert severity="info" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {storageError && <Alert severity="warning" sx={{ mb: 2 }}>{storageError}</Alert>}
     {showIssues && issues.length > 0 && <Alert severity="warning" sx={{ mb: 2 }}>
-      <Typography variant="body2" sx={{ fontWeight: 600 }}>Periksa {issues.length} bagian.</Typography>
-      <Stack spacing={0.25}>{issues.map((issue, i) => <Button key={i} color="inherit" onClick={() => focusIssue(issue)} sx={{ justifyContent: 'flex-start', textAlign: 'left', minHeight: 32 }}>{issue.message}</Button>)}</Stack>
+      <Typography variant="body2" sx={{ fontWeight: 500 }}>Periksa {issues.length} bagian.</Typography>
+      <Stack spacing={0.25}>{issues.map((issue, i) => <Button key={i} color="inherit" onClick={() => focusIssue(issue)}
+        sx={{ justifyContent: 'flex-start', textAlign: 'left', minHeight: 32, px: 0 }}>{issue.message}</Button>)}</Stack>
     </Alert>}
-    <Box component="fieldset" disabled={busy} sx={{ border: 0, m: 0, p: 0, minWidth: 0 }}>
-      <Card sx={{ overflow: 'visible' }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ p: { xs: 2, sm: 2.5 }, alignItems: { sm: 'center' }, borderBottom: '1px solid', borderColor: 'divider' }}>
-          <FormControlLabel sx={{ m: 0, minWidth: 140 }} control={<Switch checked={draft.enabled} onChange={event => change({ ...draft, enabled: event.target.checked })} />}
-            label={<Typography variant="body2" sx={{ fontWeight: 600 }}>{draft.enabled ? 'Alur aktif' : 'Alur nonaktif'}</Typography>} />
-          <TextField size="small" label="Kata pemicu" value={draft.trigger} inputRef={triggerInput} onChange={event => change({ ...draft, trigger: event.target.value })}
-            error={showIssues && issues.some(issue => issue.field === 'trigger')} sx={{ width: { xs: '100%', sm: 240 }, ml: { sm: 'auto !important' } }} placeholder="menu" />
-        </Stack>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) 320px' } }}>
-          <Box ref={editor} sx={{ minWidth: 0, p: { xs: 2, sm: 3 } }}>
-            <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 2.5 }}>
-              {entries.length > 1 ? <TextField select size="small" label="Menu yang diedit" value={nodeId} onChange={event => navigate(event.target.value)} sx={{ flex: 1, maxWidth: 300 }}>
-                {entries.map(entry => <MenuItem key={entry.id} value={entry.id}>{'　'.repeat(Math.min(entry.depth, 3))}{entry.title}{!entry.connected ? ' (belum terhubung)' : ''}</MenuItem>)}
-              </TextField> : <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Menu utama</Typography>}
-            </Stack>
-            {nodeId !== draft.root && <Button size="small" color="inherit" startIcon={<ArrowBackIcon />} onClick={() => navigate(draft.root)} sx={{ mb: 2 }}>Menu utama</Button>}
+    <Box sx={{ display: 'grid', alignItems: 'start', gridTemplateColumns: sideBySide ? 'minmax(0, 1fr) clamp(354px, 29vw, 416px)' : 'minmax(0, 1fr)', gap: 3 }}>
+      <Box sx={{ minWidth: 0 }}>
+        <Box component="fieldset" disabled={busy} sx={{ border: 0, m: 0, p: 0, minWidth: 0,
+          '& input, & textarea': { scrollMarginTop: { xs: 125, lg: 40 }, scrollMarginBottom: '100px' } }}>
+          <FlowStep step={1} title="Mulai percakapan" action={
+            <FormControlLabel sx={{ m: 0, gap: .5 }} control={<Switch checked={draft.enabled}
+              onChange={event => change({ ...draft, enabled: event.target.checked })} />}
+              label={<Typography variant="body2" sx={{ fontWeight: 500 }}>{draft.enabled ? 'Alur aktif' : 'Alur nonaktif'}</Typography>} />
+          }>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(170px, 36%) minmax(0, 1fr)' },
+              alignItems: 'center', gap: { xs: .75, sm: 2 } }}>
+              <TextField size="small" fullWidth label="Kata pemicu" value={draft.trigger} inputRef={triggerInput}
+                onChange={event => change({ ...draft, trigger: event.target.value })}
+                error={showIssues && issues.some(issue => issue.field === 'trigger')} placeholder="menu" />
+              <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>{triggerHint}</Typography>
+            </Box>
+          </FlowStep>
+          <Box ref={editor} sx={{ mt: 2, scrollMarginTop: 16 }}>
+            {nodeId !== draft.root && <Button size="small" startIcon={<ArrowBackIcon />} onClick={() => navigate(draft.root)} sx={{ mb: 1 }}>Menu utama</Button>}
             {!current.connected && <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" onClick={() => { void deleteDetached(); }}>Hapus menu</Button>}>Menu belum terhubung.</Alert>}
             <FlowMenuEditor key={nodeId} draft={draft} nodeId={nodeId} expanded={expanded} issues={showIssues ? issues : []}
-              imageBaseURL={imageBaseURL} uploading={uploadImage.isPending} uploadError={uploadError}
-              onExpand={index => { setExpanded(index); setUploadError(''); }} onNavigate={navigate}
-              onMessage={message => change({ ...draft, nodes: { ...draft.nodes, [nodeId]: { ...draft.nodes[nodeId], message } } })}
+              selector={selector} imageBaseURL={imageBaseURL} uploading={uploadImage.isPending} uploadError={uploadError}
+              onExpand={expand} onNavigate={navigate} onMessage={message => editMenu({ message })}
               onDisplayMode={displayMode => change({ ...draft, displayMode })}
-              onOption={patchOption} onAction={(index, action) => { void changeAction(index, action); }} onDelete={index => { void deleteOption(index); }}
-              onUpload={(index, file) => { void upload(index, file); }}
-              onAdd={() => { const node = draft.nodes[nodeId]; change({ ...draft, nodes: { ...draft.nodes, [nodeId]: { ...node, options: [...node.options, { key: nextFlowKey(node.options), label: '', action: 'reply', reply: '' }] } } }); setExpanded(node.options.length); setUploadError(''); }} />
-          </Box>
-          <Box sx={{ display: { xs: 'none', lg: 'block' }, borderLeft: '1px solid', borderColor: 'divider', minWidth: 0 }}>
-            <FlowDraftPreview draft={draft} nodeId={nodeId} selected={expanded} imageBaseURL={imageBaseURL} onSelect={setExpanded} />
+              onOption={patchOption} onAction={changeAction} onDelete={deleteOption} onUpload={upload} onAdd={addChoice} onExample={addExample} />
           </Box>
         </Box>
-      </Card>
+        <Box sx={{ mt: 1.5, py: 1, px: { xs: 1.5, sm: 2 }, position: 'sticky', bottom: 0, bgcolor: 'background.paper',
+          borderTop: '1px solid', borderColor: 'divider', zIndex: 2, mx: { xs: -2, sm: -2, lg: 0 },
+          pb: 'max(8px, env(safe-area-inset-bottom))' }}>
+          {saveError && <Alert severity="error" sx={{ mb: 1 }}>{saveError}</Alert>}
+          <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', gap: { xs: .25, sm: 1 }, justifyContent: 'flex-end',
+            '& .MuiButton-root': { px: { xs: 1.25, sm: 2.25 } },
+            '@media (max-width: 359px)': { '& .MuiButton-root': { fontSize: 13, px: 1 } } }}>
+            {!sideBySide && <Button startIcon={<PreviewIcon />} disabled={busy} onClick={() => setPreviewOpen(true)} sx={{ mr: 'auto' }}>Pratinjau</Button>}
+            <Typography variant="body2" role="status" color={hasChanges ? 'warning.main' : 'text.secondary'} sx={{
+              fontSize: 13, mr: sideBySide ? 'auto' : 0, display: { xs: enabledChanged ? 'block' : 'none', sm: 'block' },
+              '@media (max-width: 599px)': { width: '100%', order: -1, textAlign: 'right', pr: 1 },
+            }}>{state}</Typography>
+            {hasChanges && <Button size="small" color="inherit" disabled={busy} onClick={discard}>Batalkan</Button>}
+            <Button variant="contained" startIcon={saveFlow.isPending ? <CircularProgress size={18} color="inherit" /> : undefined}
+              disabled={!hasChanges || busy} onClick={save}>{saveFlow.isPending ? 'Menyimpan…' : 'Simpan alur'}</Button>
+          </Stack>
+        </Box>
+      </Box>
+      {sideBySide && preview}
     </Box>
-    {saveError && <Alert severity="error" sx={{ mt: 2 }}>{saveError}</Alert>}
-    <Stack direction="row" spacing={1} sx={{ mt: 2, p: 1.5, alignItems: 'center', justifyContent: 'space-between', position: 'sticky', bottom: 8, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 1, zIndex: 2 }}>
-      <Typography variant="caption" color={hasChanges ? 'warning.main' : 'text.secondary'} sx={{ mr: 'auto' }}>{hasChanges ? 'Belum disimpan' : 'Tersimpan'}</Typography>
-      {hasChanges && <Button size="small" color="inherit" disabled={busy} onClick={() => { void discard(); }}>Batalkan</Button>}
-      <Button variant="contained" startIcon={saveFlow.isPending ? <CircularProgress size={18} color="inherit" /> : <SaveIcon />} disabled={!hasChanges || busy} onClick={() => { void save(); }}>{saveFlow.isPending ? 'Menyimpan…' : 'Simpan alur'}</Button>
-    </Stack>
+    {!sideBySide && previewOpen && preview}
     {settingsOpen && <FlowSettingsDialog draft={draft} onChange={change} onClose={() => setSettingsOpen(false)} />}
-    {simulator && <FlowSimulator agentId={agentId} draft={simulator} onClose={() => setSimulator(null)} />}
+    {simulator && <FlowSimulator agentId={agentId} name={name} draft={simulator} onClose={() => setSimulator(null)} />}
   </Box>;
 }

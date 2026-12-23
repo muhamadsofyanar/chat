@@ -1,53 +1,31 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { Box, Typography, Button, Paper } from '@mui/material';
+import { Typography, Button, Paper } from '@mui/material';
 import type { ReactNode } from 'react';
+import WorkspaceIllustration, { type IllustrationKind } from './WorkspaceIllustration';
 
 interface EmptyStateProps {
-  icon: ReactNode;
+  icon?: ReactNode;
+  illustration?: IllustrationKind;
   title: string;
   description: string;
   actionLabel?: string;
   onAction?: () => void;
 }
 
-export default function EmptyState({ icon, title, description, actionLabel, onAction }: EmptyStateProps) {
+export default function EmptyState({ icon, illustration, title, description, actionLabel, onAction }: EmptyStateProps) {
   return (
-    <Paper
-      variant="outlined"
-      sx={{
-        p: { xs: 3, md: 4.5 },
-        textAlign: 'center',
-        borderStyle: 'solid',
-        borderColor: 'divider',
-        borderRadius: '8px',
-        bgcolor: 'background.paper',
-      }}
-    >
-      <Box
-        sx={{
-          mb: 1.5,
-          color: 'text.disabled',
-          display: 'inline-flex',
-          p: 1.25,
-          borderRadius: '8px',
-          bgcolor: 'action.hover',
-          border: '1px solid',
-          borderColor: 'divider',
-        }}
-      >
-        {icon}
-      </Box>
-      <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 0.5, color: 'text.primary' }}>
+    <Paper variant="outlined" className="workspace-enter"
+      sx={{ px: { xs: 2, sm: 3 }, py: { xs: 3, md: 4 }, textAlign: 'center', bgcolor: 'background.paper', borderRadius: '16px' }}>
+      <WorkspaceIllustration kind={illustration ?? 'knowledge'}>{illustration ? null : icon}</WorkspaceIllustration>
+      <Typography component="h2" sx={{ fontSize: { xs: 18, md: 20 }, fontWeight: 500, mt: 1.5, mb: .75 }}>
         {title}
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: actionLabel ? 2 : 0, maxWidth: 400, mx: 'auto', lineHeight: 1.5 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 400, mx: 'auto', lineHeight: 1.5 }}>
         {description}
       </Typography>
       {actionLabel && onAction && (
-        <Button variant="contained" onClick={onAction} disableElevation>
-          {actionLabel}
-        </Button>
+        <Button variant="contained" onClick={onAction} sx={{ mt: 2.5 }}>{actionLabel}</Button>
       )}
     </Paper>
   );

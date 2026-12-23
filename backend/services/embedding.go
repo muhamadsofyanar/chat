@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -79,7 +79,12 @@ func LoadKnowledgeForContext(ctx context.Context, agentID uint) ([]KBItem, error
 	}
 
 	var rows []models.Knowledge
-	if err := database.DB.WithContext(ctx).Where("agent_id = ? AND active = ? AND review_status = ?", agentID, true, "published").Find(&rows).Error; err != nil {
+	query := database.DB.WithContext(ctx).Where("agent_id = ? AND active = ? AND review_status = ?", agentID, true, "published")
+	keywordsOnly := keywordOnlyMode()
+	if keywordsOnly {
+		query = query.Omit("Embedding")
+	}
+	if err := query.Find(&rows).Error; err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -105,8 +110,10 @@ func LoadKnowledgeForContext(ctx context.Context, agentID uint) ([]KBItem, error
 		kbMu.Unlock()
 		return nil, errKnowledgeChanged
 	} // publication won the race; never cache stale facts
-	kbCache[agentID] = items
-	kbDirty[agentID] = false
+	if keywordsOnly == keywordOnlyMode() {
+		kbCache[agentID] = items
+		kbDirty[agentID] = false
+	}
 	kbMu.Unlock()
 	return effectiveKnowledgeItems(items, time.Now()), nil
 }
@@ -131,49 +138,123 @@ func effectiveKnowledgeItems(items []KBItem, now time.Time) []KBItem {
 }
 
 var (
-	embClient  *openai.Client
-	embModel   string
-	embDims    int
-	embEnabled bool
-	embMu      sync.RWMutex
+	embClient      *openai.Client
+	embModel       string
+	embDims        int
+	embEnabled     bool
+	embMu          sync.RWMutex
+	embRuntime     *embeddingruntime.OnDemand
+	backfillOnWake bool
+	wakingForIndex bool
 )
 
 const defaultEmbeddingModel = embeddingruntime.Model
 
 var localEmbeddingSlot = make(chan struct{}, 1)
 
-// InitEmbedding reserves the fixed local model; ready means the worker has
-// loaded its weights and successfully produced a real vector, not merely a key.
+// Reserve the model signature even while its worker is asleep.
 func InitEmbedding() {
 	embMu.Lock()
 	embClient, embModel, embDims, embEnabled = nil, defaultEmbeddingModel, 768, false
 	embMu.Unlock()
 }
 
-func EmbeddingRuntimeStatus() embeddingruntime.Info { return embeddingruntime.Status() }
-
-func StartEmbeddingRuntime(ctx context.Context) {
-	Go("LocalEmbeddingRuntime", func() {
-		embeddingruntime.Run(ctx, func(baseURL, token string) {
-			cfg := openai.DefaultConfig(token)
-			cfg.BaseURL = baseURL
-			embMu.Lock()
-			embClient, embModel, embDims, embEnabled = openai.NewClientWithConfig(cfg), defaultEmbeddingModel, 768, true
-			embMu.Unlock()
-			log.Println("EmbeddingGemma 2 lokal siap; memperbarui indeks pengetahuan dan produk.")
-			Go("BackfillLocalEmbeddings", BackfillEmbeddings)
-		}, func() {
-			embMu.Lock()
-			embClient, embEnabled = nil, false
-			embMu.Unlock()
-		})
-	})
+func EmbeddingRuntimeStatus() embeddingruntime.Info {
+	info := embeddingruntime.Status()
+	if keywordOnlyMode() {
+		info.State, info.Message = "disabled", "Pencarian menggunakan kata kunci."
+	}
+	return info
 }
 
+func StartEmbeddingRuntime(ctx context.Context) {
+	enabled := database.DB == nil || apiConfigFromDB("embedding_enabled", "", "true") != "false"
+	embMu.Lock()
+	defer embMu.Unlock()
+	if embRuntime != nil {
+		return
+	}
+	backfillOnWake = true
+	embRuntime = embeddingruntime.NewOnDemand(ctx, func() {
+		embMu.Lock()
+		pending := backfillOnWake && embRuntime.Enabled()
+		backfillOnWake = false
+		embMu.Unlock()
+		if pending && database.DB != nil {
+			Go("BackfillLocalEmbeddings", BackfillEmbeddings)
+		}
+	})
+	embRuntime.SetEnabled(enabled)
+}
+
+func keywordOnlyMode() bool {
+	runtime := localEmbeddingRuntime()
+	return runtime != nil && !runtime.Enabled()
+}
+
+// Apply only after the database commit. Changing search mode never deletes
+// stored vectors. Drop parsed vectors on opt-out and reload on the next opt-in.
+func SetEmbeddingEnabled(enabled bool) {
+	embMu.Lock()
+	if embRuntime == nil || embRuntime.Enabled() == enabled {
+		embMu.Unlock()
+		return
+	}
+	embRuntime.SetEnabled(enabled)
+	backfillOnWake = enabled
+	embMu.Unlock()
+
+	kbMu.Lock()
+	clear(kbCache)
+	kbMu.Unlock()
+	productMu.Lock()
+	clear(productCache)
+	productMu.Unlock()
+}
+
+// Enabled describes search capability. Reading settings or index counts must
+// never wake a worker; the status endpoint reports its actual lifecycle state.
 func EmbeddingEnabled() bool {
 	embMu.RLock()
 	defer embMu.RUnlock()
+	if embRuntime != nil {
+		return embRuntime.Enabled()
+	}
 	return embEnabled
+}
+
+func localEmbeddingRuntime() *embeddingruntime.OnDemand {
+	embMu.RLock()
+	defer embMu.RUnlock()
+	return embRuntime
+}
+
+// Publishing a batch stays responsive during installation. One warmup lets
+// the backfill pick up all committed documents and products when the model is ready.
+func deferColdIndex() bool {
+	embMu.Lock()
+	defer embMu.Unlock()
+	runtime := embRuntime
+	if runtime != nil && !runtime.Enabled() {
+		return true
+	}
+	if runtime == nil || embeddingruntime.Status().State == "ready" {
+		return false
+	}
+	backfillOnWake = true
+	if !wakingForIndex {
+		wakingForIndex = true
+		Go("WarmEmbeddingIndex", func() {
+			_, release, err := runtime.Acquire(context.Background())
+			if err == nil {
+				release()
+			}
+			embMu.Lock()
+			wakingForIndex = false
+			embMu.Unlock()
+		})
+	}
+	return true
 }
 
 // embSignature mengidentifikasi konfigurasi embedding aktif (model + dimensi). Disimpan
@@ -217,13 +298,39 @@ func embedContextWithSignature(ctx context.Context, text string) ([]float32, str
 	return embedForTaskWithSignature(ctx, text, false)
 }
 
+// One search can rank both products and FAQs. Compute its query vector lazily
+// and share it only within that request, never between customers or agents.
+type retrievalQuery struct {
+	text      string
+	once      sync.Once
+	vector    []float32
+	signature string
+	err       error
+}
+
+func (q *retrievalQuery) embedding(ctx context.Context) ([]float32, string, error) {
+	q.once.Do(func() {
+		q.vector, q.signature, q.err = embedContextWithSignature(ctx, q.text)
+	})
+	return q.vector, q.signature, q.err
+}
+
 func embedForTaskWithSignature(ctx context.Context, text string, document bool) ([]float32, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	embMu.RLock()
-	client, model, dims, enabled := embClient, embModel, embDims, embEnabled
+	client, model, dims, enabled, runtime := embClient, embModel, embDims, embEnabled, embRuntime
 	embMu.RUnlock()
-	if !enabled || client == nil {
+	if runtime != nil {
+		endpoint, release, err := runtime.Acquire(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		defer release()
+		cfg := openai.DefaultConfig(endpoint.Token)
+		cfg.BaseURL = endpoint.BaseURL
+		client = openai.NewClientWithConfig(cfg)
+	} else if !enabled || client == nil {
 		return nil, "", fmt.Errorf("EmbeddingGemma 2 lokal belum siap")
 	}
 	if model == defaultEmbeddingModel {
@@ -297,6 +404,9 @@ func cosineSim(a, b []float32) float32 {
 
 func knowledgeText(k *models.Knowledge) string {
 	text := k.Question + "\n" + k.Answer + "\n" + k.Tags
+	if scope := documentScope(k.Scope); scope != "" {
+		text = "Cakupan: " + scope + "\n" + text
+	}
 	if subject, _ := knowledgeSubject(*k); subject != "" {
 		u, _ := url.Parse(subject)
 		label := u.Path[strings.LastIndex(u.Path, "/")+1:]
@@ -308,11 +418,24 @@ func knowledgeText(k *models.Knowledge) string {
 	return text
 }
 
+func documentScope(scope string) string {
+	scope = strings.TrimSpace(scope)
+	if strings.EqualFold(scope, "general") {
+		return ""
+	}
+	return scope
+}
+
 // Version the document format and resolved product identity independently from
 // the provider model. Old context-free vectors must be rebuilt, even when their
 // dimensions match. The fixed-length signature fits the existing DB column.
 func knowledgeEmbeddingSignature(k models.Knowledge, modelSignature string) string {
-	if subject, _ := knowledgeSubject(k); subject != "" && modelSignature != "" {
+	subject, _ := knowledgeSubject(k)
+	if scope := documentScope(k.Scope); scope != "" && modelSignature != "" {
+		digest := sha256.Sum256([]byte(modelSignature + "\x00" + subject + "\x00" + scope))
+		return fmt.Sprintf("kb-scope-v1:%x", digest[:16])
+	}
+	if subject != "" && modelSignature != "" {
 		digest := sha256.Sum256([]byte(modelSignature + "\x00" + subject))
 		return fmt.Sprintf("kb-subject-v1:%x", digest[:16])
 	}
@@ -352,7 +475,7 @@ func IndexKnowledge(k *models.Knowledge) {
 	}
 	snapshot := *k
 	InvalidateKB(snapshot.AgentID) // isi knowledge berubah -> cache agent ini perlu di-refresh
-	if !snapshot.Active || (snapshot.ReviewStatus != "" && snapshot.ReviewStatus != "published") || !EmbeddingEnabled() {
+	if !snapshot.Active || (snapshot.ReviewStatus != "" && snapshot.ReviewStatus != "published") || !EmbeddingEnabled() || deferColdIndex() {
 		return
 	}
 	resolved := []models.Knowledge{snapshot}
@@ -372,7 +495,7 @@ func IndexKnowledge(k *models.Knowledge) {
 	// and publication are still the same; timestamps alone miss some edits.
 	result := matchEmbeddingSnapshotText(database.DB.Model(&snapshot).
 		Where("agent_id = ? AND active = ? AND COALESCE(supersedes_id, 0) = ?", snapshot.AgentID, snapshot.Active, snapshot.SupersedesID), map[string]string{
-		"review_status": snapshot.ReviewStatus, "question": snapshot.Question, "answer": snapshot.Answer, "tags": snapshot.Tags, "source_url": snapshot.SourceURL,
+		"review_status": snapshot.ReviewStatus, "question": snapshot.Question, "answer": snapshot.Answer, "tags": snapshot.Tags, "source_url": snapshot.SourceURL, "scope": snapshot.Scope,
 	}).
 		Updates(map[string]any{"embedding": string(b), "embedding_model": signature})
 	InvalidateKB(snapshot.AgentID)
@@ -387,34 +510,62 @@ func IndexKnowledge(k *models.Knowledge) {
 	k.SubjectURL = snapshot.SubjectURL
 }
 
-// BackfillEmbeddings mengisi embedding untuk knowledge yang belum punya, ATAU yang dibuat
-// dengan model/dimensi berbeda dari konfigurasi sekarang (mis. model dashboard diganti) —
-// supaya retrieval tidak mati senyap akibat dimensi vektor tak cocok. Dipanggil di startup.
+// Bound the first search's background work. Only the signature and presence
+// of a vector matter here, not the full JSON vector for every published FAQ.
+const embeddingBatchSize = 64
+
 func BackfillEmbeddings() {
 	if !EmbeddingEnabled() {
 		return
 	}
 	sig := embSignature()
 	var rows []models.Knowledge
-	if err := database.DB.Where("active = ? AND review_status = ?", true, "published").Find(&rows).Error; err != nil {
-		log.Print("Embedding: pengetahuan belum bisa dibaca untuk pembaruan indeks")
-		return
-	}
-	byAgent := map[uint][]models.Knowledge{}
-	for _, row := range rows {
-		byAgent[row.AgentID] = append(byAgent[row.AgentID], row)
-	}
-	for agentID, scoped := range byAgent {
-		if err := ResolveKnowledgeSubjects(database.DB, agentID, scoped); err != nil {
-			log.Printf("Embedding: konteks asisten #%d belum bisa dibaca", agentID)
-			continue
-		}
-		for i := range scoped {
-			if scoped[i].Embedding != "" && scoped[i].EmbeddingModel == knowledgeEmbeddingSignature(scoped[i], sig) {
-				continue
+	err := database.DB.Where("active = ? AND review_status = ?", true, "published").
+		Select(`id, agent_id, supersedes_id, source_url, scope,
+			CASE WHEN embedding IS NULL OR embedding = '' THEN '' ELSE embedding_model END AS embedding_model`).
+		FindInBatches(&rows, embeddingBatchSize, func(_ *gorm.DB, _ int) error {
+			byAgent := map[uint][]models.Knowledge{}
+			for _, row := range rows {
+				byAgent[row.AgentID] = append(byAgent[row.AgentID], row)
 			}
-			IndexKnowledge(&scoped[i])
+			var stale []uint
+			for agentID, scoped := range byAgent {
+				if !EmbeddingEnabled() {
+					return context.Canceled
+				}
+				if err := ResolveKnowledgeSubjects(database.DB, agentID, scoped); err != nil {
+					log.Printf("Embedding: konteks asisten #%d belum bisa dibaca", agentID)
+					continue
+				}
+				for _, item := range scoped {
+					if item.EmbeddingModel != knowledgeEmbeddingSignature(item, sig) {
+						stale = append(stale, item.ID)
+					}
+				}
+			}
+			if len(stale) == 0 {
+				return nil
+			}
+			// Fetch answer text only for entries that need it. Recheck publication
+			// before indexing and keep the usual snapshot checks on writes.
+			var pending []models.Knowledge
+			if err := database.DB.Select("id", "agent_id", "active", "review_status", "supersedes_id", "question", "answer", "tags", "source_url", "scope").
+				Where("id IN ? AND active = ? AND review_status = ?", stale, true, "published").Find(&pending).Error; err != nil {
+				return err
+			}
+			for i := range pending {
+				if !EmbeddingEnabled() {
+					return context.Canceled
+				}
+				IndexKnowledge(&pending[i])
+			}
+			return nil
+		}).Error
+	if err != nil {
+		if err != context.Canceled {
+			log.Print("Embedding: pengetahuan belum bisa dibaca untuk pembaruan indeks")
 		}
+		return
 	}
 	BackfillProductEmbeddings()
 }
@@ -452,7 +603,12 @@ func ProductsFor(agentID uint) []ProductItem {
 	}
 
 	var rows []models.Product
-	if err := database.DB.Where("agent_id = ?", agentID).Order("id desc").Limit(200).Find(&rows).Error; err != nil {
+	query := database.DB.Where("agent_id = ?", agentID).Order("id desc").Limit(200)
+	keywordsOnly := keywordOnlyMode()
+	if keywordsOnly {
+		query = query.Omit("Embedding")
+	}
+	if err := query.Find(&rows).Error; err != nil {
 		return nil // A failed read is not an empty catalog and must not be cached.
 	}
 	items = make([]ProductItem, 0, len(rows))
@@ -469,8 +625,10 @@ func ProductsFor(agentID uint) []ProductItem {
 		productMu.Unlock()
 		return nil // A product update won the race; the next read loads it again.
 	}
-	productCache[agentID] = items
-	productDirty[agentID] = false
+	if keywordsOnly == keywordOnlyMode() {
+		productCache[agentID] = items
+		productDirty[agentID] = false
+	}
 	productMu.Unlock()
 	return items
 }
@@ -508,7 +666,7 @@ func IndexProduct(p *models.Product) {
 		return
 	}
 	text := productEmbedText(&snapshot)
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" || deferColdIndex() {
 		return
 	}
 	vec, signature, err := embedForTaskWithSignature(context.Background(), text, true)
@@ -539,15 +697,19 @@ func BackfillProductEmbeddings() {
 	if !EmbeddingEnabled() {
 		return
 	}
-	sig := embSignature()
 	var rows []models.Product
-	database.DB.Where("embedding = '' OR embedding IS NULL OR embedding_model IS NULL OR embedding_model <> ?", sig).Find(&rows)
-	if len(rows) == 0 {
-		return
+	err := database.DB.Omit("Embedding").
+		Where("embedding = '' OR embedding IS NULL OR embedding_model IS NULL OR embedding_model <> ?", embSignature()).
+		FindInBatches(&rows, embeddingBatchSize, func(_ *gorm.DB, _ int) error {
+			for i := range rows {
+				if !EmbeddingEnabled() {
+					return context.Canceled
+				}
+				IndexProduct(&rows[i])
+			}
+			return nil
+		}).Error
+	if err != nil && err != context.Canceled {
+		log.Print("Embedding: produk belum bisa dibaca untuk pembaruan indeks")
 	}
-	log.Printf("Embedding: backfill/re-index %d produk (signature=%s)...", len(rows), sig)
-	for i := range rows {
-		IndexProduct(&rows[i])
-	}
-	log.Println("Embedding: backfill produk selesai")
 }

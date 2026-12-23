@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -98,7 +98,7 @@ func (w *waInstance) SendImmediateQuotedMessageAndGetID(to, text string, quote *
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), interactiveWASendTimeout)
 	defer cancel()
-	result, err := client.SendMessage(ctx, jid, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: quote}})
+	result, err := w.sendChatPayload(ctx, client, jid, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: quote}}, chatSendOptions(jid, ""))
 	if err != nil {
 		return "", normalizeWASendError(err, interactiveWASendTimeout)
 	}

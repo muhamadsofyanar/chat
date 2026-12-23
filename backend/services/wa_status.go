@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/url"
 	"regexp"
 	"strings"
@@ -18,6 +17,8 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
 )
+
+var ErrScheduleExpired = errors.New("batas waktu pengiriman terlewat")
 
 // A send error can occur after WhatsApp has accepted the message. Never retry
 // such a status automatically; the operator must inspect WhatsApp first.
@@ -39,18 +40,29 @@ func (w *waInstance) PostStatus(text, mimetype string, media []byte) error {
 }
 
 func (w *waInstance) PostStatusContext(ctx context.Context, text, mimetype string, media []byte) error {
+	return w.PostStatusBefore(ctx, text, mimetype, media, time.Time{})
+}
+
+func (w *waInstance) PostStatusBefore(ctx context.Context, text, mimetype string, media []byte, deadline time.Time) error {
 	w.mu.Lock()
 	client := w.client
 	w.mu.Unlock()
-	if client == nil || !client.IsLoggedIn() {
+	if client == nil {
 		return fmt.Errorf("WhatsApp belum tersambung")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	return postStatusWithClient(ctx, client, text, mimetype, media)
+	return postStatusBefore(ctx, client, text, mimetype, media, deadline)
 }
 
 func postStatusWithClient(ctx context.Context, client statusWAClient, text, mimetype string, media []byte) error {
+	return postStatusBefore(ctx, client, text, mimetype, media, time.Time{})
+}
+
+func postStatusBefore(ctx context.Context, client statusWAClient, text, mimetype string, media []byte, deadline time.Time) error {
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return ErrScheduleExpired
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -91,22 +103,16 @@ func postStatusWithClient(ctx context.Context, client statusWAClient, text, mime
 		if info.Kind == "video" {
 			kind = whatsmeow.MediaVideo
 		}
-		uploadStarted := time.Now()
 		up, err := client.Upload(ctx, media, kind)
-		log.Printf("[status-story] tahap=upload durasi_ms=%d berhasil=%t error_type=%T", time.Since(uploadStarted).Milliseconds(), err == nil, err)
 		if err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("unggah media status melewati batas waktu atau dibatalkan; belum dikirim: %w", ctx.Err())
-			}
-			return fmt.Errorf("unggah media status gagal; belum dikirim: %w", err)
+			return fmt.Errorf("unggah media status gagal: %w", err)
 		}
 		if info.Kind == "video" {
-			msg = &waProto.Message{VideoMessage: &waProto.VideoMessage{
-				Caption: proto.String(text), Mimetype: proto.String(info.Mimetype), Seconds: proto.Uint32(info.Seconds),
-				Width: proto.Uint32(info.Width), Height: proto.Uint32(info.Height),
-				URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath), MediaKey: up.MediaKey,
-				FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: proto.Uint64(up.FileLength),
-			}}
+			video := uploadedVideoMessage(up, info.Mimetype, text)
+			video.Seconds = proto.Uint32(info.Seconds)
+			video.Width = proto.Uint32(info.Width)
+			video.Height = proto.Uint32(info.Height)
+			msg = &waProto.Message{VideoMessage: video}
 		} else {
 			msg = &waProto.Message{ImageMessage: &waProto.ImageMessage{
 				Caption: proto.String(text), Mimetype: proto.String(info.Mimetype), JPEGThumbnail: info.Thumbnail,
@@ -119,16 +125,15 @@ func postStatusWithClient(ctx context.Context, client statusWAClient, text, mime
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !client.IsConnected() {
-		return fmt.Errorf("WhatsApp terputus sebelum pengiriman status; belum dikirim")
+	// Uploading can outlast the window. Do not cut short an acknowledgement
+	// for a request which has already gone to WhatsApp.
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return ErrScheduleExpired
 	}
-	started := time.Now()
 	_, err := client.SendMessage(ctx, types.StatusBroadcastJID, msg)
 	if err != nil {
-		log.Printf("[status-story] tahap=send_ack durasi_ms=%d error_type=%T timeout=%t cancelled=%t", time.Since(started).Milliseconds(), err, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled))
 		return &StatusSendUncertainError{Err: err}
 	}
-	log.Printf("[status-story] tahap=send_ack durasi_ms=%d diterima=true", time.Since(started).Milliseconds())
 	return nil
 }
 

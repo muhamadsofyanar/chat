@@ -1,11 +1,11 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import type { Agent } from '../types';
 
 export type LoadState = 'loading' | 'error' | 'ready';
 
-export function queryLoadState(query: { isPending: boolean; isError: boolean }): LoadState {
-  return query.isError ? 'error' : query.isPending ? 'loading' : 'ready';
+export function queryLoadState(query: { isPending: boolean; isError: boolean; isPaused?: boolean }): LoadState {
+  return query.isError || query.isPaused ? 'error' : query.isPending ? 'loading' : 'ready';
 }
 
 // Use persisted settings: enabling AI does not save an unfinished persona draft.

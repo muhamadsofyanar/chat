@@ -1,6 +1,6 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-// ChatLoop's Windows member launcher runs the prebuilt server and its private
+// ChatLoop's desktop launcher runs the prebuilt server and its private
 // MariaDB instance. It does not need Node.js, Go, XAMPP, or administrator rights
 // on the member's computer.
 package main
@@ -58,8 +58,8 @@ type launcher struct {
 }
 
 func main() {
-	if runtime.GOOS != "windows" {
-		fmt.Fprintln(os.Stderr, "Launcher member ini dibuat untuk Windows.")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		fmt.Fprintln(os.Stderr, "Launcher ChatLoop tersedia untuk Windows dan macOS.")
 		os.Exit(1)
 	}
 	exe, err := os.Executable()
@@ -68,10 +68,19 @@ func main() {
 	}
 	data := os.Getenv("CHATLOOP_MEMBER_DATA_DIR")
 	if data == "" {
-		data = filepath.Join(os.Getenv("LOCALAPPDATA"), "ChatLoop")
+		if runtime.GOOS == "darwin" {
+			dir, err := os.UserConfigDir()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "Folder pengguna tidak tersedia.")
+				os.Exit(1)
+			}
+			data = filepath.Join(dir, "ChatLoop", "Local")
+		} else {
+			data = filepath.Join(os.Getenv("LOCALAPPDATA"), "ChatLoop")
+		}
 	}
-	if data == "ChatLoop" { // LOCALAPPDATA was unavailable.
-		fmt.Fprintln(os.Stderr, "Folder data Windows tidak ditemukan.")
+	if !filepath.IsAbs(data) {
+		fmt.Fprintln(os.Stderr, "Folder data ChatLoop tidak ditemukan.")
 		os.Exit(1)
 	}
 	if err := os.MkdirAll(filepath.Join(data, "logs"), 0700); err != nil {
@@ -92,9 +101,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Port kontrol ChatLoop sudah dipakai aplikasi lain.")
 		os.Exit(1)
 	}
+	unlock, err := lockDesktopRuntime()
+	if err != nil {
+		_ = listener.Close()
+		fmt.Fprintln(os.Stderr, "Tunggu pemasangan atau penutupan ChatLoop selesai.")
+		os.Exit(1)
+	}
+	defer unlock()
 	server := &http.Server{Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
-	if a.sourceParent {
+	if a.sourceParent || os.Getenv("CHATLOOP_DESKTOP_PARENT") == "1" {
 		go a.watchSourceParent(os.Stdin)
 	}
 	a.async(a.start)
@@ -131,7 +147,15 @@ func existingLauncher() bool {
 }
 
 func openBrowser(address string) {
-	cmd := backgroundCommand("rundll32.exe", "url.dll,FileProtocolHandler", address)
+	if os.Getenv("CHATLOOP_OPEN_BROWSER") == "0" {
+		return
+	}
+	var cmd *exec.Cmd
+	if runtime.GOOS == "darwin" {
+		cmd = backgroundCommand("/usr/bin/open", address)
+	} else {
+		cmd = backgroundCommand("rundll32.exe", "url.dll,FileProtocolHandler", address)
+	}
 	if cmd.Start() == nil {
 		go func() { _ = cmd.Wait() }()
 	}
@@ -344,13 +368,20 @@ func (a *launcher) loadOrCreateRuntime() (runtimeConfig, error) {
 }
 
 func (a *launcher) vendorBin(name string) string {
-	return a.bundlePath("mariadb", "bin", name)
+	return a.bundlePath("mariadb", "bin", desktopBinary(name))
+}
+
+func desktopBinary(name string) string {
+	if runtime.GOOS == "darwin" {
+		return strings.TrimSuffix(name, ".exe")
+	}
+	return name
 }
 
 func (a *launcher) startDatabase() error {
 	for _, file := range []string{a.vendorBin("mariadbd.exe"), a.vendorBin("mariadb-install-db.exe"), a.vendorBin("mariadb.exe"), a.vendorBin("mariadb-admin.exe")} {
 		if _, err := os.Stat(file); err != nil {
-			return errors.New("Paket database belum lengkap. Ekstrak ulang paket ChatLoop.")
+			return errors.New("Paket database belum lengkap. Pasang ulang ChatLoop.")
 		}
 	}
 	cfg, err := a.loadOrCreateRuntime()
@@ -379,11 +410,8 @@ func (a *launcher) startDatabase() error {
 		if readErr == nil && len(entries) > 0 {
 			return errors.New("Inisialisasi database sebelumnya belum selesai. Data tidak diubah; hubungi dukungan.")
 		}
-		cmd := backgroundCommand(a.vendorBin("mariadb-install-db.exe"), "--datadir="+dbData, "--password="+cfg.DBPassword, "--port=13306")
-		cmd.Dir = a.bundlePath("mariadb")
-		if output, err := cmd.CombinedOutput(); err != nil {
-			_ = output // Never expose command output: it may contain credentials.
-			return errors.New("Database lokal gagal disiapkan. Periksa ruang disk dan izin folder, lalu hubungi dukungan.")
+		if err := a.initializeDatabase(dbData, cfg.DBPassword); err != nil {
+			return errors.New("Database lokal gagal disiapkan. Periksa ruang disk dan izin folder.")
 		}
 	}
 	if a.stopping() {
@@ -393,7 +421,13 @@ func (a *launcher) startDatabase() error {
 	if err != nil {
 		return err
 	}
-	cmd := backgroundCommand(a.vendorBin("mariadbd.exe"), "--no-defaults", "--basedir="+a.bundlePath("mariadb"), "--datadir="+dbData, "--bind-address=127.0.0.1", "--port=13306", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--console")
+	args := []string{"--no-defaults", "--basedir=" + a.bundlePath("mariadb"), "--datadir=" + dbData, "--bind-address=127.0.0.1", "--port=13306", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"}
+	if runtime.GOOS == "darwin" {
+		args = append(args, "--skip-name-resolve", "--socket=./chatloop.sock", "--pid-file=chatloop.pid", "--lc-messages-dir="+a.bundlePath("mariadb", "share", "mysql"), "--plugin-dir="+a.bundlePath("mariadb", "lib", "plugin"))
+	} else {
+		args = append(args, "--console")
+	}
+	cmd := backgroundCommand(a.vendorBin("mariadbd.exe"), args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = a.bundlePath("mariadb"), logFile, logFile
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
@@ -462,9 +496,9 @@ func (a *launcher) startServer() {
 		a.set("Aplikasi belum siap", errors.New("Port aplikasi 13303 sedang dipakai. Tutup aplikasi lain yang memakainya."), false, false)
 		return
 	}
-	backend := a.bundlePath("chatloop-server.exe")
+	backend := a.bundlePath(desktopBinary("chatloop-server.exe"))
 	if _, err := os.Stat(backend); err != nil {
-		a.set("Aplikasi belum siap", errors.New("Program ChatLoop belum lengkap. Ekstrak ulang paket."), false, false)
+		a.set("Aplikasi belum siap", errors.New("Program ChatLoop belum lengkap. Pasang ulang ChatLoop."), false, false)
 		return
 	}
 	logFile, err := os.OpenFile(filepath.Join(a.data, "logs", "server.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
@@ -721,7 +755,7 @@ func (a *launcher) diagnostics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=chatloop-diagnostik.txt")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = fmt.Fprintf(w, "ChatLoop Windows lokal\nWaktu: %s\nOS: %s/%s\nStatus: %s\nMasalah: %s\nSiap: %t\nSedang memulai: %t\nKonfigurasi ada: %t\nIdentitas database ada: %t\nData database ada: %t\nFrontend ada: %t\nProgram database ada: %t\nPort aplikasi dipakai: %t\nPort database dipakai: %t\n", time.Now().UTC().Format(time.RFC3339), runtime.GOOS, runtime.GOARCH, status, problem, ready, busy, envError == nil, stateError == nil, dbError == nil, staticError == nil, vendorError == nil, portBusy(appAddress), portBusy(dbAddress))
+	_, _ = fmt.Fprintf(w, "ChatLoop lokal\nWaktu: %s\nOS: %s/%s\nStatus: %s\nMasalah: %s\nSiap: %t\nSedang memulai: %t\nKonfigurasi ada: %t\nIdentitas database ada: %t\nData database ada: %t\nFrontend ada: %t\nProgram database ada: %t\nPort aplikasi dipakai: %t\nPort database dipakai: %t\n", time.Now().UTC().Format(time.RFC3339), runtime.GOOS, runtime.GOARCH, status, problem, ready, busy, envError == nil, stateError == nil, dbError == nil, staticError == nil, vendorError == nil, portBusy(appAddress), portBusy(dbAddress))
 }
 
 func (a *launcher) setup(w http.ResponseWriter, r *http.Request) {
@@ -815,6 +849,9 @@ func (a *launcher) stopServer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	reopen := "klik dua kali <strong>ChatLoop.exe</strong>"
+	if runtime.GOOS == "darwin" {
+		reopen = "buka <strong>ChatLoop</strong> dari folder Aplikasi"
+	}
 	if a.sourceParent {
 		reopen = "jalankan <strong>npm.cmd start</strong> pada folder source"
 	}

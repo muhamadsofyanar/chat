@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -51,6 +51,12 @@ func startStatusSchedulerCtx(ctx context.Context) {
 }
 
 func dispatchDueStatuses(ctx context.Context, db *gorm.DB, now time.Time, connected func(uint) bool, send func(context.Context, models.ScheduledStatus) error) {
+	if err := expireWaiting(db.WithContext(ctx), &models.ScheduledStatus{}, now); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("Pemeriksaan batas jadwal Status gagal: %v", err)
+		}
+		return
+	}
 	var agentIDs []uint
 	if err := db.WithContext(ctx).Model(&models.ScheduledStatus{}).Where("status = ? AND run_at <= ?", "scheduled", now).Distinct("agent_id").Pluck("agent_id", &agentIDs).Error; err != nil {
 		if ctx.Err() == nil {
@@ -92,6 +98,12 @@ func dispatchDueStatuses(ctx context.Context, db *gorm.DB, now time.Time, connec
 		if claim.RowsAffected != 1 {
 			continue
 		}
+		deadline := startDeadline(s.RunAt, s.StartBy)
+		s.StartBy = &deadline
+		if !time.Now().Before(deadline) {
+			finishScheduledStatus(db, s.ID, models.BroadcastExpired, lateStartReason)
+			continue
+		}
 		if !connected(s.AgentID) || ctx.Err() != nil {
 			finishScheduledStatus(db, s.ID, "scheduled", "")
 			continue
@@ -104,11 +116,10 @@ func dispatchDueStatuses(ctx context.Context, db *gorm.DB, now time.Time, connec
 			var uncertain *services.StatusSendUncertainError
 			if errors.As(err, &uncertain) {
 				state = "interrupted"
+			} else if errors.Is(err, services.ErrScheduleExpired) {
+				state, detail = models.BroadcastExpired, lateStartReason
 			}
 			log.Printf("[status-story] id=%d agent=%d tahap=%s error=%v", s.ID, s.AgentID, state, err)
-			if uncertain != nil {
-				log.Printf("[status-story] id=%d penyebab_tipe=%T timeout=%t cancelled=%t", s.ID, uncertain.Err, errors.Is(uncertain.Err, context.DeadlineExceeded), errors.Is(uncertain.Err, context.Canceled))
-			}
 		}
 		finishScheduledStatus(db, s.ID, state, detail)
 	}
@@ -123,15 +134,16 @@ func callStatusSender(ctx context.Context, s models.ScheduledStatus, send func(c
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	if !time.Now().Before(startDeadline(s.RunAt, s.StartBy)) {
+		return services.ErrScheduleExpired
+	}
 	return send(ctx, s)
 }
 
 func finishScheduledStatus(db *gorm.DB, id uint, state, detail string) {
 	// Final bookkeeping must still run when the application's send context was
 	// cancelled. A failed write leaves running for startup review, never resend.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	result := db.WithContext(ctx).Model(&models.ScheduledStatus{}).Where("id = ? AND status = ?", id, "running").Updates(map[string]any{"status": state, "error": detail})
+	result := db.Model(&models.ScheduledStatus{}).Where("id = ? AND status = ?", id, "running").Updates(map[string]any{"status": state, "error": detail})
 	if result.Error != nil || result.RowsAffected != 1 {
 		log.Printf("[status-story] id=%d hasil=%s pencatatan_gagal=%v rows=%d", id, state, result.Error, result.RowsAffected)
 		return
@@ -165,9 +177,14 @@ func readScheduledStatusMedia(s models.ScheduledStatus) ([]byte, error) {
 }
 
 func sendScheduledStatus(ctx context.Context, s models.ScheduledStatus) error {
+	defer services.WA(s.AgentID).HoldAccount()()
+	var owned int64
+	if err := database.DB.Model(&models.ScheduledStatus{}).Where("agent_id = ? AND id = ? AND status = ?", s.AgentID, s.ID, "running").Count(&owned).Error; err != nil || owned != 1 {
+		return services.ErrWAAccountChanged
+	}
 	data, err := readScheduledStatusMedia(s)
 	if err != nil {
 		return err
 	}
-	return services.WA(s.AgentID).PostStatusContext(ctx, s.Text, s.Mimetype, data)
+	return services.WA(s.AgentID).PostStatusBefore(ctx, s.Text, s.Mimetype, data, startDeadline(s.RunAt, s.StartBy))
 }

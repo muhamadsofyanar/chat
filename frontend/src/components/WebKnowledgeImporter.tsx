@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -13,7 +13,7 @@ const trainable = (page: CrawlPage) => (page.status === 'crawled' || page.status
 const unreadable = (page: CrawlPage) => (page.status === 'crawled' || page.status === 'failed') && !trainable(page);
 const errorText = (error: unknown) => (error as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Proses belum berhasil. Silakan coba lagi.';
 
-export default function WebKnowledgeImporter({ agentId, onReview, onClose, footerContainer }: { agentId: number; onReview: () => void; onClose: () => void; footerContainer: HTMLElement | null }) {
+export default function WebKnowledgeImporter({ agentId, onReview, onClose, footerContainer }: { agentId: number; onReview: () => void; onClose?: () => void; footerContainer?: HTMLElement | null }) {
   const qc = useQueryClient();
   const { data, isLoading, isError, refetch } = useCrawlStatus(agentId);
   const start = useStartCrawl(agentId), train = useTrainCrawlPages(agentId), stop = useStopTraining(agentId);
@@ -62,6 +62,15 @@ export default function WebKnowledgeImporter({ agentId, onReview, onClose, foote
     catch (error) { setFailure(errorText(error)); }
   };
 
+  const controls = <Stack spacing={1} sx={{ width: '100%', '& .MuiButton-root': { minHeight: 44 } }}>
+      <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ gap: 1.5, justifyContent: 'flex-end' }}>
+        {onClose && <Button onClick={onClose}>Tutup</Button>}
+        {!busy && !!selected.length && <Button variant={drafts ? 'outlined' : 'contained'} onClick={prepare} startIcon={<AutoAwesomeIcon />}>Susun draf dari {selected.length} halaman</Button>}
+        {!busy && drafts > 0 && <Button variant="contained" onClick={() => onReview()} endIcon={<ArrowForwardIcon />}>Tinjau {drafts} draf</Button>}
+      </Stack>
+      <Typography variant="caption">Penyusunan draf memakai saldo AI. Persona tetap sama. Harga dan status pesanan mengikuti data operasional.</Typography>
+    </Stack>;
+
   return <><Stack spacing={2.5}>
     <Box aria-label="Tahapan pengetahuan website" sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1 }}>
       {['Ambil halaman', 'Susun draf', 'Tinjau & terbitkan'].map((label, index) => <Box key={label} aria-current={index === step ? 'step' : undefined} sx={{ borderTop: '3px solid', borderColor: index <= step ? 'primary.main' : 'divider', pt: 1 }}>
@@ -73,7 +82,7 @@ export default function WebKnowledgeImporter({ agentId, onReview, onClose, foote
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>Ambil halaman yang relevan, susun fakta dengan AI, lalu periksa hasilnya sebelum digunakan untuk menjawab.</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
         <TextField fullWidth label="Alamat website" placeholder="https://websitebisnismu.com" value={url} onChange={e => setURL(e.target.value)} disabled={busy} onKeyDown={e => { if (e.key === 'Enter' && url.trim() && !busy) void begin(); }} />
-        <Button variant="outlined" onClick={() => void begin()} disabled={busy || !url.trim()} sx={{ flexShrink: 0 }}>Ambil halaman</Button>
+        <Button variant="contained" onClick={() => void begin()} disabled={busy || !url.trim()} sx={{ flexShrink: 0 }}>Ambil halaman</Button>
       </Stack>
     </Box>
     {isLoading && <CircularProgress size={24} aria-label="Memuat proses pengetahuan" />}
@@ -82,7 +91,7 @@ export default function WebKnowledgeImporter({ agentId, onReview, onClose, foote
     {!!job?.error && <Alert severity="error">{job.error}</Alert>}
     {busy && <Paper variant="outlined" sx={{ p: 2 }} role="status" aria-live="polite">
       <Typography sx={{ fontWeight: 700, mb: .75 }}>{crawling || start.isPending ? 'Mengambil halaman website…' : job?.status === 'stopping' ? 'Menyelesaikan halaman yang sedang diproses…' : 'AI membaca sumber dan memeriksa fakta…'}</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{crawling || start.isPending ? `${pages.length} halaman diperiksa. Website yang memuat isi secara bertahap bisa membutuhkan waktu lebih lama. Anda boleh menutup dialog; proses tetap berjalan.` : `${prepared} halaman selesai · ${queued} menunggu giliran. Hasil yang lolos pemeriksaan disimpan sebagai draf.`}</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{crawling || start.isPending ? `${pages.length} halaman diperiksa. Website yang memuat isi secara bertahap bisa membutuhkan waktu lebih lama. Proses tetap berjalan jika Anda berpindah halaman.` : `${prepared} halaman selesai · ${queued} menunggu giliran. Hasil yang lolos pemeriksaan disimpan sebagai draf.`}</Typography>
       <LinearProgress aria-label="Proses pengetahuan berjalan" />
       {preparing && <Button onClick={stopPreparation} disabled={stop.isPending || job?.status === 'stopping'} sx={{ mt: 1 }}>Hentikan setelah halaman ini</Button>}
     </Paper>}
@@ -99,7 +108,7 @@ export default function WebKnowledgeImporter({ agentId, onReview, onClose, foote
     {!busy && retryable.length > 0 && <Alert severity="warning">{retryable.length} halaman belum berhasil disusun. Isi sumber tetap tersimpan dan dapat dipilih untuk dicoba ulang.</Alert>}
     {!!pages.length && <Stack spacing={1.5}>
       <Stack direction="row" sx={{ justifyContent: 'space-between', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-        <Box><Typography sx={{ fontWeight: 700 }}>Halaman dari {job?.domain}</Typography><Typography variant="body2" color="text.secondary">{pages.length} diperiksa · {eligible.length} siap disusun{skipped ? ` · ${skipped} tanpa fakta pelanggan` : ''}. Periksa cuplikan isi sebelum memilih.</Typography></Box>
+        <Box><Typography sx={{ fontWeight: 500, overflowWrap: 'anywhere' }}>Halaman dari {job?.domain}</Typography><Typography variant="body2" color="text.secondary">{pages.length} diperiksa · {eligible.length} siap disusun{skipped ? ` · ${skipped} tanpa fakta pelanggan` : ''}. Periksa cuplikan isi sebelum memilih.</Typography></Box>
         <Chip label={`${selected.length} dipilih`} variant="outlined" />
       </Stack>
       <TextField size="small" fullWidth label="Cari halaman" value={query} onChange={e => setQuery(e.target.value)} />
@@ -126,13 +135,6 @@ export default function WebKnowledgeImporter({ agentId, onReview, onClose, foote
       </Paper>
     </Stack>}
   </Stack>
-    {footerContainer && createPortal(<Stack spacing={1} sx={{ width: '100%' }}>
-      <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ gap: 1.5, justifyContent: 'flex-end' }}>
-        <Button onClick={onClose}>Tutup</Button>
-        {!busy && !!selected.length && <Button variant={drafts ? 'outlined' : 'contained'} onClick={prepare} startIcon={<AutoAwesomeIcon />}>Susun draf dari {selected.length} halaman</Button>}
-        {!busy && drafts > 0 && <Button variant="contained" onClick={onReview} endIcon={<ArrowForwardIcon />}>Tinjau {drafts} draf</Button>}
-      </Stack>
-      <Typography variant="caption">Penyusunan draf memakai saldo AI. Persona tetap sama. Harga dan status pesanan mengikuti data operasional.</Typography>
-    </Stack>, footerContainer)}
+    {footerContainer ? createPortal(controls, footerContainer) : !onClose && controls}
   </>;
 }

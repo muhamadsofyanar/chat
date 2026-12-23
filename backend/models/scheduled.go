@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package models
 
@@ -7,15 +7,17 @@ import "time"
 // ScheduledMessage = broadcast/pesan yang dijadwalkan untuk dikirim pada waktu tertentu.
 // Penerima sudah di-resolve saat dibuat (disimpan JSON) lalu dijalankan lewat mesin broadcast.
 type ScheduledMessage struct {
-	ID                 uint      `gorm:"primaryKey" json:"id"`
-	TenantID           uint      `gorm:"index;not null" json:"tenant_id"`
-	AgentID            uint      `gorm:"index;not null" json:"agent_id"`
-	RunAt              time.Time `gorm:"index" json:"run_at"`
-	Message            string    `gorm:"type:text" json:"message"`
-	ProductID          uint      `gorm:"index" json:"product_id,omitempty"`
-	ProductButtonsJSON string    `gorm:"type:text" json:"product_buttons_json,omitempty"`
-	Recipients         string    `gorm:"type:longtext" json:"-"` // JSON [{number,name,variables?}]; untuk grup, "number" berisi JID grup.
-	RecipientCount     int       `json:"recipient_count"`
+	ID                 uint       `gorm:"primaryKey" json:"id"`
+	TenantID           uint       `gorm:"index;not null" json:"tenant_id"`
+	AgentID            uint       `gorm:"index;not null" json:"agent_id"`
+	RunAt              time.Time  `gorm:"index" json:"run_at"`
+	StartBy            *time.Time `gorm:"index" json:"start_by,omitempty"`
+	SendUntil          *time.Time `json:"send_until,omitempty"`
+	Message            string     `gorm:"type:text" json:"message"`
+	ProductID          uint       `gorm:"index" json:"product_id,omitempty"`
+	ProductButtonsJSON string     `gorm:"type:text" json:"product_buttons_json,omitempty"`
+	Recipients         string     `gorm:"type:longtext" json:"-"` // JSON [{number,name,variables?}]; untuk grup, "number" berisi JID grup.
+	RecipientCount     int        `json:"recipient_count"`
 	// TargetType: "number" (default, kirim ke nomor pribadi) atau "group" (post ke dalam grup).
 	TargetType string `gorm:"size:16;default:number;index" json:"target_type"`
 	// Lampiran opsional.
@@ -29,7 +31,8 @@ type ScheduledMessage struct {
 	MaxDelay         int        `json:"max_delay"`
 	RestEvery        int        `json:"rest_every"`                                    // jeda istirahat tiap N pesan (0 = mati)
 	RestDuration     int        `json:"rest_duration"`                                 // lama istirahat (detik)
-	Status           string     `gorm:"size:16;default:scheduled;index" json:"status"` // scheduled, running, resuming, wa_restricted, done, cancelled, interrupted
+	Status           string     `gorm:"size:16;default:scheduled;index" json:"status"` // scheduled, running, resuming, wa_restricted, done, cancelled, interrupted, expired
+	Error            string     `gorm:"type:text" json:"error,omitempty"`
 	ConsentCategory  string     `gorm:"size:32;index" json:"consent_category"`
 	ConsentSource    string     `gorm:"size:48" json:"consent_source"`
 	RiskLevel        string     `gorm:"size:16;index" json:"risk_level"`
@@ -38,7 +41,7 @@ type ScheduledMessage struct {
 	OverrideReason   string     `gorm:"type:text" json:"override_reason,omitempty"`
 	OverrideBy       *uint      `gorm:"index" json:"override_by,omitempty"`
 	OverrideAt       *time.Time `json:"override_at,omitempty"`
-	BroadcastID      *uint      `json:"broadcast_id"`
+	BroadcastID      *uint      `gorm:"index" json:"broadcast_id"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
@@ -47,16 +50,17 @@ type ScheduledMessage struct {
 // Berbeda dari broadcast: satu postingan 24 jam ke status@broadcast, bukan pesan japri
 // per penerima — whatsmeow otomatis menyusun audiens dari privasi status + kontak.
 type ScheduledStatus struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	TenantID  uint      `gorm:"index;not null" json:"tenant_id"`
-	AgentID   uint      `gorm:"index;not null" json:"agent_id"`
-	RunAt     time.Time `gorm:"index" json:"run_at"`
-	Text      string    `gorm:"type:text" json:"text"`
-	MediaType string    `gorm:"size:16" json:"media_type"` // "" (teks), "image", atau "video"
-	MediaPath string    `json:"-"`
-	Mimetype  string    `json:"mimetype"`
-	Status    string    `gorm:"size:16;default:scheduled;index" json:"status"` // scheduled, running, done, failed, cancelled, interrupted
-	Error     string    `gorm:"type:text" json:"error,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        uint       `gorm:"primaryKey" json:"id"`
+	TenantID  uint       `gorm:"index;not null" json:"tenant_id"`
+	AgentID   uint       `gorm:"index;not null" json:"agent_id"`
+	RunAt     time.Time  `gorm:"index" json:"run_at"`
+	StartBy   *time.Time `gorm:"index" json:"start_by,omitempty"`
+	Text      string     `gorm:"type:text" json:"text"`
+	MediaType string     `gorm:"size:16" json:"media_type"` // "" (teks), "image", atau "video"
+	MediaPath string     `json:"-"`
+	Mimetype  string     `json:"mimetype"`
+	Status    string     `gorm:"size:16;default:scheduled;index" json:"status"` // scheduled, running, done, failed, cancelled, interrupted, expired
+	Error     string     `gorm:"type:text" json:"error,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }

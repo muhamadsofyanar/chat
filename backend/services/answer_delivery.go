@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -41,6 +41,11 @@ func (s *agentTurnState) attachDeliveryEvidence(r *ChatResult) {
 		}
 	}
 	r.productSnapshot = map[uint]models.Product{}
+	if s.approved != nil {
+		for _, p := range s.approved.comparisonProducts {
+			r.productSnapshot[p.ID] = p
+		}
+	}
 	for id, p := range s.productFacts {
 		if !s.productIncomplete[id] {
 			r.productSnapshot[id] = p
@@ -75,7 +80,7 @@ func knowledgeDeliveryDigest(k models.Knowledge) string {
 	return evidenceDigest([]any{k.ID, k.Question, k.Answer, k.Scope, k.SourceURL, k.SubjectURL, k.SupersedesID, k.ImagePath, k.UpdatedAt.UTC()})
 }
 func productDeliveryDigest(p models.Product) string {
-	return evidenceDigest([]any{p.ID, p.Name, p.ProductType, p.Price, p.Description, p.DetailsJSON, p.Knowledge, p.ImagePath, p.ImageMime, p.UpdatedAt.UTC()})
+	return evidenceDigest([]any{p.ID, p.Name, p.ProductType, p.Price, p.Description, p.DetailsJSON, p.Knowledge, p.AISalesGuidance, p.ButtonsJSON, p.CheckoutStepsJSON, p.CheckoutHandoff, p.ImagePath, p.ImageMime, p.UpdatedAt.UTC()})
 }
 func orderDeliveryDigest(o models.ProductOrder) string {
 	return evidenceDigest([]any{o.ID, o.Sender, o.OrderCode, o.Status, o.UpdatedAt.UTC()})

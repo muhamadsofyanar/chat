@@ -1,23 +1,26 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
+	"context"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"wa-assistant/backend/config"
 	"wa-assistant/backend/database"
+	"wa-assistant/backend/gateway"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // ── REST API publik (autentikasi API key per-nomor) ─────────────────────────
@@ -52,8 +55,17 @@ func APIKeyMiddleware() gin.HandlerFunc {
 			c.AbortWithStatusJSON(401, gin.H{"error": "API key tidak ada. Sertakan header 'Authorization: Bearer <token>'."})
 			return
 		}
+		// Keep legacy integrations working until their next rotation. Compare
+		// exactly even with case-insensitive SQL collations, and never treat
+		// the stored digest itself as a bearer credential.
 		var agent models.Agent
-		if database.DB.Where("api_key = ?", key).First(&agent).Error != nil || agent.APIKey == "" {
+		verifier := storedAPIKey(key)
+		err := integrationDB(c).Where("api_key IN ?", []string{verifier, key}).First(&agent).Error
+		expected := key
+		if strings.HasPrefix(agent.APIKey, apiKeyHashPrefix) {
+			expected = verifier
+		}
+		if err != nil || agent.APIKey == "" || subtle.ConstantTimeCompare([]byte(agent.APIKey), []byte(expected)) != 1 {
 			c.AbortWithStatusJSON(401, gin.H{"error": "API key tidak valid."})
 			return
 		}
@@ -64,6 +76,12 @@ func APIKeyMiddleware() gin.HandlerFunc {
 		if ok, wait := apiRateLimitAllow(agent.ID); !ok {
 			c.Header("Retry-After", strconv.Itoa(wait))
 			c.AbortWithStatusJSON(429, gin.H{"error": "Terlalu banyak permintaan. Coba lagi sebentar."})
+			return
+		}
+		device := services.WA(agent.ID)
+		defer device.HoldAccount()()
+		if account := device.Account(); account != "" && account != agentAccount(agent) {
+			c.AbortWithStatusJSON(409, gin.H{"error": services.ErrWAAccountChanged.Error()})
 			return
 		}
 		c.Set(apiAgentKey, agent)
@@ -77,161 +95,27 @@ func apiAgent(c *gin.Context) models.Agent {
 	return a
 }
 
-// apiMessageReq = body kirim pesan (dipakai /messages & /groups/:jid/messages).
-type apiMessageReq struct {
-	To            string `json:"to"`
-	Type          string `json:"type"` // text | contact | image | video | document
-	Text          string `json:"text"`
-	Caption       string `json:"caption"`
-	MediaURL      string `json:"media_url"`
-	Filename      string `json:"filename"`
-	ReplyTo       string `json:"reply_to"`       // ID pesan yang dibalas (type=text)
-	ContactName   string `json:"contact_name"`   // type=contact
-	ContactNumber string `json:"contact_number"` // type=contact
-}
+func APISendMessage(c *gin.Context) { handleAPIMessage(c, "") }
 
-// respType = nama tipe untuk balasan JSON (default "text").
-func respType(t string) string {
-	if t = strings.ToLower(strings.TrimSpace(t)); t != "" {
-		return t
+// APIMessageStatus never exposes the body, destination or another device's deliveries.
+func APIMessageStatus(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("message_id"))
+	c.Header("Cache-Control", "no-store")
+	if id == "" || len(id) > 64 {
+		c.JSON(404, gin.H{"error": "ID pengiriman tidak ditemukan."})
+		return
 	}
-	return "text"
-}
-
-// deliverAPIMessage mengirim pesan sesuai req ke tujuan `to` (nomor ternormalisasi atau JID grup).
-// Return: messageID (bila ada), kode HTTP, dan pesan error ("" = sukses).
-func deliverAPIMessage(agentID uint, to string, req apiMessageReq) (string, int, string) {
-	if !services.IsGroupJID(to) {
-		if valid, reason := services.ValidatePhoneForWA(to); !valid {
-			return "", 400, "Nomor tujuan tidak valid: " + reason
-		}
-	}
-	if !services.WA(agentID).IsConnected() {
-		return "", 409, "Nomor WhatsApp sedang tidak tersambung."
-	}
-	isGroup := services.IsGroupJID(to)
-	switch respType(req.Type) {
-	case "text":
-		if strings.TrimSpace(req.Text) == "" {
-			return "", 400, "Field 'text' wajib diisi untuk pesan teks."
-		}
-		if strings.TrimSpace(req.ReplyTo) != "" {
-			var err error
-			if isGroup {
-				err = services.WA(agentID).SendReplyToJID(to, req.Text, req.ReplyTo)
-			} else {
-				err = services.WA(agentID).SendReply(to, req.Text, req.ReplyTo)
-			}
-			if err != nil {
-				return "", 502, "Gagal mengirim: " + err.Error()
-			}
-			return "", 200, ""
-		}
-		if isGroup {
-			if err := services.WA(agentID).SendTextToJID(to, req.Text); err != nil {
-				return "", 502, "Gagal mengirim: " + err.Error()
-			}
-			return "", 200, ""
-		}
-		msgID, err := services.WA(agentID).SendTextAndGetID(to, req.Text)
-		if err != nil {
-			return "", 502, "Gagal mengirim: " + err.Error()
-		}
-		return msgID, 200, ""
-	case "contact":
-		if isGroup {
-			return "", 400, "Kartu kontak belum didukung untuk tujuan grup."
-		}
-		req.ContactNumber = services.NormalizePhone(req.ContactNumber)
-		if valid, _ := services.ValidatePhoneForWA(req.ContactNumber); !valid {
-			return "", 400, "Field 'contact_number' harus nomor lengkap dengan kode negara."
-		}
-		name := strings.TrimSpace(req.ContactName)
-		if name == "" {
-			name = req.ContactNumber
-		}
-		if err := services.WA(agentID).SendContact(to, req.Text, name, req.ContactNumber); err != nil {
-			return "", 502, "Gagal mengirim kartu kontak: " + err.Error()
-		}
-		return "", 200, ""
-	case "image", "video", "document":
-		if strings.TrimSpace(req.MediaURL) == "" {
-			return "", 400, "Field 'media_url' wajib diisi untuk pesan media."
-		}
-		if err := isSafeRemoteURL(req.MediaURL); err != nil {
-			return "", 400, "URL media tidak diizinkan: " + err.Error()
-		}
-		data, mimetype, err := fetchRemoteMedia(req.MediaURL)
-		if err != nil {
-			return "", 400, "Gagal mengambil media: " + err.Error()
-		}
-		caption := req.Caption
-		if caption == "" {
-			caption = req.Text
-		}
-		mediaType := respType(req.Type)
-		filename := strings.TrimSpace(req.Filename)
-		if filename == "" {
-			filename = "file"
-		}
-		if isGroup {
-			prepared, prepareErr := services.WA(agentID).PrepareMedia(mediaType, mimetype, filename, data)
-			if prepareErr != nil {
-				return "", 502, "Gagal mengunggah media: " + prepareErr.Error()
-			}
-			err = services.WA(agentID).SendPreparedMediaToJID(to, caption, prepared)
-		} else {
-			switch mediaType {
-			case "image":
-				err = services.WA(agentID).SendImage(to, caption, mimetype, data)
-			case "video":
-				err = services.WA(agentID).SendVideo(to, caption, mimetype, data)
-			default: // document
-				err = services.WA(agentID).SendDocument(to, filename, mimetype, caption, data)
-			}
-		}
-		if err != nil {
-			return "", 502, "Gagal mengirim media: " + err.Error()
-		}
-		return "", 200, ""
-	default:
-		return "", 400, "Field 'type' harus salah satu: text, contact, image, video, document."
-	}
-}
-
-// APISendMessage — POST /api/v1/messages
-func APISendMessage(c *gin.Context) {
 	agent := apiAgent(c)
-	var req apiMessageReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": "Body JSON tidak valid."})
+	status, err := gateway.Status(database.DB, agent.ID, agentAccount(agent), id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(404, gin.H{"error": "ID pengiriman tidak ditemukan."})
 		return
 	}
-	to := services.NormalizePhone(req.To)
-	if to == "" {
-		c.JSON(400, gin.H{"error": "Field 'to' (nomor tujuan) wajib diisi."})
+	if err != nil {
+		c.JSON(503, gin.H{"error": "Status pengiriman belum dapat dibaca."})
 		return
 	}
-	msgID, code, errMsg := deliverAPIMessage(agent.ID, to, req)
-	if errMsg != "" {
-		c.JSON(code, gin.H{"error": errMsg})
-		return
-	}
-	messageType := respType(req.Type)
-	logText := strings.TrimSpace(req.Text)
-	if logText == "" {
-		logText = strings.TrimSpace(req.Caption)
-	}
-	if logText == "" && messageType != "text" {
-		logText = "[" + messageType + "]"
-	}
-	logTurn(agent.ID, to, "", logText, true, req.ReplyTo, "")
-	if msgID != "" {
-		_ = database.DB.Model(&models.ChatHistory{}).
-			Where("agent_id = ? AND sender = ? AND reply = ?", agent.ID, to, logText).
-			Order("id desc").Limit(1).Update("wa_msg_id", msgID).Error
-	}
-	c.JSON(200, gin.H{"status": "sent", "to": to, "type": messageType, "message_id": msgID})
+	c.JSON(200, gin.H{"message_id": id, "status": status})
 }
 
 // APICheckNumber — POST /api/v1/check  Body: {"numbers":["628...","08..."]}
@@ -268,44 +152,53 @@ func APIStatus(c *gin.Context) {
 		"number":    agent.Number,
 		"name":      agent.Name,
 		"connected": services.WA(agent.ID).IsConnected(),
+		"status":    services.WA(agent.ID).GetStatus(),
+		"health":    services.WA(agent.ID).DeviceHealth(),
 	})
 }
 
 // ── Util unduh media aman ────────────────────────────────────────────────────
 
-// isSafeRemoteURL menolak URL non-http(s) dan host yang menunjuk ke jaringan internal
-// (loopback/privat/link-local) — cegah SSRF ke jaringan VPS lewat media_url/webhook_url.
-func isSafeRemoteURL(raw string) error {
-	u, err := neturl.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("URL tidak valid")
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("hanya http/https yang didukung")
-	}
-	ips, err := net.LookupIP(u.Hostname())
-	if err != nil || len(ips) == 0 {
-		return fmt.Errorf("host tidak dapat di-resolve")
-	}
-	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
-			return fmt.Errorf("host mengarah ke jaringan internal")
-		}
+func checkRemoteURL(u *neturl.URL) error {
+	if u == nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("gunakan URL HTTP atau HTTPS publik tanpa kredensial")
 	}
 	return nil
 }
 
-// fetchRemoteMedia mengunduh media dari URL dengan batas ukuran (WA_MEDIA_MAX_MB, default 16)
-// dan timeout, lalu mendeteksi mimetype.
-func fetchRemoteMedia(url string) ([]byte, string, error) {
-	maxMB := config.EnvInt("WA_MEDIA_MAX_MB", 16)
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
-			return isSafeRemoteURL(req.URL.String())
-		},
+func isSafeRemoteURL(ctx context.Context, raw string) error {
+	u, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("URL tidak valid")
 	}
-	resp, err := client.Get(url)
+	if err := checkRemoteURL(u); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	_, err = services.PublicHost(ctx, u.Hostname())
+	return err
+}
+
+var remoteMediaClient = &http.Client{
+	Timeout:   30 * time.Second,
+	Transport: services.PublicHTTPTransport(30 * time.Second),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("terlalu banyak pengalihan media")
+		}
+		return checkRemoteURL(req.URL)
+	},
+}
+
+// Media downloads use the caller's deadline and the same size limit as uploads.
+func fetchRemoteMedia(ctx context.Context, url string) ([]byte, string, error) {
+	limit := mediaBytesLimit()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil || checkRemoteURL(req.URL) != nil {
+		return nil, "", fmt.Errorf("URL media tidak valid")
+	}
+	resp, err := remoteMediaClient.Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -313,13 +206,12 @@ func fetchRemoteMedia(url string) ([]byte, string, error) {
 	if resp.StatusCode != 200 {
 		return nil, "", fmt.Errorf("URL membalas status %d", resp.StatusCode)
 	}
-	limit := int64(maxMB) << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, "", err
 	}
 	if int64(len(data)) > limit {
-		return nil, "", fmt.Errorf("media melebihi batas %d MB", maxMB)
+		return nil, "", fmt.Errorf("media melebihi batas %d MB", limit>>20)
 	}
 	mimetype := resp.Header.Get("Content-Type")
 	if mimetype == "" {

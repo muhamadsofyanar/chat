@@ -1,10 +1,11 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var handoffClauses = regexp.MustCompile(`(?i)[,.!?;\n]+|\b(?:tapi|tetapi|namun|but)\b`)
@@ -40,13 +41,16 @@ func CustomHandoffReason(message, triggers string) string {
 	if strings.TrimSpace(triggers) == "" {
 		return ""
 	}
-	text := " " + strings.Join(strings.Fields(strings.ToLower(message)), " ") + " "
+	words := func(input string) string {
+		return strings.Join(strings.FieldsFunc(strings.ToLower(input), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ")
+	}
+	text := " " + words(message) + " "
 	for _, raw := range strings.FieldsFunc(triggers, func(r rune) bool { return r == '\n' || r == ',' || r == ';' }) {
-		phrase := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(raw))), " ")
+		phrase := words(raw)
 		if len([]rune(phrase)) < 4 {
 			continue
 		}
-		if strings.Contains(text, phrase) {
+		if strings.Contains(text, " "+phrase+" ") || strings.Contains(text, " "+phrase+"nya ") {
 			return "custom_trigger"
 		}
 	}

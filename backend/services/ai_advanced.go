@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -18,8 +18,9 @@ import (
 
 // Prompt layering v2 — prioritas fakta & anti-konflik persona/knowledge.
 const (
-	personaMaxRunes     = 1600
-	knowledgeSelectTopK = 5 // ambil kandidat, lalu resolve konflik → max topK final
+	// AssistantInstructionsLimit is also enforced by the profile editor and write APIs.
+	AssistantInstructionsLimit = 6000
+	knowledgeSelectTopK        = 5 // ambil kandidat, lalu resolve konflik → max topK final
 	// Bobot hybrid final (jumlah ~1). Semantic menangkap parafrase; keyword nama/kode.
 	advWSemantic  = 0.48
 	advWKeyword   = 0.30
@@ -66,13 +67,13 @@ func trimPersonaForPrompt(persona string) string {
 	}
 	persona = strings.TrimSpace(strings.Join(cleaned, "\n"))
 	r := []rune(persona)
-	if len(r) <= personaMaxRunes {
+	if len(r) <= AssistantInstructionsLimit {
 		return persona
 	}
-	cut := r[:personaMaxRunes]
+	cut := r[:AssistantInstructionsLimit]
 	// Mundur ke akhir kalimat / baris agar tidak putus di tengah kata.
 	best := -1
-	for i := len(cut) - 1; i >= personaMaxRunes*2/3; i-- {
+	for i := len(cut) - 1; i >= AssistantInstructionsLimit*2/3; i-- {
 		switch cut[i] {
 		case '.', '!', '?', '\n':
 			best = i + 1
@@ -80,7 +81,7 @@ func trimPersonaForPrompt(persona string) string {
 		}
 	}
 	// Fallback: spasi terakhir.
-	for i := len(cut) - 1; i >= personaMaxRunes*2/3; i-- {
+	for i := len(cut) - 1; i >= AssistantInstructionsLimit*2/3; i-- {
 		if unicode.IsSpace(cut[i]) {
 			best = i
 			break
@@ -92,7 +93,7 @@ done:
 	}
 	out := strings.TrimSpace(string(cut))
 	if out == "" {
-		return string(r[:personaMaxRunes])
+		return string(r[:AssistantInstructionsLimit])
 	}
 	return out + "\n\n[Catatan internal: persona dipotong agar fakta knowledge/produk tetap prioritas.]"
 }
@@ -120,11 +121,18 @@ func selectKnowledgeAdvancedContext(ctx context.Context, msg string, items []KBI
 }
 
 func selectKnowledgeWithLimit(ctx context.Context, msg string, items []KBItem, limit int) ([]models.Knowledge, string, float64) {
+	q := retrievalQuery{text: msg}
+	return q.selectKnowledge(ctx, items, limit)
+}
+
+func (q *retrievalQuery) selectKnowledge(ctx context.Context, items []KBItem, limit int) ([]models.Knowledge, string, float64) {
+	msg := q.text
 	items = selectKnowledgeSubjects(msg, items)
 	if len(items) == 0 {
 		return nil, "none", 0
 	}
 	qTokens := knowledgeAspectTokens(msg, items)
+	scopeQuery := knowledgeQualifierTerms(msg)
 	hasEmbed := EmbeddingEnabled()
 
 	var qVec []float32
@@ -132,8 +140,12 @@ func selectKnowledgeWithLimit(ctx context.Context, msg string, items []KBItem, l
 	if hasEmbed {
 		// Leave time inside the tool deadline for keyword fallback and version
 		// checks. A slow optional embedding must not consume the whole turn.
-		embedCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		vec, signature, err := embedContextWithSignature(embedCtx, msg)
+		budget := 2 * time.Second
+		if localEmbeddingRuntime() != nil && EmbeddingRuntimeStatus().State != "ready" {
+			budget = 5 * time.Second
+		}
+		embedCtx, cancel := context.WithTimeout(ctx, budget)
+		vec, signature, err := q.embedding(embedCtx)
 		cancel()
 		if err == nil {
 			qVec, querySignature = vec, signature
@@ -164,6 +176,10 @@ func selectKnowledgeWithLimit(ctx context.Context, msg string, items []KBItem, l
 		// Harus ada minimal jejak relevansi.
 		if kw <= 0 && sim < simFloor {
 			continue
+		}
+		// Scope can rank an otherwise relevant fact, never qualify an unrelated one.
+		if matchesKnowledgeScope(it.K.Scope, scopeQuery) {
+			score += 0.18
 		}
 		ranked = append(ranked, scoredKnowledgeAdv{
 			k: it.K, score: score, sim: sim, kw: kw, sourceB: srcB, freshB: frB,
@@ -386,72 +402,24 @@ func freshnessBoost(created time.Time) float64 {
 	}
 }
 
+// Exact duplicates only. Search tokens intentionally discard negation, short
+// numbers and punctuation and therefore cannot establish factual equivalence.
 func dedupeScoredKnowledge(in []scoredKnowledgeAdv) []scoredKnowledgeAdv {
+	type factKey struct{ subject, scope, question, answer, image string }
 	out := make([]scoredKnowledgeAdv, 0, len(in))
-	seenID := map[uint]bool{}
-	seenAns := map[string]bool{}
-	for _, r := range in {
-		if seenID[r.k.ID] {
+	ids := map[uint]bool{}
+	facts := map[factKey]bool{}
+	for _, row := range in {
+		k := row.k
+		subject, _ := knowledgeSubject(k)
+		key := factKey{subject, k.Scope, strings.TrimSpace(k.Question), strings.TrimSpace(k.Answer), k.ImagePath}
+		if (k.ID != 0 && ids[k.ID]) || facts[key] {
 			continue
 		}
-		key := strings.Join(tokenizeQuery(r.k.Answer), " ")
-		subject, _ := knowledgeSubject(r.k)
-		scopedKey := r.k.Scope + "\x00" + subject + "\x00" + key
-		if key != "" && seenAns[scopedKey] {
-			continue
-		}
-		// Near-duplicate: overlap token jawaban sangat tinggi dengan yang sudah dipilih.
-		sameScope := make([]scoredKnowledgeAdv, 0, len(out))
-		for _, existing := range out {
-			if existing.k.Scope == r.k.Scope && !DifferentKnowledgeSubjects(existing.k, r.k) {
-				sameScope = append(sameScope, existing)
-			}
-		}
-		if key != "" && nearDuplicateAnswer(key, sameScope) {
-			continue
-		}
-		seenID[r.k.ID] = true
-		if key != "" {
-			seenAns[scopedKey] = true
-		}
-		out = append(out, r)
+		ids[k.ID], facts[key] = true, true
+		out = append(out, row)
 	}
 	return out
-}
-
-func nearDuplicateAnswer(ansKey string, existing []scoredKnowledgeAdv) bool {
-	aToks := strings.Fields(ansKey)
-	if len(aToks) < 4 {
-		return false
-	}
-	aSet := map[string]bool{}
-	for _, t := range aToks {
-		aSet[t] = true
-	}
-	for _, e := range existing {
-		eKey := strings.Join(tokenizeQuery(e.k.Answer), " ")
-		eToks := strings.Fields(eKey)
-		if len(eToks) == 0 {
-			continue
-		}
-		hit := 0
-		for _, t := range eToks {
-			if aSet[t] {
-				hit++
-			}
-		}
-		// Jaccard kasar
-		union := len(aSet)
-		for _, t := range eToks {
-			if !aSet[t] {
-				union++
-			}
-		}
-		if union > 0 && float64(hit)/float64(union) >= 0.72 {
-			return true
-		}
-	}
-	return false
 }
 
 // resolveKnowledgeConflicts membuang FAQ skor lebih rendah yang topiknya mirip
@@ -503,6 +471,13 @@ func knowledgePairConflicts(a, b models.Knowledge) bool {
 	// between their questions; weak answer-word overlap must not stop an agent.
 	qa, qb := tokenizeQuery(a.Question), tokenizeQuery(b.Question)
 	if tokenOverlapFraction(qa, qb) < 0.6 || tokenOverlapFraction(qb, qa) < 0.6 {
+		return false
+	}
+	// Named variants can share almost the whole question. A different
+	// qualifier on each side (e.g. S vs XL) needs semantic comparison, not
+	// an automatic conflict between their prices.
+	first, second := knowledgeQualifierTerms(a.Question), knowledgeQualifierTerms(b.Question)
+	if hasDistinctQualifier(first, second) && hasDistinctQualifier(second, first) {
 		return false
 	}
 	// Explicit model/package numbers in the questions identify different

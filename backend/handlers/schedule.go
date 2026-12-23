@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -16,6 +16,7 @@ import (
 	"wa-assistant/backend/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type scheduleRecipient = services.MessageRecipient
@@ -53,8 +54,13 @@ func CreateSchedule(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Waktu jadwal tidak valid"})
 		return
 	}
-	if runAt.Before(time.Now().Add(-time.Minute)) {
+	if !runAt.After(time.Now()) {
 		c.JSON(400, gin.H{"error": "Waktu jadwal sudah lewat"})
+		return
+	}
+	startBy, sendUntil, err := parseScheduleWindow(c, runAt, true)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
 
@@ -122,6 +128,7 @@ func CreateSchedule(c *gin.Context) {
 
 	s := models.ScheduledMessage{
 		TenantID: tid, AgentID: id, RunAt: runAt, Message: message, TargetType: targetType,
+		StartBy: startBy, SendUntil: sendUntil,
 		ProductID: productID, ProductButtonsJSON: productButtonsJSON,
 		Recipients: string(recJSON), RecipientCount: len(clean),
 		MinDelay: minD, MaxDelay: maxD, RestEvery: restEvery, RestDuration: restDuration, Status: "scheduled",
@@ -207,7 +214,31 @@ func ListSchedules(c *gin.Context) {
 		return
 	}
 	var ss []models.ScheduledMessage
-	database.DB.Where("agent_id = ?", id).Order("run_at asc").Limit(300).Find(&ss)
+	query := database.DB.Omit("Recipients").Where("agent_id = ?", id)
+	if c.Query("from") != "" || c.Query("until") != "" {
+		// Local midnight boundaries for the visible calendar, including adjacent
+		// weeks. Allow six weeks plus daylight saving changes, end exclusive.
+		from, fromErr := time.Parse(time.RFC3339, c.Query("from"))
+		until, untilErr := time.Parse(time.RFC3339, c.Query("until"))
+		if fromErr != nil || untilErr != nil || !until.After(from) || until.Sub(from) > 43*24*time.Hour {
+			c.JSON(400, gin.H{"error": "Rentang tanggal kalender tidak valid"})
+			return
+		}
+		query = query.Where("run_at >= ? AND run_at < ?", from, until).Order("run_at, id")
+	} else {
+		// Keep the existing ordering and limit for clients without a calendar.
+		query = query.Order("status = 'scheduled' DESC, CASE WHEN status = 'scheduled' THEN run_at END, run_at DESC, id DESC").Limit(300)
+	}
+	if err := query.Find(&ss).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Jadwal belum dapat dimuat"})
+		return
+	}
+	for i := range ss {
+		if ss[i].StartBy == nil {
+			start := startDeadline(ss[i].RunAt, nil)
+			ss[i].StartBy = &start
+		}
+	}
 	c.JSON(200, gin.H{"data": ss})
 }
 
@@ -217,13 +248,21 @@ func CancelSchedule(c *gin.Context) {
 	if !ok {
 		return
 	}
-	database.DB.Model(&models.ScheduledMessage{}).
+	q := database.DB.Model(&models.ScheduledMessage{}).
 		Where("id = ? AND agent_id = ? AND status = ?", c.Param("sid"), id, "scheduled").
 		Update("status", "cancelled")
+	if q.Error != nil {
+		c.JSON(500, gin.H{"error": "Jadwal belum dapat dibatalkan"})
+		return
+	}
+	if q.RowsAffected != 1 {
+		c.JSON(409, gin.H{"error": "Jadwal sudah diproses atau tidak tersedia. Muat ulang kalender."})
+		return
+	}
 	c.JSON(200, gin.H{"ok": true})
 }
 
-// StartScheduler mengecek jadwal & follow-up yang jatuh tempo tiap menit & menjalankannya.
+// StartScheduler memeriksa jadwal Blast dan Status tiap 15 detik, serta follow-up tiap menit.
 func StartScheduler() {
 	StartSchedulerCtx(context.Background())
 }
@@ -231,18 +270,22 @@ func StartScheduler() {
 // StartSchedulerCtx adalah versi lifecycle-aware dari scheduler; berhenti saat ctx dibatalkan.
 func StartSchedulerCtx(ctx context.Context) {
 	startStatusSchedulerCtx(ctx)
+	go startInboxScheduler(ctx)
 	go func() {
 		safeRun("processDueSchedules", processDueSchedules)
 		go safeRun("processDueFollowUps", processDueFollowUps)
-		t := time.NewTicker(1 * time.Minute)
-		defer t.Stop()
+		blast := time.NewTicker(15 * time.Second)
+		defer blast.Stop()
+		followUp := time.NewTicker(time.Minute)
+		defer followUp.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				log.Println("Scheduler berhenti")
 				return
-			case <-t.C:
+			case <-blast.C:
 				safeRun("processDueSchedules", processDueSchedules)
+			case <-followUp.C:
 				// Follow-up dijalankan terpisah agar tak menahan jadwal.
 				go safeRun("processDueFollowUps", processDueFollowUps)
 			}
@@ -251,20 +294,27 @@ func StartSchedulerCtx(ctx context.Context) {
 }
 
 func processDueSchedules() {
+	dispatchDueSchedules(time.Now(), func(id uint) bool { return services.WA(id).IsConnected() }, fireScheduled)
+}
+
+func dispatchDueSchedules(now time.Time, connected func(uint) bool, fire func(models.ScheduledMessage)) {
+	if err := expireWaiting(database.DB, &models.ScheduledMessage{}, now); err != nil {
+		log.Printf("Pemeriksaan batas jadwal gagal: %v", err)
+		return
+	}
+	if err := expireIdleBlasts(database.DB, now); err != nil {
+		log.Printf("Pemeriksaan batas antrean Blast gagal: %v", err)
+	}
 	var due []models.ScheduledMessage
-	if err := database.DB.Where("status = ? AND run_at <= ?", "scheduled", time.Now()).Find(&due).Error; err != nil {
+	if err := database.DB.Where("status = ? AND run_at <= ?", "scheduled", now).Order("run_at, id").Find(&due).Error; err != nil {
 		log.Printf("Scheduler query error: %v", err)
 		return
 	}
 	for _, s := range due {
-		if !services.WA(s.AgentID).IsConnected() {
-			continue // WA belum tersambung -> tunda, coba lagi menit berikutnya
+		if !connected(s.AgentID) {
+			continue // WA belum tersambung -> tunda, coba lagi selama masih dalam batas waktu
 		}
-		if err := database.DB.Model(&models.ScheduledMessage{}).Where("id = ? AND status = ?", s.ID, "scheduled").Update("status", "running").Error; err != nil {
-			log.Printf("Scheduler gagal update jadwal %d: %v", s.ID, err)
-			continue
-		}
-		fireScheduled(s)
+		fire(s)
 	}
 }
 
@@ -274,10 +324,17 @@ func fireScheduled(s models.ScheduledMessage) {
 }
 
 func fireScheduledUsing(s models.ScheduledMessage, start func(uint, uint, int, int)) {
+	deadline := startDeadline(s.RunAt, s.StartBy)
+	if !time.Now().Before(deadline) {
+		if err := expireWaiting(database.DB.Where("id = ? AND agent_id = ?", s.ID, s.AgentID), &models.ScheduledMessage{}, time.Now()); err != nil {
+			log.Printf("Jadwal %d belum dapat ditandai kedaluwarsa: %v", s.ID, err)
+		}
+		return
+	}
 	var recs []scheduleRecipient
 	if err := json.Unmarshal([]byte(s.Recipients), &recs); err != nil {
 		log.Printf("Scheduler gagal parse penerima jadwal %d: %v", s.ID, err)
-		_ = database.DB.Model(&models.ScheduledMessage{}).Where("id = ?", s.ID).Update("status", "failed").Error
+		_ = database.DB.Model(&models.ScheduledMessage{}).Where("id = ? AND status = ?", s.ID, "scheduled").Update("status", "failed").Error
 		return
 	}
 
@@ -293,27 +350,40 @@ func fireScheduledUsing(s models.ScheduledMessage, start func(uint, uint, int, i
 	}
 	var recipients []models.BroadcastRecipient
 	for _, r := range recs {
-		recipients = append(recipients, models.BroadcastRecipient{Number: r.Number, Name: r.Name, Variables: r.Variables, Status: "pending"})
+		recipients = append(recipients, models.BroadcastRecipient{AgentID: s.AgentID, Number: r.Number, Name: r.Name, Variables: r.Variables, Status: "pending"})
 	}
 	b.Total = len(recipients)
-	if err := database.DB.Create(&b).Error; err != nil {
-		log.Printf("Scheduler gagal membuat broadcast jadwal %d: %v", s.ID, err)
-		_ = database.DB.Model(&models.ScheduledMessage{}).Where("id = ?", s.ID).Update("status", "failed").Error
+	// Claim and link atomically. A second scheduler can see the same due row
+	// but cannot create another campaign, including across a process restart.
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		claim := tx.Model(&models.ScheduledMessage{}).
+			Where("id = ? AND agent_id = ? AND status = ? AND broadcast_id IS NULL", s.ID, s.AgentID, "scheduled").Update("status", "running")
+		if claim.Error != nil || claim.RowsAffected == 0 {
+			return claim.Error
+		}
+		if !time.Now().Before(deadline) {
+			return tx.Model(&models.ScheduledMessage{}).Where("id = ?", s.ID).
+				Updates(map[string]any{"status": models.BroadcastExpired, "error": lateStartReason}).Error
+		}
+		if err := tx.Create(&b).Error; err != nil {
+			return err
+		}
+		for i := range recipients {
+			recipients[i].BroadcastID = b.ID
+		}
+		if len(recipients) > 0 {
+			if err := tx.Create(&recipients).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&models.ScheduledMessage{}).Where("id = ?", s.ID).Update("broadcast_id", b.ID).Error
+	})
+	if err != nil {
+		log.Printf("Scheduler gagal menjalankan jadwal %d: %v", s.ID, err)
 		return
 	}
-	for i := range recipients {
-		recipients[i].BroadcastID = b.ID
-	}
-	if len(recipients) > 0 {
-		if err := database.DB.Create(&recipients).Error; err != nil {
-			log.Printf("Scheduler gagal membuat penerima broadcast %d: %v", b.ID, err)
-			_ = database.DB.Model(&models.ScheduledMessage{}).Where("id = ?", s.ID).Update("status", "failed").Error
-			return
-		}
-	}
-	// Status jadwal tetap "running"; disinkronkan ke hasil akhir broadcast oleh finishBroadcast.
-	if err := database.DB.Model(&models.ScheduledMessage{}).Where("id = ?", s.ID).Update("broadcast_id", b.ID).Error; err != nil {
-		log.Printf("Scheduler gagal link broadcast jadwal %d: %v", s.ID, err)
+	if b.ID == 0 {
+		return
 	}
 
 	start(b.ID, s.AgentID, s.MinDelay, s.MaxDelay)

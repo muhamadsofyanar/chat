@@ -1,0 +1,166 @@
+.chat {
+  --chat-wall: #efeae2;
+  --chat-ink: #111b21;
+  --chat-meta: #637078;
+  --chat-reply: #008069;
+  --chat-accent: #008756;
+  --chat-in: #fff;
+  --chat-out: #d9fdd3;
+  --chat-line: #e7e8e9;
+  --chat-check: #189fd6;
+  --chat-pattern: .15;
+  background-color: var(--chat-wall);
+  color: var(--chat-ink);
+  font: 15px/1.34 Roboto, "Helvetica Neue", Arial, sans-serif;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  height: 100%;
+  min-height: 0;
+}
+.chat[data-mode=dark] {
+  --chat-wall: #0b141a;
+  --chat-ink: #e9edef;
+  --chat-meta: #adbcc4;
+  --chat-reply: #48d8ab;
+  --chat-accent: #21c063;
+  --chat-in: #202c33;
+  --chat-out: #005c4b;
+  --chat-line: #35444c;
+  --chat-check: #62ccee;
+  --chat-pattern: .19;
+}
+.chat::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: url('../inbox/chatPattern.svg') repeat 0 0 / 222px auto;
+  opacity: var(--chat-pattern);
+}
+.chat button {
+  border: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.chat button:disabled { cursor: default; }
+.chat button:focus-visible, .log:focus-visible {
+  outline: 2px solid var(--chat-reply);
+  outline-offset: -2px;
+}
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 8px;
+  background: var(--chat-in);
+  box-shadow: 0 1px 2px #0001;
+  z-index: 1;
+}
+.header svg { font-size: 22px; }
+.avatar {
+  margin-left: -6px;
+  display: grid;
+  place-items: center;
+  background: #d6edeb;
+  color: #07645b;
+  font-size: 19px;
+  width: 37px;
+  height: 37px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.name { font-size: 16px; font-weight: 500; flex: 1; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.log { min-height: 0; flex: 1; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.stream { display: flex; flex-direction: column; padding: 10px 15px 12px; gap: 4px; }
+.bubble, .day {
+  background: var(--bubble, var(--chat-in));
+  box-shadow: 0 1px 1px #0002;
+  border-radius: 10px;
+}
+.day { align-self: center; font-size: 12px; padding: 5px 10px; color: var(--chat-meta); margin-bottom: 4px; }
+.bubble {
+  --bubble: var(--chat-in);
+  position: relative;
+  align-self: flex-start;
+  max-width: 88%;
+  overflow-wrap: anywhere;
+}
+.bubble[data-side=out] { --bubble: var(--chat-out); align-self: flex-end; }
+.bubble[data-choices=true] { width: 88%; }
+.bubble[data-tail=true] { margin-top: 4px; }
+.bubble[data-tail=true][data-side=in] { border-top-left-radius: 0; }
+.bubble[data-tail=true][data-side=out] { border-top-right-radius: 0; }
+.bubble[data-tail=true]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 12px;
+  background: var(--bubble);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  left: -8px;
+}
+.bubble[data-tail=true][data-side=out]::before { left: auto; right: -8px; transform: scaleX(-1); }
+.body { padding: 6px 9px 5px; white-space: pre-wrap; display: flow-root; }
+.note { display: block; color: var(--chat-meta); font-size: 12px; margin-top: 5px; padding-right: 42px; }
+.time { float: right; margin: 7px 0 0 9px; font-size: 11px; line-height: 14px; color: var(--chat-meta); display: inline-flex; gap: 3px; }
+.note + .time { margin-top: -15px; }
+.time svg { font-size: 16px; color: var(--chat-check); }
+.chat .reply {
+  width: 100%;
+  min-height: 42px;
+  border-top: 1px solid var(--chat-line);
+  font-weight: 500;
+  padding: 8px;
+  color: var(--chat-reply);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.reply svg { font-size: 18px; }
+.chat .line { text-align: left; white-space: pre-wrap; max-width: 100%; overflow-wrap: anywhere; }
+.reply:enabled:hover, .line:hover { background: #00a88414; }
+.photo { width: calc(100% - 6px); display: block; margin: 3px; border-radius: 8px; max-height: 265px; object-fit: contain; }
+.photoError { display: block; color: var(--chat-meta); padding: 18px 12px; }
+.body[data-image-only=true] { position: absolute; bottom: 3px; right: 3px; }
+.body[data-image-only=true] .time { color: white; background: #0008; padding: 2px 5px; border-radius: 8px; }
+.chat .placeholder, .composer { display: flex; align-items: flex-end; width: 100%; gap: 6px; padding: 5px 6px 7px; }
+.placeholder > span, .composer > span {
+  min-width: 0;
+  flex: 1;
+  padding: 10px 12px;
+  min-height: 44px;
+  background: var(--chat-in);
+  color: var(--chat-meta);
+  box-shadow: 0 1px 1px #0002;
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.placeholder svg:nth-child(2) { margin-left: auto; transform: rotate(38deg); }
+.placeholder > i, .composer .send {
+  display: grid;
+  place-items: center;
+  background: var(--chat-accent);
+  color: var(--chat-in);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.composer .send:disabled { background: var(--chat-in); color: var(--chat-meta); }
+.composer .send:focus-visible { outline-color: var(--chat-ink); }
+.composer > span:focus-within { box-shadow: inset 0 0 0 2px var(--chat-reply); }
+@media (max-width: 360px) {
+  .header { gap: 7px; }
+  .header svg { font-size: 20px; }
+  .bubble, .bubble[data-choices=true] { max-width: 94%; }
+}

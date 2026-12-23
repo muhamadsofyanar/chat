@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import {
@@ -46,7 +46,7 @@ function RotationSimulation({ rotation }: { rotation: Rotation }) {
           <Box sx={{ p: 2, bgcolor: 'action.hover' }}>
             <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>Pembagian antrean berhasil disimulasikan</Typography>
             <Typography variant="body2" color="text.secondary">
-              Jika nomor utama berhenti mengirim, {result.reassigned} dari {result.sample_size} antrean contoh dialihkan ke nomor tambahan.
+              Jika koneksi nomor utama terputus, {result.reassigned} dari {result.sample_size} antrean contoh dialihkan ke nomor tambahan.
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>
               Hasil ini memeriksa pembagian antrean, bukan keberhasilan pengiriman ke WhatsApp.
@@ -142,7 +142,7 @@ export default function BroadcastRotationSettings({ rotation }: { rotation: Rota
           {ids.length ? `${ids.length + 1} nomor dipilih untuk berbagi pengiriman` : 'Mengirim dengan nomor utama saja'}
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          {ids.length ? 'Nomor tambahan ikut mengirim sejak awal. Jika salah satu berhenti, antrean yang masih menunggu dialihkan ke nomor yang tersedia.' : 'Pilih nomor tambahan jika ingin membagi pengiriman dan menyediakan pengganti saat ada gangguan.'}
+          {ids.length ? 'Nomor tambahan ikut mengirim sejak awal. Antrean bisa beralih saat koneksi putus. Pembatasan WhatsApp menjeda seluruh Blast.' : 'Pilih nomor tambahan jika ingin membagi pengiriman dan menyediakan pengganti saat ada gangguan.'}
         </Typography>
         {ids.length > 0 && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>Jika tidak ada nomor yang siap, Blast berhenti dengan sisa antrean tetap tersimpan.</Typography>}
       </Box>

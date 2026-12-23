@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
 
 	"wa-assistant/backend/database"
+	"wa-assistant/backend/gateway"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 
@@ -28,7 +30,7 @@ func ListProducts(c *gin.Context) {
 		return
 	}
 	var products []models.Product
-	database.DB.Where("agent_id = ?", id).Order("id desc").Find(&products)
+	database.DB.Omit("Embedding", "EmbeddingModel").Where("agent_id = ?", id).Order("id desc").Find(&products)
 	attachProductImageURLs(c, id, products)
 	c.JSON(200, gin.H{"data": products})
 }
@@ -147,7 +149,7 @@ func CreateProduct(c *gin.Context) {
 	}
 	knowledge := strings.TrimSpace(c.PostForm("knowledge"))
 	aiSalesGuidance := strings.TrimSpace(c.PostForm("ai_sales_guidance"))
-	buttonsJSON, stepsJSON, checkoutHandoff, successMessage, configErr := productConfigFromForm(c, nil)
+	buttonsJSON, stepsJSON, checkoutHandoff, successMessage, configErr := productConfigFromForm(c, nil, productType, detailsJSON)
 	if configErr != nil {
 		c.JSON(400, gin.H{"error": configErr.Error()})
 		return
@@ -236,6 +238,7 @@ func GenerateProductAIContent(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Data produk tidak valid"})
 		return
 	}
+	factLength := len([]rune(strings.TrimSpace(req.Description))) + len([]rune(strings.TrimSpace(req.ExistingKnowledge)))
 	parts := []string{}
 	if value := strings.TrimSpace(req.Name); value != "" {
 		parts = append(parts, "Nama produk: "+value)
@@ -247,12 +250,16 @@ func GenerateProductAIContent(c *gin.Context) {
 	if value := strings.TrimSpace(req.Description); value != "" {
 		parts = append(parts, "Deskripsi dan fakta sumber:\n"+value)
 	}
-	if detailsJSON, err := normalizeProductDetails(req.DetailsJSON); err == nil {
+	if detailsJSON, err := normalizeProductDetails(req.DetailsJSON); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	} else {
 		var details []models.ProductDetail
 		_ = json.Unmarshal([]byte(detailsJSON), &details)
 		lines := []string{}
 		for _, detail := range details {
 			if detail.Label != "" && detail.Value != "" {
+				factLength += len([]rune(detail.Value))
 				lines = append(lines, "- "+detail.Label+": "+detail.Value)
 			}
 		}
@@ -264,17 +271,18 @@ func GenerateProductAIContent(c *gin.Context) {
 		parts = append(parts, "Fakta tambahan yang sudah ditulis pengguna:\n"+value)
 	}
 	source := strings.Join(parts, "\n\n")
-	if strings.TrimSpace(req.Name) == "" || len([]rune(source)) < 30 {
-		c.JSON(400, gin.H{"error": "Isi nama dan deskripsi produk terlebih dahulu agar AI memiliki fakta yang cukup"})
+	if strings.TrimSpace(req.Name) == "" || factLength < 15 {
+		c.JSON(400, gin.H{"error": "Isi nama dan minimal 15 karakter deskripsi, detail, atau FAQ produk."})
 		return
 	}
 	if runes := []rune(source); len(runes) > 12000 {
-		source = string(runes[:12000])
+		c.JSON(400, gin.H{"error": "Ringkas sumber produk hingga 12.000 karakter untuk membuat draf AI."})
+		return
 	}
 	knowledge, guidance, err := services.GenerateProductAIContent(source, req.CheckoutEnabled)
 	if err != nil {
 		log.Printf("Generate knowledge produk gagal: %v", err)
-		c.JSON(502, gin.H{"error": "AI belum bisa membuat knowledge produk. Periksa konfigurasi OpenRouter lalu coba lagi."})
+		c.JSON(502, gin.H{"error": "Draf belum tersedia. Periksa detail produk dan koneksi AI."})
 		return
 	}
 	c.JSON(200, gin.H{"knowledge": knowledge, "ai_sales_guidance": guidance})
@@ -296,16 +304,36 @@ func UpdateProduct(c *gin.Context) {
 	if strings.TrimSpace(c.PostForm("product_type")) == "" {
 		productType = normalizeProductType(p.ProductType)
 	}
-	price := strings.TrimSpace(c.PostForm("price"))
-	description := strings.TrimSpace(c.PostForm("description"))
-	detailsJSON, detailsErr := normalizeProductDetails(c.PostForm("details_json"))
+	before := p
+	price := strings.TrimSpace(c.DefaultPostForm("price", p.Price))
+	description := strings.TrimSpace(c.DefaultPostForm("description", p.Description))
+	details, sentDetails := c.GetPostForm("details_json")
+	if !sentDetails {
+		details = p.DetailsJSON
+		if productType != "physical" && services.PickupOnly(p) {
+			// Remove the pickup preset only. Keep unrelated product facts.
+			var items []models.ProductDetail
+			if json.Unmarshal([]byte(details), &items) == nil {
+				kept := items[:0]
+				for _, item := range items {
+					label := strings.ToLower(strings.TrimSpace(item.Label))
+					if label != "pengiriman" && label != "lokasi pengambilan" {
+						kept = append(kept, item)
+					}
+				}
+				encoded, _ := json.Marshal(kept)
+				details = string(encoded)
+			}
+		}
+	}
+	detailsJSON, detailsErr := normalizeProductDetails(details)
 	if detailsErr != nil {
 		c.JSON(400, gin.H{"error": detailsErr.Error()})
 		return
 	}
-	knowledge := strings.TrimSpace(c.PostForm("knowledge"))
-	aiSalesGuidance := strings.TrimSpace(c.PostForm("ai_sales_guidance"))
-	buttonsJSON, stepsJSON, checkoutHandoff, successMessage, configErr := productConfigFromForm(c, &p)
+	knowledge := strings.TrimSpace(c.DefaultPostForm("knowledge", p.Knowledge))
+	aiSalesGuidance := strings.TrimSpace(c.DefaultPostForm("ai_sales_guidance", p.AISalesGuidance))
+	buttonsJSON, stepsJSON, checkoutHandoff, successMessage, configErr := productConfigFromForm(c, &p, productType, detailsJSON)
 	if configErr != nil {
 		c.JSON(400, gin.H{"error": configErr.Error()})
 		return
@@ -364,9 +392,24 @@ func UpdateProduct(c *gin.Context) {
 		p.ImageMime = mime
 	}
 
-	if err := database.DB.Save(&p).Error; err != nil {
+	// Opening the advanced editor and saving unchanged data must not invalidate
+	// an index, simulation proof or in-flight customer response.
+	if reflect.DeepEqual(before, p) {
+		c.JSON(200, gin.H{"data": p})
+		return
+	}
+	// An edit may reach retrieval while the local indexer is warming up.
+	// Persist the invalidation with the edit so the backfill picks it up.
+	p.Embedding, p.EmbeddingModel = "", ""
+	// A stale write must never re-create a deleted catalog entry via Save's upsert.
+	result := database.DB.Model(&models.Product{}).Where("id = ? AND agent_id = ? AND updated_at = ?", p.ID, aid, p.UpdatedAt).Select("*").Omit("id", "tenant_id", "agent_id", "created_at").Updates(&p)
+	if result.Error != nil || result.RowsAffected != 1 {
 		if p.ImagePath != "" && p.ImagePath != oldImagePath {
 			_ = os.Remove(p.ImagePath)
+		}
+		if result.Error == nil {
+			c.JSON(409, gin.H{"error": "Produk sudah berubah. Muat ulang sebelum menyimpan."})
+			return
 		}
 		c.JSON(500, gin.H{"error": "Gagal menyimpan produk"})
 		return
@@ -433,27 +476,24 @@ func SendProduct(c *gin.Context) {
 
 	caption := buildProductCaption(p)
 
-	// 1. Kirim gambar produk dulu
+	payload := services.Outbound{To: to, Type: "text", Text: caption}
 	if p.ImagePath != "" {
 		data, err := os.ReadFile(p.ImagePath)
-		if err != nil {
-			log.Printf("SendProduct: gagal baca gambar %s: %v", p.ImagePath, err)
-		} else {
-			mime := p.ImageMime
-			if mime == "" {
-				mime = "image/jpeg"
-			}
-			if err := wa.SendImage(to, caption, mime, data); err != nil {
-				c.JSON(500, gin.H{"error": "Gagal mengirim gambar: " + err.Error()})
-				return
-			}
-		}
-	} else {
-		if err := wa.SendText(to, caption); err != nil {
-			c.JSON(500, gin.H{"error": "Gagal mengirim pesan"})
+		if err != nil || len(data) == 0 {
+			c.JSON(409, gin.H{"error": "Gambar produk tidak tersedia."})
 			return
 		}
+		payload.Type, payload.MIME, payload.Bytes = "image", p.ImageMime, data
+		if payload.MIME == "" {
+			payload.MIME = "image/jpeg"
+		}
 	}
+	messageID, err := sendChatOutbound(aid, "product", payload)
+	if err != nil {
+		inboxSendError(c, err)
+		return
+	}
+	recordAPIHistory(aid, apiMessageReq{To: to, Text: caption, Type: payload.Type}, gateway.Result{MessageID: messageID, Status: "sent"})
 
 	// 2. Kirim pilihan sebagai tombol Native Flow. Jika WhatsApp menolak tipe
 	// interaktif, tetap berikan pilihan lewat teks agar pelanggan tidak buntu.
@@ -465,33 +505,28 @@ func SendProduct(c *gin.Context) {
 			ID: fmt.Sprintf("product:%d:%s", p.ID, button.Key), Text: productButtonDisplayText(button),
 		})
 	}
-	if err := wa.SendButtons(to, buttonBody, "Pilih salah satu", buttons); err != nil {
+	if _, err := sendChatOutbound(aid, "product_buttons", services.Outbound{To: to, Type: "buttons", Text: buttonBody, Footer: "Pilih salah satu", Buttons: buttons}); err != nil {
+		if !canFallbackToText(err) {
+			c.JSON(200, gin.H{"ok": true, "message_id": messageID, "warning": "Produk terkirim, tetapi pengiriman tombol belum terkonfirmasi."})
+			return
+		}
 		log.Printf("SendProduct: tombol interaktif gagal ke %s, pakai teks: %v", to, err)
 		fallbackLines := []string{"Pilih tindakan untuk produk ini:"}
 		for index, button := range configuredButtons {
 			fallbackLines = append(fallbackLines, fmt.Sprintf("%d. %s", index+1, productButtonDisplayText(button)))
 		}
 		fallback := strings.Join(fallbackLines, "\n")
-		if fallbackErr := wa.SendText(to, fallback); fallbackErr != nil {
+		if _, fallbackErr := sendChatOutbound(aid, "product_options", services.Outbound{To: to, Type: "text", Text: fallback}); fallbackErr != nil {
 			log.Printf("SendProduct: CTA teks gagal ke %s: %v", to, fallbackErr)
-			c.JSON(500, gin.H{"error": "Produk terkirim, tetapi pilihan tindakan gagal dikirim"})
+			c.JSON(200, gin.H{"ok": true, "message_id": messageID, "warning": "Produk terkirim, tetapi pilihan tindakan gagal dikirim."})
 			return
 		}
 	}
 
-	logTurn(aid, to, "", caption, true, "", "")
 	c.JSON(200, gin.H{"message": "Produk terkirim"})
 }
 
-func normalizeProductType(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	switch value {
-	case "physical", "digital", "service", "subscription", "event", "donation", "other":
-		return value
-	default:
-		return "physical"
-	}
-}
+func normalizeProductType(value string) string { return services.NormalizeProductType(value) }
 
 func productTypeLabel(value string) string {
 	switch normalizeProductType(value) {
@@ -543,37 +578,45 @@ func normalizeProductDetails(raw string) (string, error) {
 	return string(encoded), nil
 }
 
-func productConfigFromForm(c *gin.Context, existing *models.Product) (buttonsJSON, stepsJSON string, handoff bool, successMessage string, err error) {
+func productConfigFromForm(c *gin.Context, existing *models.Product, productType, detailsJSON string) (buttonsJSON, stepsJSON string, handoff bool, successMessage string, err error) {
 	buttonsJSON = strings.TrimSpace(c.PostForm("buttons_json"))
 	stepsJSON = strings.TrimSpace(c.PostForm("checkout_steps_json"))
 	successMessage = strings.TrimSpace(c.PostForm("checkout_success_message"))
 	if buttonsJSON == "" && existing != nil && existing.ButtonsJSON != "" {
 		buttonsJSON = existing.ButtonsJSON
 	}
-	if stepsJSON == "" && existing != nil && existing.CheckoutStepsJSON != "" {
-		stepsJSON = existing.CheckoutStepsJSON
+	target := models.Product{ProductType: productType, DetailsJSON: detailsJSON}
+	if stepsJSON == "" && existing != nil {
+		changed := productType != normalizeProductType(existing.ProductType) || services.PickupOnly(target) != services.PickupOnly(*existing)
+		if !changed || !services.UsesCheckoutPreset(*existing) {
+			stepsJSON = existing.CheckoutStepsJSON
+		}
 	}
 	if buttonsJSON == "" {
-		encoded, _ := json.Marshal(defaultProductButtons())
+		buttons := defaultProductButtons()
+		if existing == nil {
+			// New products answer questions until the owner explicitly opts into orders.
+			buttons = services.InquiryButtons()
+		}
+		encoded, _ := json.Marshal(buttons)
 		buttonsJSON = string(encoded)
 	}
 	if stepsJSON == "" {
-		productType := c.PostForm("product_type")
-		if strings.TrimSpace(productType) == "" && existing != nil {
-			productType = existing.ProductType
-		}
-		encoded, _ := json.Marshal(defaultCheckoutStepsForType(productType))
+		encoded, _ := json.Marshal(parseCheckoutSteps(target))
 		stepsJSON = string(encoded)
 	}
 	handoff = true
 	if raw := strings.TrimSpace(c.PostForm("checkout_handoff")); raw != "" {
 		if parsed, parseErr := strconv.ParseBool(raw); parseErr == nil {
 			handoff = parsed
+		} else {
+			err = fmt.Errorf("Pilihan pengalihan ke CS tidak valid")
+			return
 		}
 	} else if existing != nil {
 		handoff = existing.CheckoutHandoff
 	}
-	if successMessage == "" && existing != nil {
+	if _, sent := c.GetPostForm("checkout_success_message"); !sent && existing != nil {
 		successMessage = existing.CheckoutSuccessMessage
 	}
 	if configErr := validateProductConfig(buttonsJSON, stepsJSON); configErr != nil {

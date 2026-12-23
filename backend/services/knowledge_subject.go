@@ -1,13 +1,16 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
 import (
-	"gorm.io/gorm"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
+
 	"wa-assistant/backend/models"
+
+	"gorm.io/gorm"
 )
 
 // Product-page metadata narrows discovery; it never proves prices or other
@@ -42,45 +45,57 @@ func knowledgeSubject(k models.Knowledge) (string, []string) {
 // Corrections keep their simulation provenance while inheriting the product
 // identity of the reviewed source. Archived parent text is never answer evidence.
 func ResolveKnowledgeSubjects(db *gorm.DB, agentID uint, rows []models.Knowledge) error {
-	needed := false
+	// Each key is the next ancestor to inspect for one or more corrections.
+	// Looking up just these IDs avoids loading the entire agent's history
+	// for every index batch, including when only one correction changed.
+	pending := make(map[uint][]int)
 	for i := range rows {
 		rows[i].SubjectURL = ""
-		if rows[i].SupersedesID > 0 {
-			needed = true
+		row := &rows[i]
+		if row.AgentID == agentID && row.SupersedesID != 0 {
+			if subject, _ := knowledgeSubject(*row); subject == "" {
+				pending[row.SupersedesID] = append(pending[row.SupersedesID], i)
+			}
 		}
 	}
-	if !needed {
-		return nil
+	type ancestor struct {
+		subject string
+		parent  uint
 	}
-	var lineage []models.Knowledge
-	if err := db.Select("id", "agent_id", "source_url", "supersedes_id").Where("agent_id = ?", agentID).Find(&lineage).Error; err != nil {
-		return err
-	}
-	byID := map[uint]models.Knowledge{}
-	for _, row := range lineage {
-		byID[row.ID] = row
-	}
-	for i := range rows {
-		if id, _ := knowledgeSubject(rows[i]); id != "" {
-			continue
+	known := make(map[uint]ancestor)
+	// Preserve the 20-row limit including the original correction. Shared
+	// ancestors, missing rows and cycles all require at most one read per ID.
+	for depth := 1; depth < 20 && len(pending) > 0; depth++ {
+		ids := make([]uint, 0, len(pending))
+		for id := range pending {
+			if _, seen := known[id]; !seen {
+				known[id] = ancestor{}
+				ids = append(ids, id)
+			}
 		}
-		current := rows[i]
-		seen := map[uint]bool{}
-		for depth := 0; depth < 20 && current.AgentID == agentID; depth++ {
-			if id, _ := knowledgeSubject(current); id != "" {
-				rows[i].SubjectURL = id
-				break
+		for batch := range slices.Chunk(ids, 64) {
+			var parents []models.Knowledge
+			if err := db.Select("id", "source_url", "supersedes_id").
+				Where("agent_id = ? AND id IN ?", agentID, batch).Find(&parents).Error; err != nil {
+				return err
 			}
-			if current.SupersedesID == 0 || seen[current.SupersedesID] {
-				break
+			for _, parent := range parents {
+				subject, _ := knowledgeSubject(parent)
+				known[parent.ID] = ancestor{subject, parent.SupersedesID}
 			}
-			seen[current.SupersedesID] = true
-			parent, ok := byID[current.SupersedesID]
-			if !ok {
-				break
-			}
-			current = parent
 		}
+		next := make(map[uint][]int)
+		for id, indexes := range pending {
+			link := known[id]
+			if link.subject != "" {
+				for _, index := range indexes {
+					rows[index].SubjectURL = link.subject
+				}
+			} else if link.parent != 0 {
+				next[link.parent] = append(next[link.parent], indexes...)
+			}
+		}
+		pending = next
 	}
 	return nil
 }
@@ -223,4 +238,39 @@ func DifferentKnowledgeSubjects(a, b models.Knowledge) bool {
 	left, _ := knowledgeSubject(a)
 	right, _ := knowledgeSubject(b)
 	return left != "" && right != "" && left != right
+}
+
+// Preserve short labels such as XL, S and branch numbers. The normal query
+// tokenizer deliberately drops these for full-text relevance.
+func knowledgeQualifierTerms(text string) map[string]bool {
+	terms := map[string]bool{}
+	for _, term := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		term = normalizeKnowledgeToken(term)
+		if kwStopwords[term] || knowledgeAspectFillers[term] {
+			continue
+		}
+		switch term {
+		case "di", "ke", "ya", "apakah", "kapan", "mana", "berapa", "cabang", "lokasi", "wilayah", "area", "toko", "untuk", "mohon", "tolong", "general":
+			continue
+		}
+		terms[term] = true
+	}
+	return terms
+}
+
+func hasDistinctQualifier(a, b map[string]bool) bool {
+	for term := range a {
+		if !b[term] {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesKnowledgeScope(scope string, query map[string]bool) bool {
+	if scope == "" || scope == "general" {
+		return false
+	}
+	terms := knowledgeQualifierTerms(scope)
+	return len(terms) > 0 && !hasDistinctQualifier(terms, query)
 }

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -50,29 +50,18 @@ func resetAgentInboxData(agentID uint) (inboxResetResult, error) {
 		return result, err
 	}
 
+	var scheduled []string
+	if err := tx.Model(&models.InboxJob{}).Where("agent_id=? AND media_path <> ''", agentID).Pluck("media_path", &scheduled).Error; err != nil {
+		return rollback(err)
+	}
+	mediaPaths = append(mediaPaths, scheduled...)
 	deleted := tx.Where("agent_id = ?", agentID).Delete(&models.ChatHistory{})
 	if deleted.Error != nil {
 		return rollback(deleted.Error)
 	}
 	result.DeletedChats = deleted.RowsAffected
 
-	for _, model := range []any{
-		&models.InboxReadState{},
-		&models.Handoff{},
-		&models.ConversationMemory{},
-		&models.ConversationWork{},
-		&models.FollowUpTask{},
-		&models.FollowUpReminderReceipt{},
-		&models.FollowUpNotificationDelivery{},
-		&models.FollowUpNotificationSetting{},
-		&models.PinnedMessage{},
-		&models.AITurn{},
-		&models.FlowSession{},
-		&models.AIFormSession{},
-		&models.ProductCheckoutSession{},
-		&models.ChatLabel{},
-		&models.Label{},
-	} {
+	for _, model := range accountInboxModels() {
 		if err := tx.Where("agent_id = ?", agentID).Delete(model).Error; err != nil {
 			return rollback(err)
 		}

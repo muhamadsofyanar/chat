@@ -1,8 +1,12 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package models
 
-import "time"
+import (
+	"time"
+
+	"gorm.io/gorm"
+)
 
 // AIForm adalah alur pengumpulan data untuk layanan non-produk seperti booking,
 // pendaftaran, konsultasi, survey, atau lead qualification.
@@ -14,11 +18,13 @@ type AIForm struct {
 	Goal            string    `gorm:"type:text" json:"goal"`
 	IntentHintsJSON string    `gorm:"type:text" json:"intent_hints_json"`
 	StepsJSON       string    `gorm:"type:text" json:"steps_json"`
-	Enabled         bool      `gorm:"not null;default:true" json:"enabled"`
+	Enabled         bool      `gorm:"not null;default:false" json:"enabled"`
 	Handoff         bool      `gorm:"not null;default:true" json:"handoff"`
 	SuccessMessage  string    `gorm:"type:text" json:"success_message"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	// Confirmed submissions keep their foreign key and historical service name.
+	DeletedAt gorm.DeletedAt `json:"-"`
 }
 
 type AIFormSession struct {

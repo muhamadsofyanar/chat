@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -59,13 +59,14 @@ func collectProductCheckoutConversation(session models.ProductCheckoutSession, p
 }
 
 func applyProductCheckoutExtraction(session models.ProductCheckoutSession, product models.Product, extraction services.ServiceExtraction) productInteractionResult {
+	prior := session
 	steps := parseCheckoutSteps(product)
 	data := map[string]string{}
 	_ = json.Unmarshal([]byte(session.DataJSON), &data)
 	updated := map[string]bool{}
 	for _, step := range steps {
 		if proposal, ok := extraction.Fields[step.Key]; ok {
-			if value, valid := checkoutAnswerValue(step, proposal.Value, "", session.ID); valid {
+			if value, valid := checkoutAnswerValue(step, proposal.Value); valid {
 				data[step.Key], data["_source_"+step.Key] = value, proposal.Evidence
 				updated[step.Key] = true
 				setConversationFieldCompleteness(data, step.Key, extraction)
@@ -85,9 +86,8 @@ func applyProductCheckoutExtraction(session models.ProductCheckoutSession, produ
 	}
 	raw, _ := json.Marshal(data)
 	session.DataJSON = string(raw)
-	session.ExpiresAt = time.Now().Add(checkoutSessionTTL)
-	if err := database.DB.Model(&session).Updates(map[string]any{"step_index": session.StepIndex, "status": session.Status, "data_json": session.DataJSON, "expires_at": session.ExpiresAt}).Error; err != nil {
-		return productInteractionResult{handled: true, reply: "Data pesanan sementara belum berhasil dicatat. Boleh coba lagi sebentar?"}
+	if !saveCheckoutDraft(prior, &session, product) {
+		return staleCheckout()
 	}
 	if extraction.Handoff {
 		if extraction.Question != "" {

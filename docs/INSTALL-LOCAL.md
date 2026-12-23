@@ -1,59 +1,27 @@
-# Instalasi ChatLoop v1.11.0
+# Instalasi dengan MySQL atau MariaDB sendiri
 
-Panduan instalasi baru untuk macOS, Windows, dan Linux.
+Gunakan Node.js LTS minimal 22.12, npm, Go 1.26.11, dan satu database kosong khusus ChatLoop. Siapkan akun database dengan izin untuk database tersebut dan kode lisensi dari akun member.
 
-Untuk Windows x64 dengan database lokal otomatis, gunakan
-[panduan source Windows dengan npm start](INSTALL-WINDOWS-SOURCE.md).
-Langkah di bawah untuk instalasi dengan MySQL yang Anda kelola sendiri.
+## Siapkan aplikasi
 
-## Persiapan
-
-- Go sesuai `go.mod` (minimal 1.26.0; toolchain 1.26.8).
-- Node.js minimal 22.12 dan npm.
-- MySQL Server 8.x, database `db_wa_blast`, dan pengguna database yang memiliki izin pada database tersebut.
-- Lisensi dari member area NgertiKode.
-
-Ekstrak ZIP ke folder baru. Buka terminal pada folder yang berisi `package.json`
-dan `go.mod`.
-
-## Konfigurasi dan jalankan
+Di folder yang berisi `package.json`, jalankan kedua perintah berikut.
 
 ```sh
 npm run setup:env
 npm run setup
 ```
 
-Perintah pertama membuat `.env` dengan JWT dan password admin acak yang unik.
-Nilainya tidak dicetak ke terminal. Buka `.env`, lalu sesuaikan `DB_HOST`,
-`DB_PORT`, `DB_USER`, `DB_PASS`, dan `DB_NAME` dengan MySQL Anda. Isi `LICENSE_KEY`
-dari member area atau pertahankan nilai yang sudah diberikan LMS.
+Buka file `.env` yang baru dibuat. Isi `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` dan `DB_PASS` sesuai database Anda. Masukkan lisensi pada `LICENSE_KEY`. Pertahankan `JWT_SECRET` dan `SUPERADMIN_PASSWORD` acak yang dibuat untuk instalasi Anda.
 
-Pertahankan `JWT_SECRET` dan `SUPERADMIN_PASSWORD` yang dibuat setup. Paket master
-berisi template kosong; setup tidak menerbitkan lisensi. Jika `.env` sudah ada,
-setup mempertahankannya dan melaporkan nama field yang belum valid.
+## Jalankan
 
 ```sh
-npm run dev
+npm run build
+go run ./backend
 ```
 
-- Dashboard: http://127.0.0.1:5173.
-- Backend: http://127.0.0.1:3030.
-- Username awal mengikuti `SUPERADMIN_USERNAME`, umumnya `superadmin`.
-- Password awal adalah `SUPERADMIN_PASSWORD` pada `.env` milik instalasi Anda.
+Buka http://127.0.0.1:3030/app dan masuk dengan `SUPERADMIN_USERNAME` serta `SUPERADMIN_PASSWORD` pada `.env`. Sambungkan WhatsApp dari dashboard. Biarkan terminal terbuka. Tekan Ctrl+C untuk berhenti.
 
-Sambungkan nomor WhatsApp dari aplikasi. Isi key AI melalui **Pengaturan AI**;
-lihat [pengaturan pengetahuan](AI-KNOWLEDGE.md). Proses aplikasi harus tetap
-berjalan agar jadwal dan balasan otomatis dapat diproses.
+Untuk membuka kembali, jalankan `go run ./backend` dari folder yang sama. Jika Anda mengubah tampilan, jalankan `npm run build` sebelum membuka kembali.
 
-## Jika belum dapat berjalan
-
-- Pastikan MySQL aktif dan nama database serta kredensial sudah sesuai.
-- Jika port 3030 atau 5173 sedang digunakan, hentikan instance development lama.
-- Jika lisensi ditolak, periksa lisensi melalui member area. Pertahankan identitas
-  mesin instalasi; jangan mengubah verifikasi lisensi.
-- Chrome/Chromium dapat diperlukan untuk crawler halaman yang memakai JavaScript.
-
-Untuk instalasi yang sudah berisi data, ikuti [panduan pembaruan](UPDATE-v1.11.0.md).
-Simpan `.env`, backup, database, dan sesi WhatsApp secara privat.
-
-<!-- NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3 -->
+<!-- NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d -->

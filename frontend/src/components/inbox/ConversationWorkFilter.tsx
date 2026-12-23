@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from "react";
 import {
@@ -44,13 +44,14 @@ export default function ConversationWorkFilter({
   const [error, setError] = useState("");
   return (
     <>
-      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mt: 1.5 }}>
+      <Stack direction="row" spacing={0} sx={{ alignItems: "center", width: "100%", minWidth: 0, "& .MuiSelect-select": { fontSize: 12, py: "8px" }, "& .MuiIconButton-root": { p: 0.5 } }}>
         <FormControl fullWidth size="small">
           <InputLabel id="work-filter-label">Penanganan chat</InputLabel>
           <Select
             labelId="work-filter-label"
             label="Penanganan chat"
             value={value}
+            renderValue={value => ({ all: "Semua chat", mine: "Chat saya", unassigned: "Belum ditangani", overdue: "Terlambat", resolved: "Selesai" }[value])}
             onChange={(e) => onChange(e.target.value as WorkFilter)}
           >
             {(
@@ -120,8 +121,7 @@ export default function ConversationWorkFilter({
             color="text.secondary"
             sx={{ display: "block", mt: 2 }}
           >
-            Dihitung 24 jam sejak pesan diterima aplikasi. Berlaku untuk antrean
-            baru; transfer CS tidak mengulang hitungan.
+            Dihitung sejak pesan masuk. Berlaku untuk antrean baru.
           </Typography>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>

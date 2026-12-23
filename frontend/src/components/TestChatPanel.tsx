@@ -1,6 +1,7 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { useEffect, useRef, useState } from 'react';
+import WorkspaceIllustration from "./common/WorkspaceIllustration";
+import { useState } from 'react';
 import {
   Alert, Avatar, Box, Button, Card, CardContent, Chip, CircularProgress, IconButton,
   Stack, TextField, Tooltip, Typography,
@@ -10,32 +11,16 @@ import SmartToyIcon from '@mui/icons-material/SmartToyOutlined';
 import PersonIcon from '@mui/icons-material/Person';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import ScienceIcon from '@mui/icons-material/ScienceOutlined';
-import { useTestChat, type ChatImageReference, type ServiceSimulation, type TestChatResponse } from '../hooks';
+import { useProducts, type TestChatResponse } from '../hooks';
 import type { Agent, KnowledgeItem } from '../types';
 import { responseModeLabel } from './responseStyles';
 import PageHeader from './PageHeader';
 import SimulationDiagnostics from './SimulationDiagnostics';
-import { newSimulationID } from './simulationLog';
+import { useSimulationChat, type Msg } from './useSimulationChat';
+import { productHasInformation, productQuestion } from './products/productConfig';
 import WhatsAppText from './inbox/WhatsAppText';
 import SimulationCorrectionDialog from './SimulationCorrectionDialog';
 import EditNoteIcon from '@mui/icons-material/EditNoteOutlined';
-
-type Msg = {
-  role: 'user' | 'bot';
-  text: string;
-  image_url?: string;
-  image?: ChatImageReference;
-  escalate?: boolean;
-  model?: string;
-  tool_names?: string;
-  tool_calls?: number;
-  handoff_reason?: string;
-  error?: boolean;
-  diagnostics?: TestChatResponse;
-  turnId?: string;
-  logSaved?: boolean;
-  question?: string;
-};
 
 const STARTER_PROMPTS = [
   'Produk atau layanan apa saja yang tersedia?',
@@ -49,81 +34,20 @@ const STARTER_PROMPTS = [
 const isSocialReply = (d?: TestChatResponse) =>
   d?.answer_kind === 'social' || d?.response_preference_source === 'greeting';
 
-export default function TestChatPanel({ agentId, agent, knowledge = [], hasUnsavedSettings, onSettings, onKnowledge }: {
-  agentId: number; agent?: Agent; knowledge?: KnowledgeItem[]; hasUnsavedSettings?: boolean; onSettings?: () => void; onKnowledge?: () => void;
+export default function TestChatPanel({ agentId, agent, knowledge = [], showProducts, hasUnsavedSettings, onSettings, onKnowledge }: {
+  agentId: number; agent?: Agent; knowledge?: KnowledgeItem[]; showProducts?: boolean; hasUnsavedSettings?: boolean; onSettings?: () => void; onKnowledge?: () => void;
 }) {
-  const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [input, setInput] = useState('');
-  const [serviceSession, setServiceSession] = useState<ServiceSimulation | null>(null);
-  const [handoffPaused, setHandoffPaused] = useState(false);
-  const [sessionId, setSessionId] = useState(newSimulationID);
-  const [pendingTurnId, setPendingTurnId] = useState<string>();
   const [correction, setCorrection] = useState<Msg>();
-  const [learningNotice, setLearningNotice] = useState('');
-  const [retestQuestion, setRetestQuestion] = useState('');
-  const testChat = useTestChat(agentId);
-  const messagesBoxRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    const messagesBox = messagesBoxRef.current;
-    if (!messagesBox) return;
-    messagesBox.scrollTo({
-      top: messagesBox.scrollHeight,
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-    });
-  }, [msgs, testChat.isPending]);
-
-  const send = async (preset?: string, fresh = false) => {
-    const text = (preset ?? input).trim();
-    if (!text || testChat.isPending || (handoffPaused && !fresh)) return;
-
-    const history = fresh ? [] : msgs.filter(message => !message.error).map(message => ({ role: message.role, text: message.text, image: message.image }));
-    const nextSessionId = fresh ? newSimulationID() : sessionId;
-    if (fresh) { setSessionId(nextSessionId); setServiceSession(null); setHandoffPaused(false); setLearningNotice(''); setRetestQuestion(''); }
-    const turnId = newSimulationID();
-    setPendingTurnId(turnId);
-    setMsgs(current => [...(fresh ? [] : current), { role: 'user', text }]);
-    setInput('');
-
-    try {
-      const response = await testChat.mutateAsync({ turn_id: turnId, session_id: nextSessionId, message: text, history, service_session: fresh ? null : serviceSession });
-      setHandoffPaused(response.escalate);
-      setServiceSession(response.service_session || null);
-      setMsgs(current => [...current, {
-        role: 'bot',
-        question: text,
-        text: response.reply,
-        image_url: response.image_url,
-        image: response.image,
-        escalate: response.escalate,
-        model: response.model,
-        diagnostics: response,
-        turnId: response.turn_id || turnId, logSaved: response.log_saved,
-        tool_names: response.tool_names, tool_calls: response.tool_calls, handoff_reason: response.handoff_reason,
-      }]);
-    } catch (error) {
-      const detail = (error as { response?: { data?: { error?: string; turn_id?: string; log_saved?: boolean } } }).response?.data;
-      setMsgs(current => [...current, {
-        role: 'bot',
-        text: detail?.error || 'Simulasi belum berhasil dijalankan. Periksa konfigurasi AI, lalu coba lagi.',
-        turnId: detail?.turn_id || turnId, logSaved: detail?.log_saved,
-        error: true,
-      }]);
-    } finally {
-      setPendingTurnId(undefined);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  };
-
-  const reset = () => {
-    setMsgs([]);
-    setServiceSession(null);
-    setHandoffPaused(false);
-    setInput('');
-    setSessionId(newSimulationID());
-    window.setTimeout(() => inputRef.current?.focus(), 0);
-  };
+  const { msgs, input, setInput, handoffPaused, setHandoffPaused, pendingTurnId,
+    learningNotice, setLearningNotice, retestQuestion, setRetestQuestion,
+    testChat, messagesBoxRef, inputRef, send, reset } = useSimulationChat(agentId);
+  const catalog = useProducts(agentId, !!showProducts);
+  const products = showProducts && Array.isArray(catalog.data) ? catalog.data.filter(productHasInformation) : [];
+  const prompts = [
+    ...products.slice(0, knowledge.length ? 1 : 2).map(productQuestion),
+    ...knowledge.slice(0, products.length ? 1 : 2).map(k => k.question),
+    ...(knowledge.length || products.length ? ['Pesanan saya bermasalah, bisa bantu?', 'Saya ingin bicara dengan CS manusia.'] : STARTER_PROMPTS),
+  ];
 
   return (
     <Box
@@ -144,11 +68,11 @@ export default function TestChatPanel({ agentId, agent, knowledge = [], hasUnsav
       />
 
       <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ gap: 1, mb: 1.5, alignItems: { sm: 'center' }, flexShrink: 0 }}>
-        <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>Agentic AI otomatis · {responseModeLabel(agent?.response_length)} · {knowledge.length} pengetahuan terbit</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>Agentic AI otomatis · {responseModeLabel(agent?.response_length)} · {products.length > 0 && products.length + ' produk · '}{knowledge.length} pengetahuan terbit</Typography>
         <Stack direction="row" spacing={1}><Button size="small" variant="outlined" onClick={onSettings}>Atur gaya</Button><Button size="small" variant="outlined" onClick={onKnowledge}>Buka pengetahuan</Button></Stack>
       </Stack>
       {learningNotice && <Alert severity="success" onClose={() => { setLearningNotice(''); setRetestQuestion(''); }} action={retestQuestion ? <Button color="inherit" disabled={testChat.isPending} onClick={() => { void send(retestQuestion, true); }}>Uji ulang koreksi</Button> : undefined} sx={{ mb: 1.5, flexShrink: 0 }}>{learningNotice}</Alert>}
-      {hasUnsavedSettings && <Alert severity="warning" sx={{ mb: 1.5 }}>Ada pengaturan yang belum disimpan. Simulasi menggunakan versi tersimpan; simpan melalui Atur gaya sebelum menguji perubahan.</Alert>}
+      {hasUnsavedSettings && <Alert severity="warning" sx={{ mb: 1.5 }}>Ada pengaturan yang belum disimpan. Simpan melalui Atur gaya untuk menguji perubahan.</Alert>}
       <Card data-testid="simulation-chat-card" sx={{ flex: 1, minHeight: 0, width: '100%', borderRadius: '8px', overflow: 'hidden', border: '1px solid', borderColor: 'divider', boxShadow: '0 1px 3px rgba(25, 45, 30, .05)' }}>
         <CardContent sx={{ p: '0 !important', height: '100%', display: 'flex', flexDirection: 'column' }}>
           <Stack
@@ -223,15 +147,13 @@ export default function TestChatPanel({ agentId, agent, knowledge = [], hasUnsav
                 }}
               >
                 <Box sx={{ maxWidth: 600, width: '100%' }}>
-                  <Avatar sx={{ width: 48, height: 48, mx: 'auto', mb: 1.5, bgcolor: 'action.selected', color: 'primary.main' }}>
-                    <SmartToyIcon />
-                  </Avatar>
+                  <WorkspaceIllustration kind="automation" size={154} />
                   <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>Coba layaknya pelanggan sedang chat</Typography>
                   <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
                     Tanyakan produk, lanjutkan pertanyaan, atau coba sampaikan keluhan. Jawaban memakai pengetahuan asisten ini.
                   </Typography>
                   <Stack sx={{ gap: .75, textAlign: 'left', mt: 2 }}>
-                    {[...knowledge.slice(0, 2).map(k => k.question), ...(knowledge.length ? ['Pesanan saya bermasalah, bisa bantu?', 'Saya ingin bicara dengan CS manusia.'] : STARTER_PROMPTS)].map((prompt, index) => (
+                    {prompts.map((prompt, index) => (
                       <Button
                         key={`${index}-${prompt}`}
                         variant="outlined"

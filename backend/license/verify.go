@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package license
 
@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -138,7 +137,6 @@ func verifyCurrentLicense() bool {
 		if callErr == nil {
 			lease, verifyErr := verifyLease(envelope, req, time.Now(), true)
 			if verifyErr != nil {
-				log.Print("[license] signed lease validation failed")
 				status, callErr = StatusInvalidSignature, verifyErr
 			} else {
 				state.Lease = envelope
@@ -222,9 +220,7 @@ func callVerifyAPI(req ChatLoopLicenseRequest) (SignedChatLoopLease, string, err
 		return SignedChatLoopLease{}, StatusNetworkError, err
 	}
 	defer response.Body.Close()
-	log.Printf("[license] verification HTTP status=%d", response.StatusCode)
 	if response.StatusCode != http.StatusOK {
-		logVerifyFailure(response)
 		return SignedChatLoopLease{}, statusFromHTTP(response.StatusCode), fmt.Errorf("HTTP %d", response.StatusCode)
 	}
 	var wrapper successWrapper
@@ -236,32 +232,6 @@ func callVerifyAPI(req ChatLoopLicenseRequest) (SignedChatLoopLease, string, err
 		return SignedChatLoopLease{}, StatusInvalidSignature, errors.New("invalid license envelope")
 	}
 	return *wrapper.Data, "", nil
-}
-
-// Diagnostics only: never log raw server bodies, request proofs or credentials.
-func logVerifyFailure(response *http.Response) {
-	var failure struct {
-		Message string `json:"message"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32768)).Decode(&failure); err != nil {
-		log.Print("[license] error response is not readable JSON")
-		return
-	}
-	message := strings.ToLower(failure.Message)
-	category := "unclassified_vendor_message"
-	switch {
-	case strings.Contains(message, "signer") || strings.Contains(message, "signing"):
-		category = "vendor_signing_service"
-	case strings.Contains(message, "device proof") || strings.Contains(message, "device clock"):
-		category = "device_proof_or_clock"
-	case strings.Contains(message, "maintenance") || strings.Contains(message, "unavailable"):
-		category = "service_unavailable"
-	case strings.Contains(message, "database"):
-		category = "vendor_database"
-	case strings.Contains(message, "rate limit"):
-		category = "rate_limit"
-	}
-	log.Printf("[license] vendor response category=%s", category)
 }
 
 func verifyLease(envelope SignedChatLoopLease, req ChatLoopLicenseRequest, now time.Time, fresh bool) (ChatLoopLease, error) {
@@ -341,7 +311,6 @@ func setVerificationState(valid bool, status, message, packageType string) {
 	defer stateMu.Unlock()
 	VerifyResult, VerifyStatus, VerifyMessage, VerifyPackageType = valid, status, message, packageType
 	if !valid {
-		log.Printf("[license] verification failed: status=%q", status)
 		activeLeaseSignature = ""
 		monotonicLeaseDeadline = time.Time{}
 		nextOnlineCheck = time.Time{}

@@ -13,7 +13,7 @@ Allowed Devices: 5 Devices
 Updates Until: 2027-06-08
 Support Until: 2027-06-08
 Digital Fingerprint: 41adfd56a28dbcdac82c393844b8261e985aa8b74489a5f4ec2cc6c3763d1dbe
-Source Receipt: NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+Source Receipt: NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 ```
 
 Source code tidak boleh dijual ulang, dibagikan, dipublikasikan, atau dipindahkan kepada

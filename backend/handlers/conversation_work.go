@@ -1,8 +1,9 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,32 +17,22 @@ import (
 	"wa-assistant/backend/services"
 )
 
-type conversationOperator struct {
-	ID   uint   `json:"id"`
-	Name string `json:"name"`
-}
-
-func eligibleConversationOperators(tx *gorm.DB, agent models.Agent) ([]conversationOperator, error) {
-	users := []conversationOperator{}
-	err := tx.Model(&models.User{}).Select("users.id, users.name").
+// Only check the signed-in user and owners of existing work on this number.
+func conversationUsers(tx *gorm.DB, agent models.Agent) *gorm.DB {
+	return tx.Model(&models.User{}).
 		Where("users.active = ?", true).
-		Where("(users.tenant_id = ? AND (users.role IN ? OR EXISTS (SELECT 1 FROM user_agent_assignments uaa WHERE uaa.user_id = users.id AND uaa.tenant_id = ? AND uaa.agent_id = ?))) OR (users.is_super_admin = ? AND users.tenant_id IS NULL)", agent.TenantID, []string{"admin", "owner"}, agent.TenantID, agent.ID, true).
-		Order("users.name ASC, users.id ASC").Find(&users).Error
-	return users, err
+		Where("(users.tenant_id = ? AND (users.role IN ? OR EXISTS (SELECT 1 FROM user_agent_assignments uaa WHERE uaa.user_id = users.id AND uaa.tenant_id = ? AND uaa.agent_id = ?))) OR (users.is_super_admin = ? AND users.tenant_id IS NULL)", agent.TenantID, []string{"admin", "owner"}, agent.TenantID, agent.ID, true)
 }
 
 func effectiveConversationOwner(tx *gorm.DB, agent models.Agent, work models.ConversationWork) uint {
 	if work.AssignedUserID == 0 {
 		return 0
 	}
-	users, err := eligibleConversationOperators(tx, agent)
-	if err != nil {
+	var count int64
+	err := conversationUsers(tx, agent).Where("users.id=?", work.AssignedUserID).Count(&count).Error
+	// Fail closed if access cannot be verified. A database error must not release an active conversation.
+	if err != nil || count > 0 {
 		return work.AssignedUserID
-	} // fail closed for mutations
-	for _, user := range users {
-		if user.ID == work.AssignedUserID {
-			return user.ID
-		}
 	}
 	return 0
 }
@@ -55,15 +46,6 @@ func ListConversationWork(c *gin.Context) {
 	if database.DB.First(&agent, id).Error != nil {
 		c.JSON(404, gin.H{"error": "Nomor tidak ditemukan"})
 		return
-	}
-	users, err := eligibleConversationOperators(database.DB, agent)
-	if err != nil {
-		c.JSON(500, gin.H{"error": "Daftar CS belum bisa dimuat"})
-		return
-	}
-	names := map[uint]string{}
-	for _, user := range users {
-		names[user.ID] = user.Name
 	}
 	rows := []models.ConversationWork{}
 	if err := database.DB.Where("agent_id = ?", id).Find(&rows).Error; err != nil {
@@ -86,6 +68,30 @@ func ListConversationWork(c *gin.Context) {
 			rows = append(rows, models.ConversationWork{AgentID: id, Sender: handoff.Sender, AssignedUserID: handoff.AssignedUserID, Status: "open", WaitingSince: &handoff.CreatedAt})
 		}
 	}
+	ownerIDs := map[uint]bool{}
+	for _, row := range rows {
+		if row.AssignedUserID != 0 {
+			ownerIDs[row.AssignedUserID] = true
+		}
+	}
+	names := map[uint]string{}
+	if len(ownerIDs) > 0 {
+		ids := make([]uint, 0, len(ownerIDs))
+		for uid := range ownerIDs {
+			ids = append(ids, uid)
+		}
+		var owners []struct {
+			ID   uint
+			Name string
+		}
+		if err := conversationUsers(database.DB, agent).Select("users.id", "users.name").Where("users.id IN ?", ids).Find(&owners).Error; err != nil {
+			c.JSON(500, gin.H{"error": "Penanggung jawab belum bisa dimuat"})
+			return
+		}
+		for _, owner := range owners {
+			names[owner.ID] = owner.Name
+		}
+	}
 	out := make([]gin.H, 0, len(rows))
 	now := time.Now()
 	for _, row := range rows {
@@ -95,7 +101,7 @@ func ListConversationWork(c *gin.Context) {
 		}
 		out = append(out, gin.H{"sender": row.Sender, "assigned_user_id": owner, "assigned_name": names[owner], "status": row.Status, "waiting_since": row.WaitingSince, "due_at": row.DueAt, "overdue": row.Status == "open" && row.WaitingSince != nil && row.DueAt != nil && row.DueAt.Before(now), "version": row.Version})
 	}
-	c.JSON(200, gin.H{"data": out, "operators": users, "current_user_id": currentUserID(c), "can_manage": isTenantAdmin(c), "sla_minutes": agent.ResponseSLAMinutes})
+	c.JSON(200, gin.H{"data": out, "current_user_id": currentUserID(c), "can_manage": isTenantAdmin(c), "sla_minutes": agent.ResponseSLAMinutes})
 }
 
 func UpdateConversationSLA(c *gin.Context) {
@@ -149,7 +155,7 @@ func withConversationWork(agentID uint, sender string, fn func(*gorm.DB, models.
 	})
 }
 
-func conversationAction(tx *gorm.DB, agent models.Agent, work *models.ConversationWork, userID, target uint, action string, admin bool) error {
+func conversationAction(tx *gorm.DB, agent models.Agent, work *models.ConversationWork, userID uint, action string, admin bool) error {
 	owner := effectiveConversationOwner(tx, agent, *work)
 	// Handoffs created before this feature retain their existing owner.
 	var handoff models.Handoff
@@ -159,18 +165,22 @@ func conversationAction(tx *gorm.DB, agent models.Agent, work *models.Conversati
 	if owner == 0 && handoff.AssignedUserID != 0 {
 		owner = effectiveConversationOwner(tx, agent, models.ConversationWork{AssignedUserID: handoff.AssignedUserID})
 	}
-	if owner != 0 && owner != userID && !(admin && (action == "transfer" || action == "resolve")) {
-		return errors.New("Percakapan sedang ditangani CS lain. Minta transfer sebelum membalas.")
+	if owner != 0 && owner != userID && !(admin && action == "resolve") {
+		return errors.New("Percakapan sedang ditangani CS lain.")
 	}
 	switch action {
 	case "claim":
-		target = userID
-	case "transfer":
-		if owner == 0 && !admin {
-			return errors.New("Ambil chat terlebih dahulu sebelum mentransfer")
+		if userID == 0 {
+			return errors.New("Pengguna tidak valid")
 		}
-		if target == owner {
-			return errors.New("Pilih CS lain atau kembalikan chat yang sedang ditangani ke antrean")
+		if owner != userID {
+			var allowed int64
+			if err := conversationUsers(tx, agent).Where("users.id = ?", userID).Count(&allowed).Error; err != nil {
+				return err
+			}
+			if allowed == 0 {
+				return errors.New("Anda tidak memiliki akses ke nomor ini")
+			}
 		}
 	case "resolve":
 		work.Status = "resolved"
@@ -179,6 +189,9 @@ func conversationAction(tx *gorm.DB, agent models.Agent, work *models.Conversati
 		work.DueAt = nil
 		now := time.Now()
 		work.ResolvedAt = &now
+		if err := cancelPendingAIReplies(tx, agent.ID, work.Sender); err != nil {
+			return err
+		}
 		if err := tx.Where("agent_id = ? AND sender = ?", agent.ID, work.Sender).Delete(&models.Handoff{}).Error; err != nil {
 			return err
 		}
@@ -186,28 +199,11 @@ func conversationAction(tx *gorm.DB, agent models.Agent, work *models.Conversati
 	default:
 		return errors.New("Tindakan tidak valid")
 	}
-	if target != 0 {
-		operators, err := eligibleConversationOperators(tx, agent)
-		if err != nil {
-			return err
-		}
-		valid := false
-		for _, operator := range operators {
-			valid = valid || operator.ID == target
-		}
-		if !valid {
-			return errors.New("CS tujuan tidak aktif atau tidak memiliki akses ke nomor ini")
-		}
-	}
-	work.AssignedUserID = target
+	work.AssignedUserID = userID
 	work.Status = "open"
 	work.ResolvedAt = nil
 	if handoff.ID != 0 {
-		status := "waiting"
-		if target != 0 {
-			status = "handling"
-		}
-		return tx.Model(&handoff).Updates(map[string]any{"assigned_user_id": target, "status": status, "claimed_at": time.Now()}).Error
+		return tx.Model(&handoff).Updates(map[string]any{"assigned_user_id": userID, "status": "handling", "claimed_at": time.Now()}).Error
 	}
 	return nil
 }
@@ -223,12 +219,15 @@ func ChangeConversationWork(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Action         string `json:"action"`
-		AssignedUserID uint   `json:"assigned_user_id"`
-		Version        uint   `json:"version"`
+		Sender  string `json:"sender"`
+		Action  string `json:"action"`
+		Version uint   `json:"version"`
 	}
-	if c.ShouldBindJSON(&req) != nil {
-		c.JSON(400, gin.H{"error": "Data penugasan tidak valid"})
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&req) != nil || (req.Sender != "" && services.NormalizePhone(req.Sender) != sender) ||
+		(req.Action != "claim" && req.Action != "resolve") {
+		c.JSON(400, gin.H{"error": "Tindakan penanganan chat tidak valid"})
 		return
 	}
 	var count int64
@@ -240,13 +239,13 @@ func ChangeConversationWork(c *gin.Context) {
 		if work.Version != req.Version {
 			return errors.New("Penugasan berubah. Muat ulang sebelum melanjutkan.")
 		}
-		return conversationAction(tx, agent, work, currentUserID(c), req.AssignedUserID, req.Action, isTenantAdmin(c))
+		return conversationAction(tx, agent, work, currentUserID(c), req.Action, isTenantAdmin(c))
 	})
 	if err != nil {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return
 	}
-	logCSActivity(c, id, sender, "conversation_"+req.Action, fmt.Sprintf("CS %d", req.AssignedUserID))
+	logCSActivity(c, id, sender, "conversation_"+req.Action, fmt.Sprintf("CS %d", currentUserID(c)))
 	publishInboxEvent(id, sender, "assignment")
 	c.JSON(200, gin.H{"ok": true})
 }
@@ -256,7 +255,7 @@ func claimConversationForReply(c *gin.Context, id uint, sender string) bool {
 		return true
 	}
 	err := withConversationWork(id, sender, func(tx *gorm.DB, agent models.Agent, work *models.ConversationWork) error {
-		return conversationAction(tx, agent, work, currentUserID(c), 0, "claim", isTenantAdmin(c))
+		return conversationAction(tx, agent, work, currentUserID(c), "claim", isTenantAdmin(c))
 	})
 	if err != nil {
 		c.JSON(409, gin.H{"error": err.Error()})

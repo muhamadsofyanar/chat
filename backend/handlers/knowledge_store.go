@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"gorm.io/gorm"
 
 	"wa-assistant/backend/database"
 	"wa-assistant/backend/models"
@@ -73,12 +75,15 @@ func (u *knowledgeUpserter) save(question, answer, tags, source, sourceURL strin
 		item.SupersedesID = existing.ID
 		item.Scope = existing.Scope
 	}
-	// Select ensures GORM's default:true cannot turn a draft active.
-	if err := database.DB.Select("*").Create(&item).Error; err != nil {
+	// GORM applies the default active flag on create. Keep the draft private
+	// and the duplicate index unchanged if either write fails.
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Select("*").Create(&item).Error; err != nil {
+			return err
+		}
+		return tx.Model(&item).Update("active", false).Error
+	}); err != nil {
 		return models.Knowledge{}, false, fmt.Errorf("simpan draft: %w", err)
-	}
-	if err := database.DB.Model(&item).Update("active", false).Error; err != nil {
-		return models.Knowledge{}, false, err
 	}
 	item.Active = false
 	u.byQuestion[key] = &item
@@ -169,22 +174,16 @@ func knowledgeQuestionTokens(value string) []string {
 	return out
 }
 
+// Keep case, symbols, decimal separators and URLs intact. An identical
+// search token set is not enough to establish that two facts are equivalent.
 func normalizedKnowledgeAnswer(value string) string {
-	parts := strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-	})
-	return strings.Join(parts, " ")
+	return strings.TrimRight(strings.Join(strings.Fields(value), " "), ".!")
 }
 
 func knowledgeLooksDuplicate(leftQuestion, leftAnswer, rightQuestion, rightAnswer string) bool {
 	leftTokens := knowledgeQuestionTokens(leftQuestion)
 	rightTokens := knowledgeQuestionTokens(rightQuestion)
 	if len(leftTokens) > 0 && strings.Join(leftTokens, " ") == strings.Join(rightTokens, " ") {
-		return true
-	}
-	leftAnswerKey := normalizedKnowledgeAnswer(leftAnswer)
-	rightAnswerKey := normalizedKnowledgeAnswer(rightAnswer)
-	if leftAnswerKey != "" && leftAnswerKey == rightAnswerKey {
 		return true
 	}
 	if len(leftTokens) == 0 || len(rightTokens) == 0 {
@@ -200,7 +199,24 @@ func knowledgeLooksDuplicate(leftQuestion, leftAnswer, rightQuestion, rightAnswe
 			intersection++
 		}
 	}
-	union := len(leftTokens) + len(rightTokens) - intersection
+	// A full, identical availability statement can cover generic questions
+	// about hours. A price, link, yes/no or shared paragraph cannot identify a
+	// product, branch or option. Distinct qualifiers must remain reviewable.
+	if normalizedKnowledgeAnswer(leftAnswer) == normalizedKnowledgeAnswer(rightAnswer) && len(strings.Fields(leftAnswer)) >= 5 {
+		genericHours := func(words []string) bool {
+			for _, word := range words {
+				switch word {
+				case "jam", "kapan", "buka", "tutup", "toko", "operasional", "customer", "service", "cs", "tersedia", "layanan":
+				default:
+					return false
+				}
+			}
+			return true
+		}
+		if genericHours(leftTokens) && genericHours(rightTokens) {
+			return true
+		}
+	}
 	// Izinkan variasi yang hanya menambahkan kata generik, mis. "cara pesan"
 	// dibanding "cara pesan produk", tetapi jangan gabungkan nama produk berbeda.
 	if intersection >= 2 && intersection == minKnowledgeInt(len(leftTokens), len(rightTokens)) {
@@ -218,7 +234,7 @@ func knowledgeLooksDuplicate(leftQuestion, leftAnswer, rightQuestion, rightAnswe
 			return true
 		}
 	}
-	return len(leftTokens) >= 3 && len(rightTokens) >= 3 && intersection >= 3 && union > 0 && float64(intersection)/float64(union) >= 0.8
+	return false
 }
 
 func containsKnowledgeToken(tokens []string, wanted string) bool {

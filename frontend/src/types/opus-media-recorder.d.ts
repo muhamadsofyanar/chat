@@ -1,4 +1,4 @@
-declare module 'opus-media-recorder' {
+declare module 'opus-media-recorder/OpusMediaRecorder.umd.js' {
   const OpusMediaRecorder: new (
     stream: MediaStream,
     options: { mimeType: string },

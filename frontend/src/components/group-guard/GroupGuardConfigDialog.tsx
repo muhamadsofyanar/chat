@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import {
@@ -294,7 +294,6 @@ function ConfigEditor({ agentId, group, initialForm, fullScreen, onClose }: {
                     placeholder={'6281234567890\n6289876543210'}
                     helperText="Gunakan format nomor WhatsApp. Pisahkan dengan baris baru atau koma."
                   />
-                  <TextField fullWidth size="small" sx={{mt: 2}} label="Domain yang diizinkan" value={form.allow_domains ?? ""} disabled={!form.enabled} multiline onChange={event => set({allow_domains: event.target.value})} helperText="Contoh: sekolah.id. Pisahkan dengan koma atau baris baru. Aturan spam lain tetap berlaku."/>
                 </RuleSection>
               </Paper>
             </Stack>

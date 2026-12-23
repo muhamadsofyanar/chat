@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -80,11 +80,12 @@ func AnalyzeCustomerImage(agentID uint, persona, tone, caption, instruction, mim
 		query = "pelanggan mengirim gambar untuk diperiksa"
 	}
 
+	search := retrievalQuery{text: query}
 	var knowledge strings.Builder
-	if productContext, _ := productKnowledgeContext(agentID, query); productContext != "" {
+	if productContext, _ := search.productContext(agentID); productContext != "" {
 		knowledge.WriteString(productContext)
 	}
-	if relevant, _, _ := searchKnowledge(agentID, query); len(relevant) > 0 {
+	if relevant, _, _ := search.searchKnowledge(agentID); len(relevant) > 0 {
 		knowledge.WriteString("\n\nKNOWLEDGE BISNIS YANG RELEVAN:\n")
 		for _, item := range relevant {
 			knowledge.WriteString("Q: " + item.Question + "\nA: " + item.Answer + "\n")

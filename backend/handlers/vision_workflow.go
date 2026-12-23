@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -32,7 +32,7 @@ func activeVisionWorkflow(agentID uint, sender string) visionWorkflowContext {
 	var session models.AIFormSession
 	if database.DB.Where("agent_id = ? AND sender = ? AND status = ?", agentID, sender, "collecting").First(&session).Error == nil && time.Now().Before(session.ExpiresAt) {
 		var form models.AIForm
-		if database.DB.Where("agent_id = ?", agentID).First(&form, session.FormID).Error == nil {
+		if database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).First(&form, session.FormID).Error == nil {
 			steps := parseAIFormSteps(form)
 			if session.StepIndex >= 0 && session.StepIndex < len(steps) {
 				step := steps[session.StepIndex]

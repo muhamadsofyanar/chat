@@ -1,9 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -11,11 +12,11 @@ import (
 	"time"
 
 	"wa-assistant/backend/database"
+	"wa-assistant/backend/gateway"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 
 	"github.com/gin-gonic/gin"
-	openai "github.com/sashabaranov/go-openai"
 	"gorm.io/gorm"
 )
 
@@ -352,68 +353,10 @@ func processDueFollowUps() {
 		if sent >= maxPerSweep {
 			break
 		}
-		var fu models.FollowUp
-		if database.DB.First(&fu, e.FollowUpID).Error != nil || !fu.Enabled {
+		if !processFollowUpStep(e, services.WA(e.AgentID)) {
 			continue
 		}
-		var steps []models.FollowUpStep
-		database.DB.Where("follow_up_id = ?", fu.ID).Order("step_order asc, id asc").Find(&steps)
-		if e.NextStep >= len(steps) {
-			database.DB.Model(&models.FollowUpEnrollment{}).Where("id = ?", e.ID).Update("status", "completed")
-			continue
-		}
-		step := steps[e.NextStep]
-		if time.Now().Before(e.EnrolledAt.Add(time.Duration(step.DelayHours) * time.Hour)) {
-			continue // belum waktunya
-		}
-		// Opt-out -> stop.
-		if followUpOptedOut(e.AgentID, e.Number) {
-			stopEnrollment(e.ID, "opt-out")
-			continue
-		}
-		// Kontak sudah membalas setelah didaftarkan -> stop (kalau diaktifkan).
-		if fu.StopOnReply && repliedSince(e.AgentID, e.Number, e.EnrolledAt) {
-			stopEnrollment(e.ID, "dibalas")
-			continue
-		}
-		if !services.WA(e.AgentID).IsConnected() {
-			continue // tunda, coba menit berikutnya
-		}
-
-		msg := personalize(spinText(step.Message), e.Name)
-
-		// AI-generated: gunakan instruksi sebagai prompt, personalisasi dengan konteks.
-		if step.AiGenerated {
-			if aiMsg, ok := generateAIFollowUpMsg(e.AgentID, e.Number, e.Name, step); ok {
-				msg = aiMsg
-			} else {
-				// Jangan pernah mengirim instruksi internal AI sebagai pesan literal.
-				msg = fallbackAIFollowUpMessage(e.Name)
-			}
-		}
-		msg = strings.TrimSpace(msg)
-		if msg == "" {
-			log.Printf("FollowUp %d langkah %d dilewati: pesan kosong", fu.ID, e.NextStep)
-			continue
-		}
-
-		if err := services.WA(e.AgentID).SendText(e.Number, msg); err != nil {
-			continue // gagal kirim -> jangan maju, coba lagi nanti
-		}
-		logTurn(e.AgentID, e.Number, "", msg, true, "", "")
 		sent++
-
-		now := time.Now()
-		nextStep := e.NextStep + 1
-		status := "active"
-		if nextStep >= len(steps) {
-			status = "completed"
-		}
-		if err := database.DB.Model(&models.FollowUpEnrollment{}).Where("id = ?", e.ID).
-			Updates(map[string]any{"next_step": nextStep, "status": status, "last_sent_at": &now}).Error; err != nil {
-			log.Printf("FollowUp gagal memperbarui enrollment %d setelah terkirim: %v", e.ID, err)
-		}
-
 		// Jeda kecil antar kirim agar lembut (anti-banned).
 		time.Sleep(6 * time.Second)
 	}
@@ -425,15 +368,6 @@ func followUpOptedOut(agentID uint, number string) bool {
 	return n > 0
 }
 
-// repliedSince = true bila ada pesan MASUK dari kontak setelah waktu tertentu.
-func repliedSince(agentID uint, number string, since time.Time) bool {
-	var n int64
-	database.DB.Model(&models.ChatHistory{}).
-		Where("agent_id = ? AND sender = ? AND (message <> '' OR media_type <> '') AND created_at > ?", agentID, number, since).
-		Count(&n)
-	return n > 0
-}
-
 // stopActiveFollowUps menghentikan enrollment segera ketika pesan masuk diterima,
 // sehingga status dashboard akurat tanpa menunggu langkah berikutnya jatuh tempo.
 func stopActiveFollowUps(agentID uint, number, reason string) {
@@ -442,7 +376,7 @@ func stopActiveFollowUps(agentID uint, number, reason string) {
 		return
 	}
 	followUps := database.DB.Model(&models.FollowUp{}).Select("id").Where("agent_id = ?", agentID)
-	if reason != "opt-out" {
+	if reason != "opt-out" && reason != "pesanan dikonfirmasi" {
 		followUps = followUps.Where("stop_on_reply = ?", true)
 	}
 	if err := database.DB.Model(&models.FollowUpEnrollment{}).
@@ -450,11 +384,6 @@ func stopActiveFollowUps(agentID uint, number, reason string) {
 		Updates(map[string]any{"status": "stopped", "stopped_reason": reason}).Error; err != nil {
 		log.Printf("FollowUp gagal menghentikan enrollment %s agent %d: %v", number, agentID, err)
 	}
-}
-
-func stopEnrollment(enrollID uint, reason string) {
-	database.DB.Model(&models.FollowUpEnrollment{}).Where("id = ?", enrollID).
-		Updates(map[string]any{"status": "stopped", "stopped_reason": reason})
 }
 
 func fallbackAIFollowUpMessage(name string) string {
@@ -467,91 +396,178 @@ func fallbackAIFollowUpMessage(name string) string {
 
 // generateAIFollowUpMsg membuat pesan follow-up personal pakai AI.
 // Menggabungkan instruksi user, riwayat chat, dan persona agent.
-func generateAIFollowUpMsg(agentID uint, number, name string, step models.FollowUpStep) (string, bool) {
+func generateAIFollowUpMsg(agent models.Agent, recent services.FollowUpChatContext, step models.FollowUpStep) (string, bool) {
 	instruction := strings.TrimSpace(step.AiInstruction)
 	if instruction == "" {
 		instruction = strings.TrimSpace(step.Message)
 	}
-	if instruction == "" {
+	if instruction == "" || !agent.AIEnabled {
 		return "", false
 	}
-
-	// Ambil riwayat chat terakhir (maks 5 pesan masuk terakhir).
-	var history []models.ChatHistory
-	database.DB.Where("agent_id = ? AND sender = ? AND message <> ''", agentID, number).
-		Order("created_at desc").Limit(5).Find(&history)
-	// Balik urutan jadi kronologis.
-	for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
-		history[i], history[j] = history[j], history[i]
-	}
-
-	// Ambil persona agent untuk konteks bisnis.
-	var agent models.Agent
-	database.DB.Select("system_prompt, name").First(&agent, agentID)
-
-	var sb strings.Builder
-	sb.WriteString("Kamu adalah asisten WhatsApp bisnis yang bertugas mengirim pesan follow-up ke pelanggan. ")
-	sb.WriteString("Tulis pesan WhatsApp yang personal, ramah, dan natural — seperti manusia, bukan template. ")
-	sb.WriteString("Sapa dengan nama bila wajar. Ringkas, 1-3 kalimat. JANGAN mengarang detail spesifik (harga, promo, stok) yang tidak disebut di instruksi.\n")
-	sb.WriteString("PENTING: Output HANYA teks pesan WhatsApp yang akan dikirim. JANGAN sertakan catatan, penjelasan, analisis, tanda kutip, prefix \"Pesan:\", asterisk, atau format markdown apapun. Langsung teks mentah saja.\n")
-	if strings.TrimSpace(agent.SystemPrompt) != "" {
-		sb.WriteString("\nKONTEKS BISNIS:\n" + strings.TrimSpace(agent.SystemPrompt) + "\n")
-	}
-	sb.WriteString("\nPENERIMA: " + name)
-	if number != "" {
-		sb.WriteString(" (" + number + ")")
-	}
-	sb.WriteString("\n\nINSTRUKSI FOLLOW-UP:\n" + instruction)
-
-	if len(history) > 0 {
-		sb.WriteString("\n\nRIWAYAT CHAT TERAKHIR:\n")
-		for _, h := range history {
-			if h.Message != "" {
-				sb.WriteString("- Pelanggan: " + h.Message + "\n")
-			}
-			if h.Reply != "" {
-				sb.WriteString("- CS: " + h.Reply + "\n")
-			}
-		}
-	}
-
-	prompt := sb.String()
-	log.Printf("FollowUp AI: generating for %s (agent=%d)", number, agentID)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	resp, err := services.CreateAICompletion(ctx, []openai.ChatCompletionMessage{
-		{Role: openai.ChatMessageRoleUser, Content: prompt},
-	}, 500, 0.7)
+	reply, err := generateFollowUpTaskDraftChat(agent.ID, agent.SystemPrompt, agent.Tone,
+		"Tulis satu pesan tindak lanjut singkat untuk pelanggan berdasarkan percakapan. Jangan mengarang transaksi, promo atau stok. Tujuan: "+instruction,
+		recent.Messages, services.ChatOptions{Context: ctx, DryRun: true, FollowUpDraft: true})
+	body := strings.TrimSpace(reply.Reply)
+	if err != nil || reply.Escalate || body == "" || strings.Contains(body, "[[") {
+		return "", false
+	}
+	return body, true
+}
+
+// An order is evidence of checkout, not a claim that a payment has cleared.
+// Earlier orders cannot suppress a deliberately started new sequence.
+func orderedSince(db *gorm.DB, tenant, agent uint, number string, since time.Time) (bool, error) {
+	var row models.ProductOrder
+	err := db.Select("id").Where("tenant_id=? AND agent_id=? AND sender=? AND status=? AND created_at >= ?", tenant, agent, number, "confirmed", since).Limit(1).Find(&row).Error
+	return row.ID != 0, err
+}
+
+func processFollowUpStep(e models.FollowUpEnrollment, device apiSendDevice) bool {
+	defer services.WA(e.AgentID).HoldAccount()()
+	db := database.DB
+	var fu models.FollowUp
+	if db.Where("id = ? AND agent_id = ? AND tenant_id = ? AND enabled = ?", e.FollowUpID, e.AgentID, e.TenantID, true).First(&fu).Error != nil {
+		return false
+	}
+	var steps []models.FollowUpStep
+	if db.Where("follow_up_id = ?", fu.ID).Order("step_order, id").Find(&steps).Error != nil || e.NextStep < 0 {
+		return false
+	}
+	current := func() *gorm.DB {
+		return db.Model(&models.FollowUpEnrollment{}).
+			Where("id = ? AND agent_id = ? AND enrolled_at = ? AND next_step = ? AND status = 'active'", e.ID, e.AgentID, e.EnrolledAt, e.NextStep)
+	}
+	if e.NextStep >= len(steps) {
+		current().Update("status", "completed")
+		return false
+	}
+	step := steps[e.NextStep]
+	if time.Now().Before(e.EnrolledAt.Add(time.Duration(step.DelayHours) * time.Hour)) {
+		return false
+	}
+
+	stop := func(reason string) { current().Updates(map[string]any{"status": "stopped", "stopped_reason": reason}) }
+	var reviewed string
+	guard := func() error {
+		var n int64
+		if err := current().Count(&n).Error; err != nil {
+			return err
+		}
+		if n != 1 {
+			return errAutomaticReplyPaused
+		}
+		var latest models.FollowUp
+		if err := db.Where("agent_id = ? AND enabled = ?", e.AgentID, true).First(&latest, fu.ID).Error; err != nil {
+			return err
+		}
+		if db.Model(&models.FollowUpStep{}).Where("id = ? AND follow_up_id = ? AND updated_at = ?", step.ID, fu.ID, step.UpdatedAt).Count(&n).Error != nil || n != 1 {
+			return errAutomaticReplyPaused
+		}
+		if err := db.Model(&models.OptOut{}).Where("agent_id = ? AND sender = ?", e.AgentID, e.Number).Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			stop("opt-out")
+			return errAutomaticReplyPaused
+		}
+		ordered, err := orderedSince(db, e.TenantID, e.AgentID, e.Number, e.EnrolledAt)
+		if err != nil {
+			return err
+		}
+		if ordered {
+			stop("pesanan dikonfirmasi")
+			return errAutomaticReplyPaused
+		}
+		if activeConversation(e.AgentID, e.Number) {
+			return errAutomaticReplyPaused
+		}
+		if step.AiGenerated && reviewed != "" {
+			var fresh models.Agent
+			if err := db.First(&fresh, e.AgentID).Error; err != nil {
+				return err
+			}
+			recent, err := services.ReadFollowUpContext(context.Background(), e.AgentID, e.Number)
+			if err != nil {
+				return err
+			}
+			revision, err := followUpRevision(context.Background(), fresh, e.Number, recent.Token)
+			if err != nil {
+				return err
+			}
+			if !fresh.AIEnabled || revision != reviewed || !automaticReplyStillAllowed(e.AgentID, e.Number) {
+				stop("konteks berubah")
+				return errAutomaticReplyPaused
+			}
+		}
+		if latest.StopOnReply || step.AiGenerated {
+			if err := db.Model(&models.ChatHistory{}).Where("agent_id = ? AND sender = ? AND COALESCE(revoked,false)=false AND COALESCE(media_type,'') NOT IN ('call','system','deleted_for_me') AND (message <> '' OR (media_type <> '' AND COALESCE(reply,'') = '' AND from_human = ?)) AND created_at > ?", e.AgentID, e.Number, false, e.EnrolledAt).Count(&n).Error; err != nil {
+				return err
+			}
+			if n > 0 {
+				stop("dibalas")
+				return errAutomaticReplyPaused
+			}
+		}
+		return nil
+	}
+	key := fmt.Sprintf("%d-%d-%d", e.ID, e.EnrolledAt.UnixNano(), e.NextStep)
+	req, err := gateway.NewRequest(e.AgentID, "followup", key, e.Number)
 	if err != nil {
-		log.Printf("FollowUp AI: gagal generate untuk %s: %v", number, err)
-		return "", false
+		return false
 	}
-	if len(resp.Choices) == 0 {
-		return "", false
+	sender := senderFor(e.AgentID, device)
+	result, found, err := sender.Lookup(req)
+	if !found && err == nil {
+		if guard() != nil || !device.IsConnected() || device.CheckOutbound(e.Number, true) != nil {
+			return false
+		}
+		msg := personalize(spinText(step.Message), e.Name)
+		if step.AiGenerated {
+			var agent models.Agent
+			if db.Where("tenant_id=?", e.TenantID).First(&agent, e.AgentID).Error != nil || !agent.AIEnabled || !automaticReplyStillAllowed(e.AgentID, e.Number) {
+				return false
+			}
+			recent, err := services.ReadFollowUpContext(context.Background(), e.AgentID, e.Number)
+			if err != nil {
+				return false
+			}
+			reviewed, err = followUpRevision(context.Background(), agent, e.Number, recent.Token)
+			if err != nil {
+				return false
+			}
+			if text, ok := generateAIFollowUpMsg(agent, recent, step); ok {
+				msg = text
+			} else {
+				msg = fallbackAIFollowUpMessage(e.Name)
+			}
+		}
+		msg = strings.TrimSpace(msg)
+		if msg == "" || guard() != nil {
+			return false
+		}
+		result, err = sender.Send(context.Background(), req, services.Outbound{To: e.Number, Type: "text", Text: msg, Campaign: true, Automatic: true, Delay: services.AdaptiveAIReplyDelay(msg), BeforeSend: guard})
+		recordOutboundHistory(e.AgentID, apiMessageReq{To: e.Number, Type: "text", Text: msg}, result, false)
 	}
-	reply := strings.TrimSpace(resp.Choices[0].Message.Content)
-	if reply == "" {
-		return "", false
+	if err != nil {
+		switch {
+		case result.Status == "uncertain", errors.Is(err, gateway.ErrUnknown):
+			stop("belum terkonfirmasi")
+		case errors.Is(err, gateway.ErrRejected), errors.Is(err, gateway.ErrConflict):
+			stop("ditolak")
+		}
+		return false
 	}
-	// Sanitasi: hapus prefix umum & bocoran internal AI.
-	reply = strings.TrimPrefix(reply, "Pesan:")
-	reply = strings.TrimPrefix(reply, "\"")
-	reply = strings.TrimSuffix(reply, "\"")
-	// Potong di section "Catatan:" atau "*Catatan:" kalau AI masih bandel.
-	if idx := strings.Index(reply, "\nCatatan:"); idx >= 0 {
-		reply = strings.TrimSpace(reply[:idx])
+	if result.MessageID == "" || (result.Status != "sent" && receiptRank(result.Status) == 0) {
+		return false
 	}
-	if idx := strings.Index(reply, "\n*Catatan:"); idx >= 0 {
-		reply = strings.TrimSpace(reply[:idx])
+	state := "active"
+	if e.NextStep+1 >= len(steps) {
+		state = "completed"
 	}
-	if idx := strings.Index(reply, "\n**Catatan:**"); idx >= 0 {
-		reply = strings.TrimSpace(reply[:idx])
+	if err := current().Updates(map[string]any{"next_step": e.NextStep + 1, "status": state, "last_sent_at": result.CreatedAt}).Error; err != nil {
+		log.Printf("FollowUp gagal memperbarui enrollment %d: %v", e.ID, err)
 	}
-	reply = strings.TrimSpace(reply)
-	if reply == "" {
-		return "", false
-	}
-	log.Printf("FollowUp AI: generated untuk %s (%d chars)", number, len(reply))
-	return reply, true
+	return !result.Replayed
 }

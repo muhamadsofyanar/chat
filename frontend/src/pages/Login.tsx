@@ -1,8 +1,9 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Alert, Box, Button, CircularProgress, IconButton, InputAdornment, Link, Stack, TextField, Typography } from '@mui/material';
+import { alpha, type Theme } from '@mui/material/styles';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -11,6 +12,26 @@ import { inboxLoginDestination } from '../components/inbox/inboxLink';
 import api from '../services/api';
 import { unlockInboxSound } from '../services/inboxSound';
 import { readLocalLauncherUsername } from '../services/memberLauncher';
+
+const loginForm = (theme: Theme) => ({
+  '& label': { display: 'block', fontSize: 14, fontWeight: 500, mb: .75 },
+  '& .MuiOutlinedInput-root': {
+    borderRadius: '10px', fontSize: 16,
+    '&:not(.Mui-error, .Mui-disabled, .Mui-focused) .MuiOutlinedInput-notchedOutline': {
+      borderColor: alpha(theme.palette.text.primary, .55),
+    },
+    '&:hover:not(.Mui-error, .Mui-disabled, .Mui-focused) .MuiOutlinedInput-notchedOutline': { borderColor: 'text.primary' },
+    '&.Mui-focused .MuiOutlinedInput-notchedOutline': { borderWidth: 2 },
+    '&.Mui-error .MuiOutlinedInput-notchedOutline': { borderColor: 'error.main' },
+    '&.Mui-error.Mui-focused': { boxShadow: `0 0 0 3px ${alpha(theme.palette.error.main, .12)}` },
+    '& input::placeholder': { color: 'text.secondary', opacity: .8 },
+  },
+  '& .MuiFormHelperText-root': { mx: .25, mt: .5, fontSize: 13 },
+  '& button[type="submit"]': {
+    minHeight: 48, fontSize: 15,
+    '&.Mui-disabled': { color: 'text.secondary' },
+  },
+});
 
 function responseStatus(error: unknown) {
   if (typeof error === 'object' && error && 'response' in error) {
@@ -90,34 +111,33 @@ export default function Login() {
   };
   const updateCapsLock = (event: KeyboardEvent) => setCapsLock(event.getModifierState('CapsLock'));
 
-  return <AuthLayout title="Masuk ke ChatLoop" subtitle={localUsername ? 'Username sudah diisi. Masukkan password akun Anda.' : 'Kelola percakapan pelanggan dari satu tempat.'}>
-    <Box component="form" aria-label="Form masuk" noValidate onSubmit={event => { event.preventDefault(); void handleLogin(); }}>
+  return <AuthLayout login title="Masuk" subtitle={localUsername ? 'Username sudah diisi. Masukkan password akun Anda.' : 'Kelola percakapan pelanggan dari satu tempat.'}>
+    <Box component="form" aria-label="Form masuk" sx={loginForm} noValidate onSubmit={event => { event.preventDefault(); void handleLogin(); }}>
       {error && <Alert severity={cooldown > 0 ? 'warning' : 'error'} sx={{ mb: 2 }}>{error}</Alert>}
       {needVerify && <Link component="button" type="button" onClick={() => navigate('/cek-email', { state: { email: username.trim() } })} sx={{ mb: 2, minHeight: 32, fontSize: 13 }}>Kirim ulang link verifikasi</Link>}
-      <Stack spacing={2.25}>
+      <Stack spacing={2.5}>
         <Box>
-          <Typography component="label" htmlFor="login-username" sx={{ display: 'block', fontSize: 13, fontWeight: 600, mb: .75 }}>Username</Typography>
+          <Typography component="label" htmlFor="login-username">Username</Typography>
           <TextField id="login-username" name="username" inputRef={usernameInput} fullWidth required placeholder="Masukkan username" value={username} disabled={disabled} autoComplete="username"
             slotProps={{ htmlInput: { autoCapitalize: 'none', spellCheck: false } }}
             onChange={event => { setUsername(event.target.value); setErrors(previous => ({ ...previous, username: '' })); setError(''); setNeedVerify(false); }}
             error={!!errors.username} helperText={errors.username} />
         </Box>
         <Box>
-          <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: .75 }}>
-            <Typography component="label" htmlFor="login-password" sx={{ fontSize: 13, fontWeight: 600 }}>Password</Typography>
-          </Stack>
+          <Typography component="label" htmlFor="login-password">Password</Typography>
           <TextField id="login-password" name="password" inputRef={passwordInput} fullWidth required placeholder="Masukkan password" type={showPassword ? 'text' : 'password'} value={password} disabled={disabled} autoComplete="current-password"
             onChange={event => { setPassword(event.target.value); setErrors(previous => ({ ...previous, password: '' })); setError(''); }}
             onKeyDown={updateCapsLock} onKeyUp={updateCapsLock} onBlur={() => setCapsLock(false)} error={!!errors.password} helperText={errors.password}
             slotProps={{ input: { endAdornment: <InputAdornment position="end"><IconButton type="button" aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'} aria-pressed={showPassword} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => setShowPassword(!showPassword)} edge="end">{showPassword ? <VisibilityOffOutlinedIcon fontSize="small" /> : <VisibilityOutlinedIcon fontSize="small" />}</IconButton></InputAdornment> } }} />
           {capsLock && <Typography role="status" variant="caption" sx={{ display: 'block', mt: .75, color: 'warning.main' }}>Caps Lock sedang aktif.</Typography>}
         </Box>
-        <Button fullWidth type="submit" variant="contained" size="large" disabled={disabled} startIcon={loading ? <CircularProgress size={18} color="inherit" aria-label="Sedang masuk" /> : undefined}>
+        <Button fullWidth type="submit" variant="contained" size="large" disabled={disabled}
+          startIcon={loading ? <CircularProgress size={18} color="inherit" aria-label="Sedang masuk" /> : undefined}>
           {loading ? 'Masuk…' : cooldown > 0 ? `Coba lagi dalam ${cooldown} detik` : 'Masuk'}
         </Button>
       </Stack>
-      <Typography variant="caption" sx={{ display: 'block', mt: 2.5, textAlign: 'center', color: 'text.secondary' }}>
-        {localUsername ? <Link href="http://127.0.0.1:13330/" underline="hover">Pengaturan / tutup ChatLoop</Link> : 'Gunakan akun yang diberikan administrator.'}
+      <Typography variant="caption" sx={{ display: 'block', mt: 2, textAlign: 'center', fontSize: 13, color: 'text.secondary' }}>
+        {localUsername ? <Link href="http://127.0.0.1:13330/" underline="hover">Pengaturan / tutup ChatLoop</Link> : 'Gunakan akun yang sudah terdaftar'}
       </Typography>
     </Box>
   </AuthLayout>;

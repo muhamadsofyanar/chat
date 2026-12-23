@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -15,7 +15,7 @@ import (
 	"wa-assistant/backend/models"
 )
 
-// Handoff never expires into an automatic AI reply. An operator explicitly resumes.
+// Manual is the default. Only an unclaimed queue with an explicit timeout may expire.
 const humanFacingHoldReply = services.DefaultHandoffReply
 
 // Pending notices from earlier versions may still need delivery after an update.
@@ -39,8 +39,8 @@ func resolveHandoffState(agentID uint, sender string) handoffState {
 	var agent models.Agent
 	if database.DB.Select("handoff_pause_minutes").First(&agent, agentID).Error == nil && agent.HandoffPauseMinutes > 0 {
 		if ho.ClaimedAt == nil && ho.Status != "handling" && time.Since(ho.CreatedAt) > time.Duration(agent.HandoffPauseMinutes)*time.Minute {
-			_ = database.DB.Delete(&ho).Error
-			return handoffState{active: false}
+			result := database.DB.Where("agent_id = ? AND sender = ? AND status = ? AND claimed_at IS NULL", agentID, sender, "waiting").Delete(&ho)
+			return handoffState{active: result.Error != nil || result.RowsAffected != 1}
 		}
 	}
 	return handoffState{active: true}
@@ -101,10 +101,13 @@ func saveHandoffDetails(agentID uint, sender, lastMsg, reason string) (models.Ha
 			var session models.AIFormSession
 			if tx.Where("agent_id = ? AND sender = ? AND status IN ? AND expires_at > ?", agentID, sender, []string{"collecting", "confirming", "completed"}, time.Now()).First(&session).Error == nil {
 				var form models.AIForm
-				if tx.Where("id = ? AND agent_id = ?", session.FormID, agentID).First(&form).Error == nil {
+				if tx.Where("id = ? AND agent_id = ? AND enabled = ?", session.FormID, agentID, true).First(&form).Error == nil {
 					summary += "\n\nData layanan (" + session.Status + "):\n" + aiFormSummary(form, parseAIFormSteps(form), session.DataJSON)
 				}
 			}
+		}
+		if err := cancelPendingAIReplies(tx, agentID, sender); err != nil {
+			return err
 		}
 		row := models.Handoff{AgentID: agentID, Sender: sender, LastMsg: lastMsg, Status: "waiting", Reason: reason, Summary: summary}
 		if err := tx.Create(&row).Error; err != nil {
@@ -167,6 +170,9 @@ func handoffNoticeStillWaiting(agentID uint, sender string, handoffID uint) bool
 // Recheck after inference and immediately before a text send. The operator may
 // have started replying while the provider was still generating an answer.
 func automaticReplyStillAllowed(agentID uint, sender string) bool {
+	if operatorComposing(agentID, sender) {
+		return false
+	}
 	if !services.AutomaticRecipientAllowed(sender) {
 		return false
 	}
@@ -186,4 +192,17 @@ func automaticReplyStillAllowed(agentID uint, sender string) bool {
 		return false
 	}
 	return count == 0
+}
+
+// A model call or typing delay can outlive the configuration that produced
+// it. Ignore unrelated dashboard writes such as onboarding progress.
+func aiTurnStillConfigured(previous models.Agent) bool {
+	if !previous.AIEnabled || previous.ID == 0 {
+		return false
+	}
+	var current models.Agent
+	if err := database.DB.Select("ai_enabled", "number", "name", "tone", "system_prompt", "response_length", "handoff_triggers", "handoff_message", "handoff_answer_first", "handoff_pause_minutes", "ai_account_revision", "OriginCityID", "OriginCityName", "DefaultWeightGram", "EnabledCouriers").First(&current, previous.ID).Error; err != nil {
+		return false
+	}
+	return current.AIAccountRevision == previous.AIAccountRevision && current.Number == previous.Number && sameAssistantSettings(current, previous)
 }

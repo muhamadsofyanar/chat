@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -114,12 +114,19 @@ func historySyncFailureMessage(err error) string {
 
 // IncomingMessage = isi pesan masuk (teks dan/atau media).
 type IncomingMessage struct {
-	Text      string // teks chat biasa atau caption media
-	ActionID  string // ID internal dari tombol/list interaktif (tidak bergantung pada label)
-	MediaType string // "", image, document, audio, video, sticker, location
-	Mimetype  string
-	FileName  string
-	Data      []byte
+	PollJSON         string
+	AdReferral       *models.AdReferral  `json:"-"`
+	Location         *IncomingLocation   `json:"-"`
+	Order            *IncomingOrder      `json:"-"`
+	Conversion       *IncomingConversion `json:"-"`
+	Forwarded        bool
+	MentionsEveryone bool
+	Text             string // teks chat biasa atau caption media
+	ActionID   string             // ID internal dari tombol/list interaktif (tidak bergantung pada label)
+	MediaType  string             // "", image, document, audio, video, sticker, location
+	Mimetype   string
+	FileName   string
+	Data       []byte
 	// MediaMetadata menyimpan envelope pesan WA untuk lazy-download/retry.
 	// Pesan media tetap diteruskan ke Inbox walau unduhan pertama gagal.
 	MediaMetadata []byte
@@ -146,6 +153,9 @@ type OutgoingMessageHandler func(agentID uint, recipient types.JID, in IncomingM
 // HistoricalMessage adalah representasi ringan pesan dari HistorySync. Pesan lama
 // sengaja tidak masuk pipeline OnWAMessage agar tidak memicu AI, webhook, atau read receipt.
 type HistoricalMessage struct {
+	PollJSON       string
+	Starred        *bool
+	AdReferral     *models.AdReferral
 	Call           *models.CallLog
 	ParticipantJID string
 	Sender         string
@@ -171,13 +181,16 @@ type HistoricalMessage struct {
 
 type HistorySyncHandler func(agentID uint, messages []HistoricalMessage) (imported, skipped int, err error)
 type HistoryChatState struct {
-	Sender       string
-	Name         string
-	MetadataOnly bool // Group discovery must not reset unread/read positions.
-	UnreadCount  int
-	MarkedUnread bool
-	Archived     bool
-	Timestamp    time.Time
+	GroupAddedBy    *string // nil leaves the previous addition intact. An invite link clears it.
+	ExpirySeconds   uint32
+	ExpiryChangedAt int64
+	Sender          string
+	Name            string
+	MetadataOnly    bool // Group discovery must not reset unread/read positions.
+	UnreadCount     int
+	MarkedUnread    bool
+	Archived        bool
+	Timestamp       time.Time
 }
 type HistoryChatStateHandler func(agentID uint, states []HistoryChatState)
 type WhatsAppReadStateHandler func(agentID uint, sender string, read bool, timestamp time.Time)
@@ -202,18 +215,27 @@ type HistorySyncStatus struct {
 }
 
 // DeviceLinkedHandler dipanggil saat agent berhasil login via QR.
-type DeviceLinkedHandler func(agentID uint, jid, number string)
+type DeviceLinkedHandler func(agentID uint, jid, number string) error
 
 // GroupMessageMeta = ringkasan pesan grup untuk moderasi (tanpa unduh media).
 type GroupMessageMeta struct {
-	GroupJID   string
-	SenderJID  string // JID asli pengirim (untuk revoke/kick)
-	SenderPN   string // nomor telepon pengirim (untuk cocokkan allowlist/admin & tampil)
-	SenderName string
-	Text       string // isi/caption (tanpa unduh media)
-	MessageID  string
-	Timestamp  time.Time
-	FromMe     bool // true bila dikirim dari HP/WhatsApp Web milik akun tertaut
+	Resent             bool // peer response from the paired phone
+	GroupJID           string
+	SenderJID          string // JID asli pengirim (untuk revoke/kick)
+	SenderPN           string // nomor telepon pengirim (untuk cocokkan allowlist/admin & tampil)
+	SenderName         string
+	Text               string // isi/caption (tanpa unduh media)
+	MediaType          string
+	FileName, Mimetype string
+	MediaMetadata      []byte
+	Forwarded          bool
+	MentionsEveryone   bool
+	Location           *IncomingLocation
+	Order              *IncomingOrder
+	ReplyTo, ReplyText string
+	MessageID          string
+	Timestamp          time.Time
+	FromMe             bool // true bila dikirim dari HP/WhatsApp Web milik akun tertaut
 }
 
 // GroupMessageHandler dipanggil tiap pesan grup masuk/keluar (jalur terpisah dari CS/AI).
@@ -221,10 +243,13 @@ type GroupMessageHandler func(agentID uint, m GroupMessageMeta)
 
 // ReceiptMeta membawa perubahan status pengiriman pesan KELUAR kita (delivered/read/played).
 type ReceiptMeta struct {
-	Recipient  string   // nomor lawan chat yang menerima/membaca pesan kita
-	Status     string   // "delivered" | "read" | "played"
-	MessageIDs []string // ID pesan yang statusnya berubah
-	Timestamp  int64    // unix detik
+	DirectChat  string // Verified phone, empty if the incoming LID cannot be mapped.
+	Group       string
+	Participant string
+	Recipient   string   // nomor lawan chat yang menerima/membaca pesan kita
+	Status      string   // "delivered" | "read" | "played"
+	MessageIDs  []string // ID pesan yang statusnya berubah
+	Timestamp   int64    // unix detik
 }
 
 // ReceiptHandler dipanggil saat ada receipt (status pengiriman) untuk pesan keluar kita.
@@ -232,22 +257,43 @@ type ReceiptHandler func(agentID uint, m ReceiptMeta)
 
 // ChatPresenceHandler meneruskan status mengetik pelanggan ke Inbox.
 // Presence bersifat sementara dan tidak disimpan sebagai riwayat percakapan.
-type ChatPresenceHandler func(agentID uint, sender string, active bool)
+type ChatPresenceHandler func(agentID uint, sender string, active bool, details ...ChatActivity)
 
 // MessageRevokeHandler dipanggil saat WhatsApp mengirim protokol "hapus untuk
 // semua orang". messageID adalah stanza ID pesan asli yang harus ditandai revoked.
 type MessageRevokeHandler func(agentID uint, messageID string)
 
 type waInstance struct {
+	channels             channelWatch
+	mediaRetries         mediaRetryBroker
+	peerPresence         inboxPresence
+	pendingActivity      sync.Map // [chat, participant] -> most recent unresolved chat-state event
+	presenceSent         bool     // reset per connected socket
+	presenceMu           sync.Mutex
+	liveOffers           inboxCallOffers
+	accountMu            sync.RWMutex
+	account              string
+	linkedClient         *whatsmeow.Client
+	healthMu             sync.Mutex
+	health               models.WADeviceHealth
+	online               bool       // tracks connection transitions for monitoring only
+	connectionMu         sync.Mutex // serialize user connects, watchdog and intentional disconnects
+	blocks               inboxBlocks
 	contactNamesMu       sync.Mutex
 	contactNamesCache    savedContactCache
 	mu                   sync.Mutex
 	labelSyncMu          sync.Mutex
+	quickReplies         quickReplyCache
+	chatSettingMu        sync.Mutex
+	settingsClient       *whatsmeow.Client
+	waitingSettings      map[chatSettingKey]waitingChatSetting
 	inboxStateSyncMu     sync.Mutex
 	messageOrderMu       sync.Mutex
 	messageOrder         map[int64]uint16
 	agentID              uint
 	client               *whatsmeow.Client
+	sessionStore         *sqlstore.Container
+	cancelQR             context.CancelFunc
 	qrCode               string
 	qrExpiry             time.Time // kapan kode QR saat ini akan diputar whatsmeow (untuk countdown akurat)
 	status               string    // "disconnected", "qr", "connecting", "connected", "expired", "pairing", "pair_error"
@@ -262,6 +308,7 @@ type waInstance struct {
 	readPollSeq          uint64 // generasi polling incremental status baca
 	historySyncMu        sync.Mutex
 	historyRequestMu     sync.Mutex // serialisasi job sync; terpisah dari status UI
+	historyOwner         string     // protected by historyRequestMu from Reserve through Run
 	historyProbeMu       sync.Mutex
 	historyFullRequestID string                      // guarded by mu; only the current full-history request
 	historyPeerRequestID string                      // guarded by mu; stanza ID for the current page
@@ -275,11 +322,7 @@ type waInstance struct {
 	reconcilePending     bool
 	groupNamesMu         sync.RWMutex
 	groupNames           map[string]string
-	groupMetadata        map[string]WAGroup
 	groupAliasMu         sync.Mutex
-	groupRefreshMu       sync.Mutex
-	groupRefreshAt       time.Time
-	groupRefreshRunning  bool
 
 	// Jalur login via kode pairing (alternatif QR): user memasukkan kode 8 huruf di WA.
 	pairing   bool   // true bila sesi ini sedang dalam alur kode pairing (bukan QR)
@@ -449,7 +492,9 @@ func RemoveWA(agentID uint) {
 	delete(instances, agentID)
 	globalMu.Unlock()
 	if ok {
-		_ = w.Logout() // putus client + lepas koneksi/goroutine
+		if err := w.Logout(); err != nil {
+			w.Suspend()
+		}
 	}
 	// Hapus file sesi SQLite per-agent. Agent 1 memakai file lama bersama — jangan dihapus.
 	if agentID != 1 {
@@ -486,69 +531,65 @@ func FirstDeviceJID() string {
 }
 
 // Connect menyambungkan agent lewat QR. Param deviceJID tidak dipakai untuk path.
-func (w *waInstance) Connect(_ string) (string, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+func (w *waInstance) Connect(_ string) (string, error) { return w.connectAccount("") }
 
-	if w.client != nil {
-		if w.client.Store.ID != nil {
-			if !w.client.IsConnected() {
-				_ = w.client.Connect()
-			}
-			return w.status, nil
-		}
-		w.client.Disconnect()
-		w.client = nil
-	}
+func (w *waInstance) ConnectPairing(_, phone string) (string, error) { return w.connectAccount(phone) }
 
-	ctx := context.Background()
-	container, err := sqlstore.New(ctx, "sqlite", sessionDSN(w.agentID), waLog.Noop)
-	if err != nil {
-		return "", fmt.Errorf("gagal buat store: %w", err)
+func (w *waInstance) detachClientLocked() (*whatsmeow.Client, *sqlstore.Container) {
+	client, container := w.client, w.sessionStore
+	if w.cancelQR != nil {
+		w.cancelQR()
 	}
-	device, err := container.GetFirstDevice(ctx)
-	if err != nil {
-		return "", fmt.Errorf("gagal ambil device: %w", err)
-	}
-
-	w.client = whatsmeow.NewClient(device, waLogger)
-	// Label WhatsApp disimpan di app-state. Tanpa opsi ini, label yang sudah ada
-	// sebelum perangkat ditautkan tidak diterbitkan sebagai event saat full sync.
-	w.client.EmitAppStateEventsOnFullSync = true
-	w.client.AddEventHandler(w.handleEvent)
-
-	if w.client.Store.ID == nil {
-		qrChan, _ := w.client.GetQRChannel(ctx)
-		if err := w.client.Connect(); err != nil {
-			return "", fmt.Errorf("gagal connect: %w", err)
-		}
-		Go("watchQR", func() { w.watchQR(qrChan) })
-		w.status = "qr"
-		return "qr", nil
-	}
-
-	if err := w.client.Connect(); err != nil {
-		return "", fmt.Errorf("gagal connect existing: %w", err)
-	}
-	w.status = "connected"
-	return "connected", nil
+	w.linkedClient = nil
+	w.mediaRetries.clear()
+	w.quickReplies = quickReplyCache{}
+	w.blocks.current.Store(nil)
+	w.client, w.sessionStore, w.cancelQR = nil, nil, nil
+	w.status, w.qrCode, w.pairCode, w.pairErr, w.pairPhone = "disconnected", "", "", "", ""
+	w.pairing, w.readStatesSynced = false, false
+	w.reconcileSeq++
+	w.readPollSeq++
+	return client, container
 }
 
-// ConnectPairing menyambungkan agent lewat kode pairing alih-alih QR.
-func (w *waInstance) ConnectPairing(_, phone string) (string, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if w.client != nil {
-		if w.client.Store.ID != nil {
-			if !w.client.IsConnected() {
-				_ = w.client.Connect()
-			}
-			return w.status, nil
-		}
-		w.client.Disconnect()
-		w.client = nil
+func closeWASession(client *whatsmeow.Client, container *sqlstore.Container) {
+	if client != nil {
+		client.Disconnect()
 	}
+	if container != nil {
+		_ = container.Close()
+	}
+}
+
+func (w *waInstance) connectAccount(pairPhone string) (string, error) {
+	w.connectionMu.Lock()
+	defer w.connectionMu.Unlock()
+	w.mu.Lock()
+	client := w.client
+	if client != nil && client.Store.ID != nil {
+		if !client.IsConnected() {
+			w.status = "connecting"
+		}
+		w.mu.Unlock()
+		if err := w.bindClient(client); err != nil {
+			return "", err
+		}
+		if !client.IsConnected() {
+			if err := client.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+				return "", err
+			}
+		}
+		return w.GetStatus(), nil
+	}
+	if client != nil && client.IsConnected() && w.pairPhone == pairPhone &&
+		(w.status == "qr" || w.status == "pairing" || w.status == "connecting") {
+		status := w.status
+		w.mu.Unlock()
+		return status, nil
+	}
+	previous, oldStore := w.detachClientLocked()
+	w.mu.Unlock()
+	closeWASession(previous, oldStore)
 
 	ctx := context.Background()
 	container, err := sqlstore.New(ctx, "sqlite", sessionDSN(w.agentID), waLog.Noop)
@@ -557,45 +598,78 @@ func (w *waInstance) ConnectPairing(_, phone string) (string, error) {
 	}
 	device, err := container.GetFirstDevice(ctx)
 	if err != nil {
+		_ = container.Close()
 		return "", fmt.Errorf("gagal ambil device: %w", err)
 	}
-
-	w.client = whatsmeow.NewClient(device, waLogger)
-	w.client.EmitAppStateEventsOnFullSync = true
-	w.client.AddEventHandler(w.handleEvent)
-
-	if w.client.Store.ID != nil {
-		if err := w.client.Connect(); err != nil {
-			return "", fmt.Errorf("gagal connect existing: %w", err)
+	client = whatsmeow.NewClient(device, waLogger)
+	client.EmitAppStateEventsOnFullSync = true
+	client.AddEventHandler(func(evt any) { w.handleClientEvent(client, evt) })
+	linked := device.ID != nil
+	var qrChan <-chan whatsmeow.QRChannelItem
+	var cancelQR context.CancelFunc
+	if !linked {
+		ctx, cancelQR = context.WithCancel(ctx)
+		qrChan, err = client.GetQRChannel(ctx)
+		if err != nil {
+			cancelQR()
+			_ = container.Close()
+			return "", err
 		}
-		w.status = "connected"
-		return "connected", nil
 	}
-
-	qrChan, _ := w.client.GetQRChannel(ctx)
-	if err := w.client.Connect(); err != nil {
-		return "", fmt.Errorf("gagal connect: %w", err)
-	}
-	w.pairing = true
-	w.pairPhone = phone
-	w.pairCode = ""
-	w.pairErr = ""
+	w.mu.Lock()
+	w.client, w.sessionStore, w.cancelQR = client, container, cancelQR
+	w.pairing, w.pairPhone = !linked && pairPhone != "", pairPhone
 	w.status = "connecting"
-	Go("watchQR", func() { w.watchQR(qrChan) })
-	return "connecting", nil
+	w.mu.Unlock()
+	if linked {
+		if err = w.bindClient(client); err != nil {
+			return "", err
+		}
+	}
+	if err = client.Connect(); err != nil {
+		if !linked {
+			cancelQR()
+			w.mu.Lock()
+			if w.client == client {
+				w.detachClientLocked()
+			}
+			w.mu.Unlock()
+			client.Disconnect()
+			_ = container.Close()
+		}
+		return "", fmt.Errorf("gagal menyambung ke WhatsApp: %w", err)
+	}
+	if !linked {
+		Go("watchQR", func() { defer cancelQR(); w.watchQR(ctx, client, qrChan) })
+	}
+	return w.GetStatus(), nil
 }
 
-func (w *waInstance) watchQR(qrChan <-chan whatsmeow.QRChannelItem) {
-	for evt := range qrChan {
+func (w *waInstance) watchQR(ctx context.Context, source *whatsmeow.Client, qrChan <-chan whatsmeow.QRChannelItem) {
+	for {
+		var evt whatsmeow.QRChannelItem
+		select {
+		case <-ctx.Done():
+			return
+		case item, ok := <-qrChan:
+			if !ok {
+				return
+			}
+			evt = item
+		}
+		w.mu.Lock()
+		if w.client != source {
+			w.mu.Unlock()
+			return
+		}
 		if evt.Event == "code" {
-			w.mu.Lock()
 			// Mode pairing: kanal QR hanya penanda "koneksi siap". Minta kode 8 huruf sekali.
 			if w.pairing {
 				needCode := w.pairCode == "" && w.pairErr == ""
 				phone := w.pairPhone
 				w.mu.Unlock()
 				if needCode {
-					w.requestPairCode(phone)
+					w.requestPairCode(source, phone)
 				}
 				continue
 			}
@@ -605,7 +679,6 @@ func (w *waInstance) watchQR(qrChan <-chan whatsmeow.QRChannelItem) {
 			w.mu.Unlock()
 			continue
 		}
-		w.mu.Lock()
 		w.qrCode = ""
 		w.pairCode = ""
 		w.pairing = false
@@ -614,24 +687,39 @@ func (w *waInstance) watchQR(qrChan <-chan whatsmeow.QRChannelItem) {
 			jid = w.client.Store.ID
 		}
 		if jid != nil {
-			w.status = "connected"
-		} else {
+			w.status = "connecting"
+			if w.readyLocked() && source.IsConnected() && source.IsLoggedIn() {
+				w.status = "connected"
+			}
+		} else if evt.Event == whatsmeow.QRChannelTimeout.Event {
 			w.status = "expired"
+		} else {
+			w.status = "pair_error"
+			switch evt.Event {
+			case whatsmeow.QRChannelClientOutdated.Event:
+				w.pairErr = "WhatsApp meminta versi klien yang lebih baru."
+			case whatsmeow.QRChannelScannedWithoutMultidevice.Event:
+				w.pairErr = "Buka Perangkat tertaut di WhatsApp untuk memindai kode."
+			default:
+				w.pairErr = "WhatsApp belum mengonfirmasi penautan perangkat."
+			}
 		}
 		w.mu.Unlock()
-		if jid != nil && onLinked != nil {
-			onLinked(w.agentID, jid.String(), jid.User)
+		if jid != nil && evt.Event == whatsmeow.QRChannelSuccess.Event {
+			if err := w.bindClient(source); err != nil {
+				source.Disconnect()
+			}
 		}
 		return
 	}
 }
 
 // requestPairCode meminta kode pairing 8 huruf ke WhatsApp.
-func (w *waInstance) requestPairCode(phone string) {
-	code, err := w.client.PairPhone(context.Background(), phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+func (w *waInstance) requestPairCode(source *whatsmeow.Client, phone string) {
+	code, err := source.PairPhone(context.Background(), phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.pairing {
+	if w.client != source || !w.pairing {
 		return
 	}
 	if err != nil {
@@ -672,17 +760,59 @@ func pairErrMessage(err error) string {
 	}
 }
 
-func (w *waInstance) handleEvent(evt interface{}) {
+func (w *waInstance) handleEvent(evt interface{}) { w.handleClientEvent(nil, evt) }
+
+func (w *waInstance) handleClientEvent(source *whatsmeow.Client, evt interface{}) {
+	if source != nil {
+		switch evt.(type) {
+		case *events.Connected, *events.PairSuccess:
+			if err := w.bindClient(source); err != nil {
+				Go("disconnectUnbound", source.Disconnect)
+				return
+			}
+		case *events.Disconnected, *events.LoggedOut, *events.ClientOutdated, *events.ConnectFailure, *events.StreamReplaced, *events.TemporaryBan:
+		default:
+			defer w.HoldAccount()()
+			w.mu.Lock()
+			ready := w.readyLocked()
+			w.mu.Unlock()
+			if !ready {
+				return
+			}
+		}
+		w.mu.Lock()
+		current := w.client == source
+		w.mu.Unlock()
+		if !current {
+			return
+		}
+	}
+	switch evt.(type) {
+	case *events.Connected, *events.Disconnected, *events.LoggedOut, *events.StreamReplaced,
+		*events.ClientOutdated, *events.ConnectFailure, *events.TemporaryBan, *events.NotifyAccountReachoutTimelock:
+		w.recordDeviceEvent(source, evt, time.Now())
+		if _, ok := evt.(*events.Disconnected); ok {
+			w.channels.clear()
+		}
+	}
 	switch evt.(type) {
 	case *events.Contact, *events.Connected, *events.LoggedOut, *events.AppStateSyncComplete, *events.HistorySync:
 		w.invalidateContactNames()
 	}
 	switch v := evt.(type) {
+	case *events.Blocklist:
+		w.refreshInboxBlocks(source, true)
 	case *events.Connected:
 		// Tersambung / berhasil reconnect.
 		w.mu.Lock()
+		if source != nil && w.client != source {
+			w.mu.Unlock()
+			return
+		}
 		w.status = "connected"
 		w.qrCode = ""
+		w.presenceSent = false
+		w.pendingActivity.Clear()
 		client := w.client
 		w.contactsSynced = true
 		syncReadStates := !w.readStatesSynced
@@ -694,30 +824,30 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// WhatsApp hanya mengirim event composing/paused bila perangkat tertaut
 		// menyatakan dirinya online. Jalankan sekali per reconnect; kegagalan
 		// presence tidak boleh menggagalkan koneksi utama.
-		if client != nil {
-			Go("presenceAvailable", func() {
-				if err := client.SendPresence(context.Background(), types.PresenceAvailable); err != nil {
-					log.Printf("WA agent %d gagal mengaktifkan presence: %v", w.agentID, err)
-				}
-			})
-		}
+		w.ensureInboxPresence(client)
 		// Jalankan rekonsiliasi juga saat reconnect, bukan hanya koneksi pertama.
 		// OfflineSyncCompleted di bawah akan men-debounce panggilan ini sampai seluruh
 		// event yang tertinggal selesai diterima.
+		w.refreshInboxBlocks(source, false)
 		w.scheduleReconciliation("connected", 2*time.Second)
-		Go("syncGroupNames", func() { w.refreshInboxGroups() })
+		w.goForClient(source, "syncGroupNames", func() { w.refreshInboxGroups() })
 		if syncReadStates {
-			Go("syncReadStates", func() {
+			w.goForClient(source, "syncReadStates", func() {
 				// Tunggu sinkronisasi awal whatsmeow selesai agar regular_low tidak
 				// berebut dengan patch startup. Retry menangani koneksi yang baru stabil.
 				time.Sleep(3 * time.Second)
 				var err error
 				for attempt := 1; attempt <= 3; attempt++ {
 					if err = w.syncReadStates(); err == nil {
+						w.retryChatSettings()
+						w.restoreInboxLabels()
 						log.Printf("WA agent %d: status baca antar perangkat tersinkron", w.agentID)
 						return
 					}
 					log.Printf("WA agent %d gagal sinkron status baca (percobaan %d/3): %v", w.agentID, attempt, err)
+					if appStateRateLimited(err) {
+						break
+					}
 					time.Sleep(time.Duration(attempt*3) * time.Second)
 				}
 				w.mu.Lock()
@@ -731,11 +861,30 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// Putus sementara (jaringan) — whatsmeow akan auto-reconnect sendiri.
 		log.Printf("WA agent %d: disconnected (mencoba reconnect otomatis)", w.agentID)
 
+	case *events.StreamReplaced, *events.ClientOutdated, *events.TemporaryBan, *events.ConnectFailure:
+		// whatsmeow deliberately stops automatic reconnect on these events.
+		// The watchdog must respect that decision, especially when another instance owns the stream.
+		w.mu.Lock()
+		if source == nil || source == w.client {
+			switch evt.(type) {
+			case *events.StreamReplaced:
+				w.status = "session_replaced"
+			case *events.ClientOutdated:
+				w.status = "client_outdated"
+			case *events.TemporaryBan:
+				w.status = "restricted"
+			default:
+				w.status = "connect_failed"
+			}
+		}
+		w.mu.Unlock()
+
 	case *events.OfflineSyncPreview:
 		log.Printf("WA agent %d: menerima %d event tertinggal (%d pesan)",
 			w.agentID, v.Total, v.Messages)
 
 	case *events.OfflineSyncCompleted:
+		w.ensureInboxPresence(source)
 		// Semua event yang tertinggal sudah diterima. Rekonsiliasi unread + stale
 		// sekali lagi agar pesan yang dikirim saat socket putus masuk ke Inbox.
 		log.Printf("WA agent %d: offline sync selesai (%d event), rekonsiliasi Inbox", w.agentID, v.Count)
@@ -745,18 +894,22 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// Sesi dicabut/di-logout dari HP atau di-banned — TIDAK bisa auto-recover, perlu scan ulang.
 		// Hapus sesi basi & buang client supaya Connect berikutnya bisa membuat QR baru.
 		w.mu.Lock()
-		if w.client != nil {
-			if w.client.Store != nil && w.client.Store.ID != nil {
-				_ = w.client.Store.Delete(context.Background())
-			}
-			w.client.Disconnect()
-			w.client = nil
+		if source != nil && w.client != source {
+			w.mu.Unlock()
+			return
 		}
-		w.status = "disconnected"
-		w.qrCode = ""
-		w.reconcileSeq++ // batalkan rekonsiliasi tertunda dari Connected
+		client, store := w.detachClientLocked()
+		// whatsmeow deletes its device while dispatching LoggedOut. Keep the
+		// database open until the next connect or intentional disconnect.
+		w.sessionStore = store
 		w.mu.Unlock()
+		if client != nil {
+			client.Disconnect()
+		}
 		log.Printf("WA agent %d: LOGGED OUT (reason=%v) — sesi dibersihkan, perlu scan QR ulang", w.agentID, v.Reason)
+
+	case *events.MediaRetry:
+		w.mediaRetries.deliver(source, v)
 
 	case *events.LabelEdit:
 		if onLabelEdit != nil && v.Action != nil {
@@ -764,22 +917,15 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		}
 
 	case *events.LabelAssociationChat:
-		if onLabelAssoc != nil && v.Action != nil {
-			number, err := phoneNumberForJID(context.Background(), w.client, v.JID)
-			if err != nil {
-				log.Printf("WA agent %d: label %s gagal mengubah JID %s ke nomor: %v", w.agentID, v.LabelID, v.JID, err)
-				return
-			}
-			if number != "" {
-				onLabelAssoc(w.agentID, number, v.JID.String(), v.LabelID, v.Action.GetLabeled())
-			}
+		if onLabelAssoc != nil && v.Action != nil && v.LabelID != "" {
+			w.receiveChatSetting(v.JID, v.LabelID, v.Action.GetLabeled(), v.Timestamp)
 		}
-
 	case *events.CallOffer:
 		kind := "voice"
 		if v.Data != nil && v.Data.GetChildByTag("video").Tag != "" {
 			kind = "video"
 		}
+		w.trackInboxOffer(source, v.BasicCallMeta, kind)
 		w.recordCallSignal(v.BasicCallMeta, "received", kind, true)
 	case *events.CallOfferNotice:
 		if v.Type == "group" && v.GroupJID.IsEmpty() {
@@ -791,15 +937,22 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		}
 		w.recordCallSignal(v.BasicCallMeta, "received", kind, true)
 	case *events.CallAccept:
+		w.liveOffers.end(source, v.CallID, true)
 		w.recordCallSignal(v.BasicCallMeta, "connected", "", false)
 	case *events.CallTerminate:
+		w.liveOffers.end(source, v.CallID, false)
 		w.recordCallSignal(v.BasicCallMeta, "ended", "", false)
 	case *events.CallReject:
+		w.liveOffers.end(source, v.CallID, true)
 		w.recordCallSignal(v.BasicCallMeta, "rejected", "", false)
 
 	case *events.AppState:
+		if v.GetQuickReplyAction() != nil {
+			w.applyQuickReply(source, v)
+		}
 		if record, ok := w.historyCallRecord(v.GetCallLogAction().GetCallLogRecord()); ok {
 			w.storeLiveCall(record)
+			w.confirmInboxMissed(source, record)
 		}
 
 	case *events.HistorySync:
@@ -808,7 +961,10 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// Respons ON_DEMAND yang valid dapat berisi nol percakapan ketika tidak ada
 		// pesan tambahan. Tetap proses agar waiter manual tidak salah timeout.
 		if v.Data != nil && onHistorySync != nil {
-			Go("historySync", func() { w.processHistorySync(v) })
+			w.goForClient(source, "historySync", func() {
+				w.retryChatSettings()
+				w.processHistorySync(v)
+			})
 		}
 
 	case *events.MarkChatAsRead:
@@ -824,10 +980,12 @@ func (w *waInstance) handleEvent(evt interface{}) {
 			if number != "" {
 				read := v.Action.GetRead()
 				stateAt := w.orderedLiveMessageTime(number, v.Timestamp)
-				Go("onWhatsAppReadState", func() { onWhatsAppReadState(w.agentID, number, read, stateAt) })
+				w.goForClient(source, "onWhatsAppReadState", func() { onWhatsAppReadState(w.agentID, number, read, stateAt) })
 			}
 		}
 
+	case *events.Star:
+		w.handleMessageStar(v)
 	case *events.Pin:
 		w.handleChatPin(v)
 
@@ -835,7 +993,19 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		w.handleChatArchive(v)
 	case *events.DeleteChat:
 		w.handleChatDelete(v)
+	case *events.AppStateSyncError:
+		if v.Name == appstate.WAPatchRegularLow && v.Error != nil {
+			w.recordInboxStateSync("failed", v.Error)
+		}
+	case *events.PushNameSetting:
+		w.ensureInboxPresence(source)
 	case *events.AppStateSyncComplete:
+		if v.Name == appstate.WAPatchCriticalBlock {
+			w.ensureInboxPresence(source)
+		}
+		if v.Name == appstate.WAPatchRegular {
+			w.completeQuickReplySync(source)
+		}
 		if v.Name == appstate.WAPatchRegularLow {
 			w.completeInboxStateSync(v.Recovery)
 		}
@@ -845,7 +1015,8 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// atau perangkat tertaut lain (terutama saat read receipts dimatikan).
 		// Ini adalah sinyal otoritatif untuk menghapus badge Inbox.
 		if isOwnerReadReceipt(v) {
-			if onWhatsAppReadState != nil {
+			played := (v.Type == types.ReceiptTypePlayedSelf || v.Type == types.ReceiptTypePlayed) && onAudioPlayed != nil
+			if onWhatsAppReadState != nil || played {
 				chat := v.Chat
 				if chat.Server == types.HiddenUserServer && !v.RecipientAlt.IsEmpty() {
 					chat = v.RecipientAlt
@@ -858,16 +1029,26 @@ func (w *waInstance) handleEvent(evt interface{}) {
 						number = resolved
 					}
 				}
-				if number != "" {
+				if number != "" && (chat.Server == types.GroupServer || chat.Server == types.DefaultUserServer || number != chat.User) {
 					stateAt := w.orderedLiveMessageTime(number, v.Timestamp)
-					Go("onWhatsAppReadSelf", func() { onWhatsAppReadState(w.agentID, number, true, stateAt) })
+					ids := make([]string, 0, len(v.MessageIDs))
+					for _, id := range v.MessageIDs {
+						ids = append(ids, string(id))
+					}
+					w.goForClient(source, "onWhatsAppReadSelf", func() {
+						if played {
+							onAudioPlayed(w.agentID, number, ids, stateAt)
+						}
+						if onWhatsAppReadState != nil {
+							onWhatsAppReadState(w.agentID, number, true, stateAt)
+						}
+					})
 				}
 			}
 			return
 		}
 		// Status pengiriman pesan KELUAR kita (delivered/read/played) dari lawan chat.
-		// Hanya DM; marker milik kita sendiri sudah ditangani di atas.
-		if onReceipt == nil || v.IsGroup || v.IsFromMe {
+		if onReceipt == nil || v.IsFromMe {
 			return
 		}
 		var status string
@@ -886,33 +1067,107 @@ func (w *waInstance) handleEvent(evt interface{}) {
 			ids = append(ids, string(id))
 		}
 		meta := ReceiptMeta{Recipient: v.Sender.User, Status: status, MessageIDs: ids, Timestamp: v.Timestamp.Unix()}
-		Go("onReceipt", func() { onReceipt(w.agentID, meta) })
+		if v.IsGroup || v.Chat.Server == types.GroupServer {
+			if !IsGroupJID(v.Chat.String()) || !participantID.MatchString(v.Sender.ToNonAD().String()) {
+				return
+			}
+			meta.Group, meta.Participant = v.Chat.String(), v.Sender.ToNonAD().String()
+			if v.SenderAlt.Server == types.DefaultUserServer && !v.SenderAlt.IsEmpty() {
+				meta.Participant = v.SenderAlt.ToNonAD().String()
+			}
+		}
+		peer := v.MessageSource
+		w.goForClient(source, "onReceipt", func() {
+			if meta.Group == "" {
+				meta.DirectChat = inboxPresenceSender(source, peer)
+			} else if peer.Sender.Server == types.HiddenUserServer && peer.SenderAlt.IsEmpty() {
+				if number, err := phoneNumberForJID(context.Background(), source, peer.Sender); err == nil && number != "" {
+					meta.Participant = types.NewJID(number, types.DefaultUserServer).String()
+				}
+			}
+			onReceipt(w.agentID, meta)
+		})
 
+	case *events.Presence:
+		w.goForClient(source, "peerPresence", func() { w.observePresence(source, v) })
+	case *events.DeleteForMe:
+		w.goForClient(source, "deleteForMe", func() { w.handleDeleteForMe(source, v) })
 	case *events.ChatPresence:
 		// Jangan pernah menampilkan aktivitas perangkat kita sendiri sebagai
 		// indikator pelanggan. Resolve LID di goroutine agar event loop WA ringan.
-		if onChatPresence == nil || v.IsFromMe {
+		if onChatPresence == nil || v.IsFromMe || (v.State != types.ChatPresenceComposing && v.State != types.ChatPresencePaused) ||
+			(v.IsGroup && v.Chat.Server != types.GroupServer) || v.Chat.Server == types.BroadcastServer || v.Chat.Server == types.NewsletterServer {
 			return
 		}
-		source := v.MessageSource
+		presence := v.MessageSource
 		active := v.State == types.ChatPresenceComposing
+		notify := onChatPresence
+		// A slow local name/LID lookup must never revive a paused indicator.
+		key := [2]types.JID{presence.Chat.ToNonAD(), presence.Sender.ToNonAD()}
+		w.pendingActivity.Store(key, v)
 		w.mu.Lock()
 		client := w.client
 		w.mu.Unlock()
-		Go("onChatPresence", func() {
-			sender := inboxPresenceSender(client, source)
-			if sender != "" {
-				onChatPresence(w.agentID, sender, active)
+		w.goForClient(source, "onChatPresence", func() {
+			sender := inboxPresenceSender(client, presence)
+			if sender == "" {
+				w.pendingActivity.CompareAndDelete(key, v)
+				return
+			}
+			detail := ChatActivity{Recording: v.Media == types.ChatPresenceMediaAudio}
+			if presence.IsGroup || presence.Chat.Server == types.GroupServer {
+				detail.Participant = presence.Sender.ToNonAD().String()
+				participant := presence.Sender.ToNonAD()
+				if presence.SenderAlt.Server == types.DefaultUserServer && !presence.SenderAlt.IsEmpty() {
+					participant = presence.SenderAlt.ToNonAD()
+				}
+				if active {
+					detail.Member = w.liveName(participant)
+				}
+			}
+			if w.pendingActivity.CompareAndDelete(key, v) {
+				notify(w.agentID, sender, active, detail)
 			}
 		})
 
 	case *events.JoinedGroup:
-		w.rememberInboxGroup(&v.GroupInfo)
+		addedBy := joinedGroupActor(v)
+		w.recordInboxGroup(&v.GroupInfo, &addedBy)
+		if onGroupUpdate != nil {
+			onGroupUpdate(w.agentID, GroupUpdate{Group: v.JID.String(), Joined: true, At: time.Now()})
+		}
 	case *events.GroupInfo:
+		if v.Ephemeral != nil && v.JID.Server == types.GroupServer {
+			w.goForClient(source, "groupExpiry", func() { w.observeExpiry(v.JID.String(), v.Ephemeral.DisappearingTimer, v.Timestamp.Unix()) })
+		}
 		if v.Name != nil {
 			w.rememberInboxGroup(&types.GroupInfo{JID: v.JID, GroupName: *v.Name})
 		}
+		if onGroupUpdate != nil && v.JID.Server == types.GroupServer {
+			w.goForClient(source, "groupUpdate", func() { w.notifyGroup(v) })
+		}
+	case *events.Picture:
+		if onGroupUpdate != nil && v.JID.Server == types.GroupServer {
+			w.goForClient(source, "groupPhoto", func() {
+				text := "Foto grup diubah"
+				if v.Remove {
+					text = "Foto grup dihapus"
+				}
+				onGroupUpdate(w.agentID, GroupUpdate{Group: v.JID.String(), Photo: true, At: v.Timestamp, Text: text})
+			})
+		}
+	case *events.UndecryptableMessage:
+		if v.UnavailableType == events.UnavailableTypeViewOnce && v.Info.Chat.Server != types.BroadcastServer && v.Info.Chat.Server != types.NewsletterServer {
+			w.storeResentMessage(&events.Message{Info: v.Info, IsViewOnce: true})
+		}
+	case *events.NewsletterLiveUpdate:
+		w.channelUpdate(source, v.JID)
+		return
 	case *events.Message:
+		if v.Info.Chat.Server == types.NewsletterServer {
+			w.channelUpdate(source, v.Info.Chat)
+			return
+		}
 		// status@broadcast (Status/Story) dan @newsletter adalah saluran sistem
 		// WhatsApp, bukan pelanggan. whatsmeow menandai pesan broadcast sebagai
 		// IsGroup=true (lihat parseMessageSource di library), sehingga tanpa filter
@@ -920,16 +1175,43 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// ("+status@broadcast"). History Sync sudah memfilter di processHistorySync;
 		// jalur live ini harus konsisten. Letakkan paling awal agar revoke/echo
 		// broadcast pun tidak diproses.
-		if v.Info.Chat.Server == types.BroadcastServer || v.Info.Chat.Server == types.NewsletterServer {
+		if v.Info.Chat.Server == types.BroadcastServer {
 			return
 		}
-		if IsWhatsAppServiceSender(v.Info.Chat.ToNonAD().String()) {
-			// Official announcements belong in Inbox, never in the AI reply pipeline.
+		if !v.Info.IsFromMe && v.SourceWebMsg == nil {
+			w.pendingActivity.Delete([2]types.JID{v.Info.Chat.ToNonAD(), v.Info.Sender.ToNonAD()})
+		}
+		if setting := v.Message.GetProtocolMessage(); setting != nil && setting.GetType() == waProto.ProtocolMessage_EPHEMERAL_SETTING {
+			w.goForClient(source, "privateExpiry", func() {
+				at := setting.GetEphemeralSettingTimestamp()
+				if at <= 0 {
+					at = v.Info.Timestamp.Unix()
+				}
+				chat := v.Info.Chat
+				if chat.Server == types.HiddenUserServer && v.Info.SenderAlt.Server == types.DefaultUserServer && !v.Info.IsFromMe {
+					chat = v.Info.SenderAlt
+				}
+				w.observeExpiry(inboxPresenceSender(source, types.MessageSource{Chat: chat}), setting.GetEphemeralExpiration(), at)
+			})
+			return
+		}
+		if w.handlePollVote(source, v) {
+			return
+		}
+		if messagePoll(v.Message) != nil {
+			w.storeResentMessage(v)
+			return
+		}
+		if w.handleTextEdit(v) {
+			return
+		}
+		if eventViewOnceLabel(v) != "" || IsWhatsAppServiceSender(v.Info.Chat.ToNonAD().String()) {
+			// History only. Never download private media or submit it to AI.
 			w.storeResentMessage(v)
 			return
 		}
 		if activity, ok := historicalSystemActivity(v.SourceWebMsg, NormalizeInboxSender(v.Info.Chat.String())); ok && onHistorySync != nil {
-			Go("inboxSystemActivity", func() { _, _, _ = onHistorySync(w.agentID, []HistoricalMessage{activity}) })
+			w.goForClient(source, "inboxSystemActivity", func() { _, _, _ = onHistorySync(w.agentID, []HistoricalMessage{activity}) })
 			return
 		}
 		if w.handleInboxRecoveryPeerResponse(v) {
@@ -938,7 +1220,7 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		if w.handleHistoryPeerResponse(v) {
 			return
 		}
-		if w.handleCallMessage(v) {
+		if w.handleCallMessage(v, source) {
 			return
 		}
 		if w.handleMessagePin(v) {
@@ -952,7 +1234,7 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// sama-sama menyinkron ke Inbox.
 		if messageID := revokedMessageID(v); messageID != "" {
 			if onMessageRevoke != nil {
-				Go("onMessageRevoke", func() { onMessageRevoke(w.agentID, messageID) })
+				w.goForClient(source, "onMessageRevoke", func() { onMessageRevoke(w.agentID, messageID) })
 			}
 			return
 		}
@@ -966,8 +1248,8 @@ func (w *waInstance) handleEvent(evt interface{}) {
 		// tidak hilang. Jalur ini tetap tidak pernah memicu AI/CRM/webhook personal.
 		if v.Info.IsGroup {
 			if onGroupMessage != nil {
-				text := groupMessageText(v)
-				if strings.TrimSpace(text) == "" {
+				meta := groupInboxContent(v)
+				if strings.TrimSpace(meta.Text) == "" {
 					return // Protocol/key-distribution packets are not customer messages.
 				}
 				sender := v.Info.Sender
@@ -978,17 +1260,10 @@ func (w *waInstance) handleEvent(evt interface{}) {
 				if sender.Server == types.DefaultUserServer {
 					senderPN = sender.User
 				}
-				meta := GroupMessageMeta{
-					GroupJID:   v.Info.Chat.String(),
-					SenderJID:  v.Info.Sender.String(),
-					SenderPN:   senderPN,
-					SenderName: v.Info.PushName,
-					Text:       text,
-					MessageID:  string(v.Info.ID),
-					Timestamp:  v.Info.Timestamp,
-					FromMe:     v.Info.IsFromMe,
-				}
-				Go("onGroupMessage", func() { onGroupMessage(w.agentID, meta) })
+				meta.GroupJID, meta.SenderJID = v.Info.Chat.String(), v.Info.Sender.String()
+				meta.SenderPN, meta.SenderName = senderPN, v.Info.PushName
+				meta.MessageID, meta.Timestamp, meta.FromMe = string(v.Info.ID), v.Info.Timestamp, v.Info.IsFromMe
+				w.goForClient(source, "onGroupMessage", func() { onGroupMessage(w.agentID, meta) })
 			}
 			return
 		}
@@ -1006,7 +1281,7 @@ func (w *waInstance) handleEvent(evt interface{}) {
 						recipient = v.Info.RecipientAlt
 					}
 					in.Timestamp = w.orderedLiveMessageTime(recipient.User, v.Info.Timestamp)
-					Go("onOwnMessage", func() { onOwnMessage(w.agentID, recipient, in) })
+					w.goForClient(source, "onOwnMessage", func() { onOwnMessage(w.agentID, recipient, in) })
 				}
 			}
 			return
@@ -1036,7 +1311,7 @@ func (w *waInstance) handleEvent(evt interface{}) {
 			contact = v.Info.SenderAlt
 		}
 		in.Timestamp = w.orderedLiveMessageTime(contact.User, v.Info.Timestamp)
-		Go("onMessage", func() { onMessage(w.agentID, contact, in) })
+		w.goForClient(source, "onMessage", func() { onMessage(w.agentID, contact, in) })
 	}
 }
 
@@ -1051,7 +1326,7 @@ func (w *waInstance) scheduleReconciliation(reason string, delay time.Duration) 
 	w.reconcileSeq++
 	seq := w.reconcileSeq
 	w.mu.Unlock()
-	Go("reconcile-"+reason, func() {
+	w.GoForAccount("reconcile-"+reason, func() {
 		if delay > 0 {
 			time.Sleep(delay)
 		}
@@ -1125,19 +1400,21 @@ func (w *waInstance) storeResentMessage(v *events.Message) {
 	if text == "" {
 		return
 	}
-	num := ""
 	chat := v.Info.Chat
-	if chat.Server == types.HiddenUserServer && !v.Info.RecipientAlt.IsEmpty() && v.Info.IsFromMe {
-		chat = v.Info.RecipientAlt
-	}
-	if v.Info.IsFromMe {
-		num = chat.User
-	} else {
-		contact := v.Info.Sender
-		if contact.Server == types.HiddenUserServer && !v.Info.SenderAlt.IsEmpty() {
-			contact = v.Info.SenderAlt
+	num := chat.ToNonAD().String()
+	if chat.Server != types.GroupServer {
+		if chat.Server == types.HiddenUserServer {
+			if v.Info.IsFromMe && !v.Info.RecipientAlt.IsEmpty() {
+				chat = v.Info.RecipientAlt
+			}
+			if !v.Info.IsFromMe && !v.Info.SenderAlt.IsEmpty() {
+				chat = v.Info.SenderAlt
+			}
 		}
-		num = contact.User
+		w.mu.Lock()
+		client := w.client
+		w.mu.Unlock()
+		num, _ = phoneNumberForJID(context.Background(), client, chat)
 	}
 	num = NormalizeInboxSender(num)
 	if num == "" {
@@ -1145,33 +1422,23 @@ func (w *waInstance) storeResentMessage(v *events.Message) {
 	}
 	msgID := string(v.Info.ID)
 	ts := v.Info.Timestamp
-	// Jangan pakai time.Now() untuk created_at — itu menggeser pesan kemarin ke "Hari ini".
-	// Bila timestamp WA kosong, pertahankan created_at lama (stub) atau relatif
-	// terhadap tetangga terdekat. Setelah itu kirim lewat handler history kanonik:
-	// jalur tersebut menangani unique ID, media metadata, tip monotonik, dan SSE.
+	// Only an existing copy of this exact stanza can supply its missing timestamp.
 	if ts.IsZero() || ts.Year() < 2020 {
 		var existing models.ChatHistory
-		if database.DB.Select("created_at").
+		if database.DB == nil || database.DB.Select("created_at").
 			Where("agent_id = ? AND wa_msg_id = ?", w.agentID, msgID).
-			First(&existing).Error == nil && !existing.CreatedAt.IsZero() {
-			ts = existing.CreatedAt
-		} else {
-			var neighbor models.ChatHistory
-			if database.DB.Select("created_at").
-				Where("agent_id = ? AND sender = ?", w.agentID, num).
-				Order("created_at DESC, id DESC").First(&neighbor).Error == nil {
-				ts = neighbor.CreatedAt.Add(-time.Second)
-			} else {
-				ts = time.Now().Add(-time.Minute)
-			}
+			First(&existing).Error != nil || existing.CreatedAt.Year() < 2020 {
+			return
 		}
+		ts = existing.CreatedAt
 	}
 	if onHistorySync == nil {
 		log.Printf("WA agent %d: handler history belum siap; resend %s ditunda", w.agentID, msgID)
 		return
 	}
 	imported, skipped, err := onHistorySync(w.agentID, []HistoricalMessage{{
-		Sender: num, Text: text, FromMe: v.Info.IsFromMe,
+		Sender: num, Text: text, FromMe: v.Info.IsFromMe, PollJSON: in.PollJSON,
+		AdReferral:     in.AdReferral,
 		ParticipantJID: v.Info.Sender.ToNonAD().String(),
 		MediaType:      in.MediaType, FileName: in.FileName, Mimetype: in.Mimetype,
 		MediaMetadata: in.MediaMetadata,
@@ -1230,6 +1497,7 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 
 	batch := make([]HistoricalMessage, 0, 250)
 	states := make([]HistoryChatState, 0, len(evt.Data.GetConversations()))
+	var edits []MessageEdit
 	revokedMessageIDs := make(map[string]struct{})
 	flush := func() bool {
 		if len(batch) == 0 {
@@ -1302,6 +1570,7 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 		lastMsgAt := historyConversationTime(conv)
 		states = append(states, HistoryChatState{
 			Sender: sender, UnreadCount: unread, MarkedUnread: conv.GetMarkedAsUnread(),
+			ExpirySeconds: conv.GetEphemeralExpiration(), ExpiryChangedAt: conv.GetEphemeralSettingTimestamp(),
 			Archived:  conv.GetArchived(),
 			Timestamp: lastMsgAt, Name: historyConversationName(conv, sender),
 		})
@@ -1380,6 +1649,12 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 			if parseErr != nil || msgEvt == nil || msgEvt.Info.ID == "" {
 				continue
 			}
+			if change, handled := parseTextEdit(msgEvt, sender); handled {
+				if change.ID != "" {
+					edits = append(edits, change)
+				}
+				continue
+			}
 			if enc := msgEvt.Message.GetEncReactionMessage(); enc != nil {
 				log.Printf("WA agent %d: reaksi terenkripsi di riwayat %s target %s", w.agentID, sender, enc.GetTargetMessageKey().GetID())
 			}
@@ -1412,7 +1687,14 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 					return
 				}
 			}
-			text, mediaType, fileName, mimetype, replyTo, replyText := historicalMessageContent(msgEvt.Message)
+			var text, mediaType, fileName, mimetype, replyTo, replyText string
+			var referral *models.AdReferral
+			if label := eventViewOnceLabel(msgEvt); label != "" {
+				text, mediaType = label, MediaViewOnce
+			} else {
+				text, mediaType, fileName, mimetype, replyTo, replyText = historicalMessageContent(msgEvt.Message)
+				referral = incomingAdReferral(msgEvt)
+			}
 			if strings.TrimSpace(text) == "" && mediaType == "" {
 				continue
 			}
@@ -1441,17 +1723,21 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 			}
 			batch = append(batch, HistoricalMessage{
 				Sender: sender, Text: text, FromMe: msgEvt.Info.IsFromMe,
+				AdReferral:     referral,
+				Starred:        webMsg.Starred,
 				ParticipantJID: msgEvt.Info.Sender.ToNonAD().String(),
 				MediaType:      mediaType, FileName: fileName, Mimetype: mimetype,
 				WAMsgID: string(msgEvt.Info.ID), ReplyTo: replyTo, ReplyText: replyText,
 				PushName: pushName, Timestamp: msgEvt.Info.Timestamp,
-				DeliveryStatus: historyDeliveryStatus(webMsg.GetStatus(), msgEvt.Info.IsFromMe),
+				DeliveryStatus: historyDeliveryStatus(webMsg.Status, msgEvt.Info.IsFromMe),
 			})
 			msgInChunk++
 			if isGroup {
 				groupMsgInChunk++
 			}
-			if mediaType != "" {
+			if poll := messagePoll(msgEvt.Message); poll != nil && mediaType == "poll" {
+				batch[len(batch)-1].PollJSON = poll.JSON()
+			} else if mediaType != "" && mediaType != "contact" && mediaType != MediaViewOnce && mediaType != "poll" {
 				batch[len(batch)-1].MediaMetadata, _ = proto.Marshal(msgEvt.Message)
 			}
 			if len(batch) >= 250 && !flush() {
@@ -1467,6 +1753,11 @@ func (w *waInstance) processHistorySync(evt *events.HistorySync) {
 	if onMessageRevoke != nil {
 		for messageID := range revokedMessageIDs {
 			onMessageRevoke(w.agentID, messageID)
+		}
+	}
+	if onMessageEdit != nil {
+		for _, change := range edits {
+			_ = onMessageEdit(w.agentID, change)
 		}
 	}
 	if msgInChunk > 0 || diagnostics.Reactions > 0 {
@@ -1527,10 +1818,14 @@ func (w *waInstance) DownloadHistoricalMedia(ctx context.Context, metadata []byt
 	if !connected {
 		return nil, errors.New("WhatsApp belum terhubung")
 	}
-	var msg waProto.Message
-	if err := proto.Unmarshal(metadata, &msg); err != nil {
+	var envelope waProto.Message
+	if err := proto.Unmarshal(metadata, &envelope); err != nil {
 		return nil, fmt.Errorf("metadata media rusak: %w", err)
 	}
+	if viewOnceLabel(&envelope, false) != "" {
+		return nil, errors.New("media sekali lihat tidak dapat diunduh")
+	}
+	msg := unwrapHistoryMessage(&envelope)
 	switch {
 	case msg.GetImageMessage() != nil:
 		return client.Download(ctx, msg.GetImageMessage())
@@ -1628,11 +1923,15 @@ func historicalEmbeddedReactions(webMsg *waWeb.WebMessageInfo, sender, targetID 
 	return out
 }
 
-func historyDeliveryStatus(status waWeb.WebMessageInfo_Status, fromMe bool) string {
-	if !fromMe {
+func historyDeliveryStatus(status *waWeb.WebMessageInfo_Status, fromMe bool) string {
+	if !fromMe || status == nil {
 		return ""
 	}
-	switch status {
+	switch *status {
+	case waWeb.WebMessageInfo_ERROR:
+		return "failed_send"
+	case waWeb.WebMessageInfo_PENDING:
+		return "pending"
 	case waWeb.WebMessageInfo_DELIVERY_ACK:
 		return "delivered"
 	case waWeb.WebMessageInfo_READ:
@@ -1649,9 +1948,18 @@ func historicalMessageContent(m *waProto.Message) (text, mediaType, fileName, mi
 	if m == nil {
 		return
 	}
+	if label := viewOnceLabel(m, false); label != "" {
+		return label, MediaViewOnce, "", "", "", ""
+	}
 	// Buka wrapper FutureProof (ephemeral/view-once/dll) bila ParseWebMessage
 	// tidak sempat unwrap (path manual/unit test).
 	m = unwrapHistoryMessage(m)
+	if poll := messagePoll(m); poll != nil {
+		return poll.Text(), "poll", "", "", "", ""
+	}
+	if preview, ci, ok := inboxContactContent(m); ok {
+		return preview, "contact", "", "", contextReplyID(ci), contextReplyPreview(ci)
+	}
 	if t := m.GetConversation(); t != "" {
 		return t, "", "", "", "", ""
 	}
@@ -1665,7 +1973,7 @@ func historicalMessageContent(m *waProto.Message) (text, mediaType, fileName, mi
 	}
 	if doc := m.GetDocumentMessage(); doc != nil {
 		ci := doc.GetContextInfo()
-		return doc.GetCaption(), "document", doc.GetFileName(), doc.GetMimetype(), contextReplyID(ci), contextReplyPreview(ci)
+		return doc.GetCaption(), "document", documentName(doc), doc.GetMimetype(), contextReplyID(ci), contextReplyPreview(ci)
 	}
 	if vid := m.GetVideoMessage(); vid != nil {
 		ci := vid.GetContextInfo()
@@ -1700,30 +2008,58 @@ func historicalMessageContent(m *waProto.Message) (text, mediaType, fileName, mi
 	return
 }
 
-// unwrapHistoryMessage membuka wrapper FutureProof yang umum di history/export.
-func unwrapHistoryMessage(m *waProto.Message) *waProto.Message {
-	if m == nil {
-		return m
+// History can nest wrappers in a different order than a live message.
+const MediaViewOnce = "view_once"
+
+func ViewOnceLabel(kind string) string {
+	switch kind {
+	case "image":
+		return "Foto sekali lihat"
+	case "video":
+		return "Video sekali lihat"
+	case "audio":
+		return "Pesan suara sekali dengar"
+	default:
+		return "Media sekali lihat"
 	}
+}
+
+// Some interactive menus also use a view-once wrapper. Only treat actual
+// media as private, even if whatsmeow already removed the wrapper.
+func viewOnceLabel(m *waProto.Message, wrapped bool) string {
+	if m == nil && wrapped {
+		return ViewOnceLabel("")
+	}
+	for i := 0; i < 4 && m != nil; i++ {
+		event := (&events.Message{RawMessage: m}).UnwrapRaw()
+		wrapped = wrapped || event.IsViewOnce
+		if event.Message == m {
+			break
+		}
+		m = event.Message
+	}
+	switch {
+	case m.GetImageMessage() != nil && (wrapped || m.GetImageMessage().GetViewOnce()):
+		return ViewOnceLabel("image")
+	case m.GetVideoMessage() != nil && (wrapped || m.GetVideoMessage().GetViewOnce()):
+		return ViewOnceLabel("video")
+	case m.GetAudioMessage() != nil && (wrapped || m.GetAudioMessage().GetViewOnce()):
+		return ViewOnceLabel("audio")
+	}
+	return ""
+}
+
+func eventViewOnceLabel(v *events.Message) string {
+	return viewOnceLabel(v.Message, v.IsViewOnce || v.IsViewOnceV2 || v.IsViewOnceV2Extension)
+}
+
+func unwrapHistoryMessage(m *waProto.Message) *waProto.Message {
 	for i := 0; i < 4; i++ {
-		switch {
-		case m.GetDeviceSentMessage().GetMessage() != nil:
-			m = m.GetDeviceSentMessage().GetMessage()
-		case m.GetEphemeralMessage().GetMessage() != nil:
-			m = m.GetEphemeralMessage().GetMessage()
-		case m.GetViewOnceMessage().GetMessage() != nil:
-			m = m.GetViewOnceMessage().GetMessage()
-		case m.GetViewOnceMessageV2().GetMessage() != nil:
-			m = m.GetViewOnceMessageV2().GetMessage()
-		case m.GetViewOnceMessageV2Extension().GetMessage() != nil:
-			m = m.GetViewOnceMessageV2Extension().GetMessage()
-		case m.GetDocumentWithCaptionMessage().GetMessage() != nil:
-			m = m.GetDocumentWithCaptionMessage().GetMessage()
-		case m.GetEditedMessage().GetMessage() != nil:
-			m = m.GetEditedMessage().GetMessage()
-		default:
+		inner := events.UnwrapMessage(m)
+		if inner == m {
 			return m
 		}
+		m = inner
 	}
 	return m
 }
@@ -1757,22 +2093,65 @@ func cleanHistoryExportFormat(text string) string {
 	return historyExportPattern.ReplaceAllString(text, "")
 }
 
+// WhatsApp may deliver Connected before the push name needed by SendPresence.
+// Retry on initial profile sync and when a direct thread is opened, without
+// advertising on every refresh or letting an old client update the new one.
+func (w *waInstance) ensureInboxPresence(client *whatsmeow.Client) {
+	if client == nil {
+		return
+	}
+	w.goForClient(client, "presenceAvailable", func() {
+		w.presenceMu.Lock()
+		defer w.presenceMu.Unlock()
+		w.mu.Lock()
+		needed := !w.presenceSent && w.client == client
+		w.mu.Unlock()
+		if !needed || !client.IsConnected() || !client.IsLoggedIn() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if err := client.SendPresence(ctx, types.PresenceAvailable); err != nil {
+			log.Printf("WA agent %d gagal mengaktifkan presence: %v", w.agentID, err)
+			return
+		}
+		w.mu.Lock()
+		if w.client == client {
+			w.presenceSent = true
+		}
+		w.mu.Unlock()
+	})
+}
+
 func inboxPresenceSender(client *whatsmeow.Client, source types.MessageSource) string {
 	if source.IsGroup || source.Chat.Server == types.GroupServer {
 		return strings.TrimSpace(source.Chat.String())
 	}
-	jid := source.Sender
-	if jid.IsEmpty() {
-		jid = source.Chat
+	// Prefer explicit phone identities. Some chat-state frames carry the
+	// phone on Chat and only an unmapped LID on Sender. Never guess from a LID.
+	if source.Chat.Server == types.NewsletterServer || source.Chat.Server == types.BroadcastServer {
+		return ""
 	}
-	if jid.Server == types.HiddenUserServer && !source.SenderAlt.IsEmpty() {
-		jid = source.SenderAlt
+	candidates := []types.JID{source.Sender, source.SenderAlt, source.Chat}
+	for _, raw := range candidates {
+		if !raw.IsEmpty() && (raw.Server == types.DefaultUserServer || raw.Server == types.LegacyUserServer || raw.Server == types.HostedServer) {
+			return NormalizePhone("+" + raw.User)
+		}
 	}
-	number := ""
-	if resolved, err := phoneNumberForJID(context.Background(), client, jid); err == nil {
-		number = resolved
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	for _, raw := range candidates {
+		if raw.Server == types.HostedLIDServer {
+			raw.Server = types.HiddenUserServer
+		}
+		if raw.Server != types.HiddenUserServer || raw.IsEmpty() {
+			continue
+		}
+		if pn, err := phoneNumberForJID(ctx, client, raw); err == nil && pn != "" {
+			return NormalizePhone("+" + pn)
+		}
 	}
-	return NormalizePhone(number)
+	return ""
 }
 
 func protocolRevokeTargetID(message *waProto.Message) string {
@@ -1847,7 +2226,7 @@ func (w *waInstance) GetStatus() string {
 	defer w.mu.Unlock()
 	// Kalau cache bilang "connected" tapi socket sebenarnya turun, laporkan "connecting"
 	// supaya dashboard tidak menipu "Online" padahal tidak bisa kirim.
-	if w.status == "connected" && (w.client == nil || !w.client.IsConnected()) {
+	if w.status == "connected" && (!w.readyLocked() || !w.client.IsConnected() || !w.client.IsLoggedIn()) {
 		return "connecting"
 	}
 	return w.status
@@ -1858,7 +2237,7 @@ func (w *waInstance) GetStatus() string {
 func (w *waInstance) IsConnected() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.client != nil && w.client.IsConnected() && w.client.IsLoggedIn()
+	return w.readyLocked() && w.client.IsConnected() && w.client.IsLoggedIn()
 }
 
 func (w *waInstance) HistorySyncStatus() HistorySyncStatus {
@@ -2227,13 +2606,14 @@ func (w *waInstance) ReserveRecentHistorySync(sender string) (HistorySyncStatus,
 
 	w.mu.Lock()
 	client := w.client
-	connected := client != nil && client.IsConnected() && client.IsLoggedIn()
+	connected := w.readyLocked() && client.IsConnected() && client.IsLoggedIn()
 	if !connected {
 		w.mu.Unlock()
 		w.historyRequestMu.Unlock()
 		return w.HistorySyncStatus(), errors.New("WhatsApp belum tersambung")
 	}
 	now := time.Now()
+	w.historyOwner = w.account
 	w.historySeq++
 	w.historyStatus = HistorySyncStatus{
 		State: "syncing", Mode: "recent", Sender: sender, StartedAt: &now,
@@ -2246,6 +2626,14 @@ func (w *waInstance) ReserveRecentHistorySync(sender string) (HistorySyncStatus,
 
 func (w *waInstance) RunReservedRecentHistorySync(sender string) error {
 	defer w.historyRequestMu.Unlock()
+	// Never block behind an account writer with a history reservation held.
+	if !w.accountMu.TryRLock() {
+		return ErrWAAccountChanged
+	}
+	defer w.accountMu.RUnlock()
+	if w.Account() != w.historyOwner {
+		return ErrWAAccountChanged
+	}
 	// Re-read a few legacy empty group placeholders to identify their actual
 	// payload. Only a subsequently verified pin action may remove a placeholder.
 	if IsGroupJID(sender) {
@@ -2528,13 +2916,14 @@ func (w *waInstance) ReserveDeepHistorySync(sender string) (HistorySyncStatus, e
 
 	w.mu.Lock()
 	client := w.client
-	connected := client != nil && client.IsConnected() && client.IsLoggedIn()
+	connected := w.readyLocked() && client.IsConnected() && client.IsLoggedIn()
 	if !connected {
 		w.mu.Unlock()
 		w.historyRequestMu.Unlock()
 		return w.HistorySyncStatus(), errors.New("WhatsApp belum tersambung")
 	}
 	now := time.Now()
+	w.historyOwner = w.account
 	w.historySeq++
 	w.historyStatus = HistorySyncStatus{
 		State: "syncing", Mode: "deep", Sender: sender, StartedAt: &now,
@@ -2558,6 +2947,14 @@ func (w *waInstance) ReserveDeepHistorySync(sender string) (HistorySyncStatus, e
 // kepada worker tanpa celah tempat job lain menyelip.
 func (w *waInstance) RunReservedDeepHistorySync(sender string) error {
 	defer w.historyRequestMu.Unlock()
+	// Never block behind an account writer with a history reservation held.
+	if !w.accountMu.TryRLock() {
+		return ErrWAAccountChanged
+	}
+	defer w.accountMu.RUnlock()
+	if w.Account() != w.historyOwner {
+		return ErrWAAccountChanged
+	}
 	return w.requestDeepHistorySyncLocked(sender)
 }
 
@@ -3030,14 +3427,18 @@ func (w *waInstance) removeHistoryWaiter(sender string, target chan struct{}) {
 // device sudah login) tapi socket-nya terputus. Aman: sesi yang di-suspend/logout punya status
 // "disconnected" + client nil, jadi dilewati (watchdog tidak melawan disconnect yang disengaja).
 func (w *waInstance) reconnectIfNeeded() {
+	if !w.connectionMu.TryLock() {
+		return
+	}
+	defer w.connectionMu.Unlock()
 	w.mu.Lock()
-	client, intend := w.client, w.status == "connected"
+	client, intend := w.client, w.status == "connected" || w.status == "connecting"
 	w.mu.Unlock()
 	if !intend || client == nil || client.Store.ID == nil || client.IsConnected() {
 		return
 	}
 	log.Printf("Watchdog: WA agent %d terputus — mencoba menyambung ulang", w.agentID)
-	if err := client.Connect(); err != nil {
+	if err := client.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
 		log.Printf("Watchdog: reconnect agent %d gagal: %v", w.agentID, err)
 	}
 }
@@ -3065,7 +3466,7 @@ func StartReconnectWatchdog(interval time.Duration) {
 func (w *waInstance) GetInfo() (number, name string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.client == nil || w.client.Store.ID == nil {
+	if !w.readyLocked() || w.client.Store == nil || w.client.Store.ID == nil {
 		return "", ""
 	}
 	return w.client.Store.ID.User, w.client.Store.PushName
@@ -3073,19 +3474,25 @@ func (w *waInstance) GetInfo() (number, name string) {
 
 // Logout memutus & menghapus sesi WhatsApp (unlink). Setelah ini perlu scan QR lagi untuk relink.
 func (w *waInstance) Logout() error {
+	w.connectionMu.Lock()
+	defer w.connectionMu.Unlock()
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.client != nil {
-		ctx := context.Background()
-		if w.client.IsLoggedIn() {
-			_ = w.client.Logout(ctx)
-		} else {
-			w.client.Disconnect()
+	client := w.client
+	w.mu.Unlock()
+	if client != nil && client.Store.ID != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := client.Logout(ctx); err != nil {
+			return err
 		}
-		w.client = nil
 	}
-	w.qrCode = ""
-	w.status = "disconnected"
+	if client != nil {
+		w.recordDeviceEvent(client, &events.LoggedOut{}, time.Now())
+	}
+	w.mu.Lock()
+	client, store := w.detachClientLocked()
+	w.mu.Unlock()
+	closeWASession(client, store)
 	return nil
 }
 
@@ -3125,6 +3532,22 @@ func (w *waInstance) SendReplyToJID(jidStr, message, replyToID string) error {
 	return w.SendMessage(jid, message, replyToID)
 }
 
+// SendMessage maps phone numbers to LIDs but SendChatPresence sends the
+// supplied JID unchanged. Use the same linked device's local mapping only.
+// A missing mapping must not block typing or cause two signals to be sent.
+func chatPresenceTarget(ctx context.Context, client *whatsmeow.Client, to types.JID) types.JID {
+	to = to.ToNonAD()
+	if to.Server != types.DefaultUserServer || client == nil || client.Store == nil || client.Store.LIDs == nil {
+		return to
+	}
+	lookup, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if lid, err := client.Store.LIDs.GetLIDForPN(lookup, to); err == nil && lid.Server == types.HiddenUserServer && lid.User != "" {
+		return lid.ToNonAD()
+	}
+	return to
+}
+
 // Typing mengirim indikator "mengetik" ke kontak.
 func (w *waInstance) Typing(toNumber string, composing bool) error {
 	return w.TypingContext(context.Background(), toNumber, composing)
@@ -3133,6 +3556,10 @@ func (w *waInstance) Typing(toNumber string, composing bool) error {
 // TypingContext membuat presence dapat ikut dibatalkan ketika browser menutup
 // request atau burst typing baru menggantikan request sebelumnya.
 func (w *waInstance) TypingContext(parent context.Context, toNumber string, composing bool) error {
+	return w.ChatActivityContext(parent, toNumber, composing, false)
+}
+
+func (w *waInstance) ChatActivityContext(parent context.Context, toNumber string, composing, recording bool) error {
 	w.mu.Lock()
 	client := w.client
 	w.mu.Unlock()
@@ -3154,7 +3581,11 @@ func (w *waInstance) TypingContext(parent context.Context, toNumber string, comp
 	}
 	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
-	return client.SendChatPresence(ctx, jid, state, types.ChatPresenceMediaText)
+	media := types.ChatPresenceMediaText
+	if recording && composing {
+		media = types.ChatPresenceMediaAudio
+	}
+	return client.SendChatPresence(ctx, chatPresenceTarget(ctx, client, jid), state, media)
 }
 
 // RevokeMessage menghapus (unsend) pesan yang sudah dikirim ke kontak.
@@ -3240,6 +3671,10 @@ func NormalizeInboxSender(value string) string {
 	return number
 }
 
+func chatSendOptions(to types.JID, id types.MessageID) whatsmeow.SendRequestExtra {
+	return whatsmeow.SendRequestExtra{ID: id, CheckPermissions: to.Server == types.GroupServer}
+}
+
 // recipientJID menerima nomor biasa maupun JID lengkap. Inbox memakai helper
 // ini agar thread personal dan grup melewati jalur kirim yang sama.
 func recipientJID(value string) (types.JID, error) {
@@ -3310,8 +3745,7 @@ type WAGroup struct {
 	Participants int    `json:"participants"`
 	// BotIsAdmin = apakah nomor yang tertaut (Wai) menjadi admin di grup ini.
 	// Penentu apakah fitur moderasi (kick/hapus) bisa dijalankan di grup tersebut.
-	BotIsAdmin     bool   `json:"bot_is_admin"`
-	SendPermission string `json:"send_permission,omitempty"`
+	BotIsAdmin bool `json:"bot_is_admin"`
 }
 
 // legacyGroupSenderAlias mengembalikan alias digit yang dahulu tercipta ketika
@@ -3358,35 +3792,12 @@ func botIsAdminOf(client *whatsmeow.Client, g *types.GroupInfo) bool {
 	if client.Store.ID == nil {
 		return false
 	}
-	selfPN := client.Store.ID.User
-	selfLID := client.Store.LID.User // kosong kalau belum punya LID
 	for _, p := range g.Participants {
-		isSelf := p.JID.User == selfPN || p.PhoneNumber.User == selfPN
-		if selfLID != "" && (p.LID.User == selfLID || p.JID.User == selfLID) {
-			isSelf = true
-		}
-		if isSelf {
+		if sameParticipant(p, *client.Store.ID, client.Store.LID) {
 			return p.IsAdmin || p.IsSuperAdmin
 		}
 	}
 	return false
-}
-
-// broadcastGroupPermission describes the joined-group snapshot, not a send guarantee.
-func broadcastGroupPermission(client *whatsmeow.Client, g *types.GroupInfo) string {
-	if client.Store.ID == nil {
-		return "unknown"
-	}
-	selfPN, selfLID := client.Store.ID.User, client.Store.LID.User
-	for _, p := range g.Participants {
-		if (selfPN != "" && (p.JID.User == selfPN || p.PhoneNumber.User == selfPN)) || (selfLID != "" && (p.JID.User == selfLID || p.LID.User == selfLID)) {
-			if g.IsAnnounce && !p.IsAdmin && !p.IsSuperAdmin {
-				return "admin_only"
-			}
-			return "allowed"
-		}
-	}
-	return "unknown"
 }
 
 // GetGroups mengambil daftar grup yang diikuti beserta status admin bot di tiap grup.
@@ -3410,136 +3821,15 @@ func (w *waInstance) GetGroups() ([]WAGroup, error) {
 		names[g.JID.String()] = g.Name
 		out = append(out, WAGroup{
 			JID: g.JID.String(), Name: g.Name, Participants: len(g.Participants),
-			BotIsAdmin: botIsAdminOf(client, g), SendPermission: broadcastGroupPermission(client, g),
+			BotIsAdmin: botIsAdminOf(client, g),
 		})
 	}
 	w.groupNamesMu.Lock()
 	w.groupNames = names
-	w.groupMetadata = make(map[string]WAGroup, len(out))
-	for _, group := range out {
-		w.groupMetadata[group.JID] = group
-	}
 	w.groupNamesMu.Unlock()
 	// Selesaikan migrasi sebelum daftar grup dikonsumsi Inbox agar thread bernama
 	// dan alias angka tidak sempat tampil sebagai dua kontak berbeda.
 	w.mergeLegacyGroupThreads(out)
-	return out, nil
-}
-
-// VerifyBroadcastGroup checks only the selected group, never trusting Inbox history as membership.
-func (w *waInstance) VerifyBroadcastGroup(ctx context.Context, groupJID string) error {
-	w.mu.Lock()
-	client := w.client
-	w.mu.Unlock()
-	if client == nil || !client.IsConnected() || client.Store.ID == nil {
-		return fmt.Errorf("WhatsApp belum tersambung")
-	}
-	jid, err := types.ParseJID(groupJID)
-	if err != nil || jid.Server != types.GroupServer || jid.User == "" {
-		return fmt.Errorf("JID grup tidak valid")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	info, err := client.GetGroupInfo(ctx, jid)
-	if err != nil {
-		return fmt.Errorf("verifikasi grup gagal: %w", err)
-	}
-	selfPN, selfLID := client.Store.ID.User, client.Store.LID.User
-	for _, p := range info.Participants {
-		if (selfPN != "" && (p.JID.User == selfPN || p.PhoneNumber.User == selfPN)) || (selfLID != "" && (p.JID.User == selfLID || p.LID.User == selfLID)) {
-			if info.IsAnnounce && !p.IsAdmin && !p.IsSuperAdmin {
-				return fmt.Errorf("grup hanya mengizinkan admin mengirim pesan")
-			}
-			return nil
-		}
-	}
-	return fmt.Errorf("keanggotaan grup tidak terverifikasi")
-}
-
-// VerifyBroadcastGroups bounds concurrent membership lookups and cancels on failure.
-func (w *waInstance) VerifyBroadcastGroups(ctx context.Context, groups []string) error {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	jobs := make(chan string)
-	failures := make(chan error, 1)
-	var wg sync.WaitGroup
-	for i := 0; i < 3 && i < len(groups); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for group := range jobs {
-				if err := w.VerifyBroadcastGroup(ctx, group); err != nil {
-					select {
-					case failures <- fmt.Errorf("%s: %w", group, err):
-					default:
-					}
-					cancel()
-					return
-				}
-			}
-		}()
-	}
-feed:
-	for _, group := range groups {
-		select {
-		case <-ctx.Done():
-			break feed
-		case jobs <- group:
-		}
-	}
-	close(jobs)
-	wg.Wait()
-	select {
-	case err := <-failures:
-		return err
-	default:
-		return ctx.Err()
-	}
-}
-
-// RefreshInboxGroupsAsync refreshes discovery on demand, at most once per minute per agent.
-func (w *waInstance) RefreshInboxGroupsAsync() {
-	w.groupRefreshMu.Lock()
-	if w.groupRefreshRunning || time.Since(w.groupRefreshAt) < time.Minute {
-		w.groupRefreshMu.Unlock()
-		return
-	}
-	w.groupRefreshRunning = true
-	w.groupRefreshAt = time.Now()
-	w.groupRefreshMu.Unlock()
-	go func() {
-		defer func() { w.groupRefreshMu.Lock(); w.groupRefreshRunning = false; w.groupRefreshMu.Unlock() }()
-		if _, err := w.GetGroups(); err != nil {
-			log.Printf("WA agent %d: group discovery refresh failed", w.agentID)
-		}
-	}()
-}
-
-// InboxGroupChoices is a local discovery snapshot, not proof of membership.
-func (w *waInstance) InboxGroupChoices() ([]WAGroup, error) {
-	var rows []models.InboxReadState
-	if err := database.DB.Select("sender", "chat_name").Where("agent_id = ? AND sender LIKE ?", w.agentID, "%@g.us").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	byID := map[string]WAGroup{}
-	for _, row := range rows {
-		if jid := NormalizeInboxSender(row.Sender); IsGroupJID(jid) {
-			byID[jid] = WAGroup{JID: jid, Name: row.ChatName}
-		}
-	}
-	for _, g := range w.CachedGroups() {
-		if g.Name == "" {
-			g.Name = byID[g.JID].Name
-		}
-		byID[g.JID] = g
-	}
-	out := make([]WAGroup, 0, len(byID))
-	for _, g := range byID {
-		out = append(out, g)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i].Name+out[i].JID) < strings.ToLower(out[j].Name+out[j].JID)
-	})
 	return out, nil
 }
 
@@ -3556,12 +3846,8 @@ func (w *waInstance) GroupName(groupJID string) string {
 func (w *waInstance) CachedGroups() []WAGroup {
 	w.groupNamesMu.RLock()
 	out := make([]WAGroup, 0, len(w.groupNames))
-	for jid, group := range w.groupMetadata {
-		group.JID = jid
-		if name := w.groupNames[jid]; name != "" {
-			group.Name = name
-		}
-		out = append(out, group)
+	for jid, name := range w.groupNames {
+		out = append(out, WAGroup{JID: jid, Name: name})
 	}
 	w.groupNamesMu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
@@ -3620,14 +3906,14 @@ func (w *waInstance) CachedParticipantNames(ctx context.Context, participants []
 		if client != nil && client.Store != nil && client.Store.Contacts != nil {
 			candidates := []types.JID{jid}
 			if phone != "" && jid.Server == types.HiddenUserServer {
-				candidates = append(candidates, types.NewJID(phone, types.DefaultUserServer))
+				candidates = []types.JID{types.NewJID(phone, types.DefaultUserServer), jid}
 			}
 			for _, candidate := range candidates {
 				info, err := client.Store.Contacts.GetContact(ctx, candidate)
 				if err != nil {
 					continue
 				}
-				for _, value := range []string{info.FullName, info.FirstName, info.BusinessName, info.PushName} {
+				for _, value := range []string{info.FullName, info.FirstName} {
 					if name = strings.TrimSpace(value); name != "" {
 						break
 					}
@@ -3642,7 +3928,76 @@ func (w *waInstance) CachedParticipantNames(ctx context.Context, participants []
 	return names
 }
 
-// groupMessageText mengambil teks/caption pesan grup TANPA mengunduh media (hemat & cepat).
+func documentName(doc *waProto.DocumentMessage) string {
+	if name := strings.TrimSpace(doc.GetFileName()); name != "" {
+		return name
+	}
+	return strings.TrimSpace(doc.GetTitle())
+}
+
+// InboxDocumentInfo reads only the outer document, never its quoted message.
+func InboxDocumentInfo(m *waProto.Message) (size uint64, forwarded bool) {
+	if viewOnceLabel(m, false) != "" {
+		return 0, false
+	}
+	doc := unwrapHistoryMessage(m).GetDocumentMessage()
+	ci := doc.GetContextInfo()
+	return doc.GetFileLength(), ci.GetIsForwarded() || ci.GetForwardingScore() > 0
+}
+
+// Group documents use the same authenticated, on-demand download as history.
+// Never download attachments inside the group event handler or read quoted media.
+func groupInboxContent(v *events.Message) GroupMessageMeta {
+	if v == nil {
+		return GroupMessageMeta{}
+	}
+	if label := eventViewOnceLabel(v); label != "" {
+		return GroupMessageMeta{Text: label, MediaType: MediaViewOnce}
+	}
+	meta := GroupMessageMeta{Text: groupMessageText(v), Resent: v.UnavailableRequestID != ""}
+	m := unwrapHistoryMessage(v.Message)
+	if ci := messageContextInfo(m); ci != nil {
+		meta.ReplyTo, meta.ReplyText = contextReplyID(ci), contextReplyPreview(ci)
+		meta.Forwarded, meta.MentionsEveryone, _ = extractContextWebhookMeta(ci)
+	}
+	switch {
+	case m.GetContactMessage() != nil || m.GetContactsArrayMessage() != nil:
+		meta.MediaType = "contact"
+	case m.GetDocumentMessage() != nil:
+		doc := m.GetDocumentMessage()
+		ci := doc.GetContextInfo()
+		meta.MediaType, meta.FileName, meta.Mimetype = "document", documentName(doc), doc.GetMimetype()
+		meta.ReplyTo, meta.ReplyText = contextReplyID(ci), contextReplyPreview(ci)
+		_, meta.Forwarded = InboxDocumentInfo(m)
+		meta.MediaMetadata, _ = proto.Marshal(m)
+	case m.GetLocationMessage() != nil:
+		loc := m.GetLocationMessage()
+		meta.MediaType = "location"
+		meta.Location = &IncomingLocation{
+			Name:      strings.TrimSpace(loc.GetName()),
+			Address:   strings.TrimSpace(loc.GetAddress()),
+			Latitude:  loc.GetDegreesLatitude(),
+			Longitude: loc.GetDegreesLongitude(),
+		}
+	case m.GetLiveLocationMessage() != nil:
+		loc := m.GetLiveLocationMessage()
+		meta.MediaType = "location"
+		meta.Location = &IncomingLocation{
+			Latitude:  loc.GetDegreesLatitude(),
+			Longitude: loc.GetDegreesLongitude(),
+			Live:      true,
+		}
+	case m.GetOrderMessage() != nil:
+		ord, text := extractOrderMessage(m)
+		meta.MediaType = "order"
+		meta.Order = ord
+		if strings.TrimSpace(meta.Text) == "" {
+			meta.Text = text
+		}
+	}
+	return meta
+}
+
 func groupMessageText(v *events.Message) string {
 	if v == nil {
 		return ""
@@ -3670,9 +4025,7 @@ func (w *waInstance) GroupModerationInfo(groupJID string) (admins map[string]boo
 	if err != nil {
 		return nil, false, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	info, err := client.GetGroupInfo(ctx, gjid)
+	info, err := client.GetGroupInfo(context.Background(), gjid)
 	if err != nil {
 		return nil, false, err
 	}
@@ -3729,82 +4082,8 @@ func (w *waInstance) KickFromGroup(groupJID, userJID string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	_, err = client.UpdateGroupParticipants(ctx, gjid, []types.JID{ujid}, whatsmeow.ParticipantChangeRemove)
-	if err != nil {
-		return err
-	}
-	gi, err := client.GetGroupInfo(ctx, gjid)
-	if err != nil {
-		return fmt.Errorf("hasil pengeluaran belum terkonfirmasi: %w", err)
-	}
-	for _, p := range gi.Participants {
-		if p.JID.ToNonAD() == ujid.ToNonAD() || p.PhoneNumber.ToNonAD() == ujid.ToNonAD() {
-			return fmt.Errorf("anggota masih tercatat di grup")
-		}
-	}
-	return nil
-}
-
-// GroupParticipantDetails is a read-only view for the authenticated Inbox.
-type GroupParticipantDetails struct {
-	Number string `json:"number"`
-	Name   string `json:"name"`
-	Admin  bool   `json:"admin"`
-}
-
-func (w *waInstance) GroupDetails(ctx context.Context, jidStr string) ([]GroupParticipantDetails, bool, string, error) {
-	w.mu.Lock()
-	client := w.client
-	w.mu.Unlock()
-	if client == nil || !client.IsConnected() {
-		return nil, false, "unknown", fmt.Errorf("WhatsApp belum tersambung")
-	}
-	jid, err := types.ParseJID(jidStr)
-	if err != nil || jid.Server != types.GroupServer {
-		return nil, false, "unknown", fmt.Errorf("ID grup tidak valid")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	gi, err := client.GetGroupInfo(ctx, jid)
-	if err != nil {
-		return nil, false, "unknown", err
-	}
-	names, _ := w.CachedContactNames(ctx)
-	out := make([]GroupParticipantDetails, 0, len(gi.Participants))
-	for _, p := range gi.Participants {
-		num := ""
-		if p.PhoneNumber.Server == types.DefaultUserServer {
-			num = p.PhoneNumber.User
-		} else if p.JID.Server == types.DefaultUserServer {
-			num = p.JID.User
-		}
-		if num == "" {
-			num, _ = phoneNumberForJID(ctx, client, p.JID)
-		}
-		name := names[num]
-		if name == "" && client.Store != nil && client.Store.Contacts != nil {
-			candidates := []types.JID{p.JID.ToNonAD()}
-			if num != "" {
-				candidates = append(candidates, types.NewJID(num, types.DefaultUserServer))
-			}
-			for _, candidate := range candidates {
-				if info, err := client.Store.Contacts.GetContact(ctx, candidate); err == nil {
-					for _, value := range []string{info.FullName, info.FirstName, info.BusinessName, info.PushName} {
-						if name = strings.TrimSpace(value); name != "" {
-							break
-						}
-					}
-				}
-				if name != "" {
-					break
-				}
-			}
-		}
-		out = append(out, GroupParticipantDetails{Number: num, Name: name, Admin: p.IsAdmin || p.IsSuperAdmin})
-	}
-	return out, botIsAdminOf(client, gi), broadcastGroupPermission(client, gi), nil
+	_, err = client.UpdateGroupParticipants(context.Background(), gjid, []types.JID{ujid}, whatsmeow.ParticipantChangeRemove)
+	return err
 }
 
 // GetGroupMembers mengambil nomor anggota sebuah grup (untuk dijadikan penerima).
@@ -3860,8 +4139,7 @@ func (w *waInstance) SyncLabels(ctx context.Context) ([]WALabelSnapshot, []WALab
 		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
 	}
-	client.EmitAppStateEventsOnFullSync = true
-	eventsToApply, err := client.DangerousInternals().FetchAppState(ctx, appstate.WAPatchRegular, true, false)
+	eventsToApply, err := w.fetchRegularSnapshot(ctx, client)
 	if err != nil {
 		return nil, nil, fmt.Errorf("gagal sinkronisasi label WhatsApp: %w", err)
 	}
@@ -3894,8 +4172,9 @@ func (w *waInstance) SyncLabels(ctx context.Context) ([]WALabelSnapshot, []WALab
 			}
 			number, mapErr := phoneNumberForJID(ctx, client, evt.JID)
 			if mapErr != nil {
-				log.Printf("WA agent %d: lewati relasi label %s untuk JID %s: %v", w.agentID, evt.LabelID, evt.JID, mapErr)
-				continue
+				// The handler replaces the complete association table on success.
+				// Keep the previous table intact if identity resolution is incomplete.
+				return nil, nil, errors.New("Pemetaan kontak WhatsApp belum lengkap. Coba lagi setelah sinkronisasi.")
 			}
 			if number == "" {
 				continue
@@ -4146,9 +4425,27 @@ func (w *waInstance) extractIncoming(v *events.Message) (IncomingMessage, bool) 
 	if isProtocolSystemNotification(v.SourceWebMsg) {
 		return IncomingMessage{}, false
 	}
+	if label := eventViewOnceLabel(v); label != "" {
+		return IncomingMessage{Text: label, MediaType: MediaViewOnce}, true
+	}
 	m := unwrapHistoryMessage(v.Message)
 	if m == nil {
 		return IncomingMessage{}, false
+	}
+	if poll := messagePoll(m); poll != nil {
+		return IncomingMessage{Text: poll.Text(), MediaType: "poll", PollJSON: poll.JSON()}, true
+	}
+	in, ok := w.extractIncomingContent(m)
+	if ok {
+		in.AdReferral = incomingAdReferral(v)
+		in.Forwarded, in.MentionsEveryone, in.Conversion = extractContextWebhookMeta(messageContextInfo(m))
+	}
+	return in, ok
+}
+
+func (w *waInstance) extractIncomingContent(m *waProto.Message) (IncomingMessage, bool) {
+	if preview, ci, ok := inboxContactContent(m); ok {
+		return IncomingMessage{Text: preview, MediaType: "contact", ReplyTo: contextReplyID(ci), ReplyText: contextReplyPreview(ci)}, true
 	}
 	if t := m.GetConversation(); t != "" {
 		text := normalizeLocationLinkText(t)
@@ -4182,6 +4479,12 @@ func (w *waInstance) extractIncoming(v *events.Message) (IncomingMessage, bool) 
 		return IncomingMessage{
 			Text:      locationContext(loc.GetName(), loc.GetAddress(), loc.GetComment(), loc.GetURL(), loc.GetDegreesLatitude(), loc.GetDegreesLongitude(), false),
 			MediaType: "location",
+			Location: &IncomingLocation{
+				Name:      strings.TrimSpace(loc.GetName()),
+				Address:   strings.TrimSpace(loc.GetAddress()),
+				Latitude:  loc.GetDegreesLatitude(),
+				Longitude: loc.GetDegreesLongitude(),
+			},
 			ReplyTo:   contextReplyID(ci),
 			ReplyText: contextReplyPreview(ci),
 		}, true
@@ -4191,6 +4494,21 @@ func (w *waInstance) extractIncoming(v *events.Message) (IncomingMessage, bool) 
 		return IncomingMessage{
 			Text:      locationContext("", "", loc.GetCaption(), "", loc.GetDegreesLatitude(), loc.GetDegreesLongitude(), true),
 			MediaType: "location",
+			Location: &IncomingLocation{
+				Latitude:  loc.GetDegreesLatitude(),
+				Longitude: loc.GetDegreesLongitude(),
+				Live:      true,
+			},
+			ReplyTo:   contextReplyID(ci),
+			ReplyText: contextReplyPreview(ci),
+		}, true
+	case m.GetOrderMessage() != nil:
+		ord, text := extractOrderMessage(m)
+		ci := m.GetOrderMessage().GetContextInfo()
+		return IncomingMessage{
+			Text:      text,
+			MediaType: "order",
+			Order:     ord,
 			ReplyTo:   contextReplyID(ci),
 			ReplyText: contextReplyPreview(ci),
 		}, true
@@ -4309,6 +4627,12 @@ func contextReplyPreview(info *waProto.ContextInfo) string {
 	q := info.GetQuotedMessage()
 	if q == nil {
 		return ""
+	}
+	if label := viewOnceLabel(q, false); label != "" {
+		return label
+	}
+	if preview, _, ok := inboxContactContent(q); ok {
+		return truncateRunes(preview, 160)
 	}
 	if t := strings.TrimSpace(q.GetConversation()); t != "" {
 		return truncateRunes(t, 160)
@@ -4550,7 +4874,7 @@ func (w *waInstance) sendImageAndGetID(toNumber, caption, mimetype string, data 
 	if automatic {
 		rememberAutomaticReply(w.agentID, id)
 	}
-	resp, err := client.SendMessage(ctx, jid, &waProto.Message{
+	resp, err := w.sendChatPayload(ctx, client, jid, &waProto.Message{
 		ImageMessage: &waProto.ImageMessage{
 			ContextInfo:   firstMediaQuote(quote),
 			Caption:       proto.String(caption),
@@ -4562,7 +4886,7 @@ func (w *waInstance) sendImageAndGetID(toNumber, caption, mimetype string, data 
 			FileSHA256:    up.FileSHA256,
 			FileLength:    proto.Uint64(up.FileLength),
 		},
-	}, whatsmeow.SendRequestExtra{ID: id})
+	}, chatSendOptions(jid, id))
 	if err != nil {
 		return id, normalizeWASendError(err, mediaWASendTimeout)
 	}
@@ -4592,7 +4916,7 @@ func (w *waInstance) SendDocumentAndGetID(toNumber, fileName, mimetype, caption 
 	if jidErr != nil {
 		return "", jidErr
 	}
-	resp, err := client.SendMessage(ctx, jid, &waProto.Message{
+	resp, err := w.sendChatPayload(ctx, client, jid, &waProto.Message{
 		DocumentMessage: &waProto.DocumentMessage{
 			ContextInfo:   firstMediaQuote(quote),
 			FileName:      proto.String(fileName),
@@ -4606,7 +4930,7 @@ func (w *waInstance) SendDocumentAndGetID(toNumber, fileName, mimetype, caption 
 			FileSHA256:    up.FileSHA256,
 			FileLength:    proto.Uint64(up.FileLength),
 		},
-	})
+	}, chatSendOptions(jid, ""))
 	if err != nil {
 		return "", normalizeWASendError(err, mediaWASendTimeout)
 	}
@@ -4618,6 +4942,20 @@ func (w *waInstance) SendDocumentAndGetID(toNumber, fileName, mimetype, caption 
 func (w *waInstance) SendVideo(toNumber, caption, mimetype string, data []byte) error {
 	_, err := w.SendVideoAndGetID(toNumber, caption, mimetype, data)
 	return err
+}
+
+func uploadedVideoMessage(up whatsmeow.UploadResponse, mimetype, caption string) *waProto.VideoMessage {
+	return &waProto.VideoMessage{
+		Caption:          proto.String(caption),
+		Mimetype:         proto.String(mimetype),
+		URL:              proto.String(up.URL),
+		DirectPath:       proto.String(up.DirectPath),
+		MediaKey:         up.MediaKey,
+		FileEncSHA256:    up.FileEncSHA256,
+		FileSHA256:       up.FileSHA256,
+		FileLength:       proto.Uint64(up.FileLength),
+		StreamingSidecar: up.StreamingSidecar,
+	}
 }
 
 func (w *waInstance) SendVideoAndGetID(toNumber, caption, mimetype string, data []byte, quote ...*waProto.ContextInfo) (string, error) {
@@ -4637,19 +4975,9 @@ func (w *waInstance) SendVideoAndGetID(toNumber, caption, mimetype string, data 
 	if jidErr != nil {
 		return "", jidErr
 	}
-	resp, err := client.SendMessage(ctx, jid, &waProto.Message{
-		VideoMessage: &waProto.VideoMessage{
-			ContextInfo:   firstMediaQuote(quote),
-			Caption:       proto.String(caption),
-			Mimetype:      proto.String(mimetype),
-			URL:           proto.String(up.URL),
-			DirectPath:    proto.String(up.DirectPath),
-			MediaKey:      up.MediaKey,
-			FileEncSHA256: up.FileEncSHA256,
-			FileSHA256:    up.FileSHA256,
-			FileLength:    proto.Uint64(up.FileLength),
-		},
-	})
+	video := uploadedVideoMessage(up, mimetype, caption)
+	video.ContextInfo = firstMediaQuote(quote)
+	resp, err := w.sendChatPayload(ctx, client, jid, &waProto.Message{VideoMessage: video}, chatSendOptions(jid, ""))
 	if err != nil {
 		return "", normalizeWASendError(err, mediaWASendTimeout)
 	}
@@ -4680,7 +5008,7 @@ func (w *waInstance) SendAudioAndGetID(toNumber, mimetype string, data []byte, o
 	if err != nil {
 		return "", fmt.Errorf("gagal upload audio: %w", normalizeWASendError(err, mediaWASendTimeout))
 	}
-	resp, err := client.SendMessage(ctx, jid, &waProto.Message{
+	resp, err := w.sendChatPayload(ctx, client, jid, &waProto.Message{
 		AudioMessage: &waProto.AudioMessage{
 			ContextInfo:   firstMediaQuote(quote),
 			Mimetype:      proto.String(mimetype),
@@ -4693,7 +5021,7 @@ func (w *waInstance) SendAudioAndGetID(toNumber, mimetype string, data []byte, o
 			Seconds:       proto.Uint32(options.Seconds),
 			PTT:           proto.Bool(options.VoiceNote),
 		},
-	})
+	}, chatSendOptions(jid, ""))
 	if err != nil {
 		return "", normalizeWASendError(err, mediaWASendTimeout)
 	}
@@ -4703,7 +5031,8 @@ func (w *waInstance) SendAudioAndGetID(toNumber, mimetype string, data []byte, o
 // PreparedMedia menyimpan hasil upload media SEKALI agar bisa dikirim ke banyak penerima
 // tanpa upload ulang per penerima — penting untuk broadcast video/gambar besar.
 type PreparedMedia struct {
-	mediaType string // image, video, document, audio
+	mediaType string // image, video, document, audio, sticker
+	animated  bool
 	mimetype  string
 	fileName  string
 	audio     AudioMediaOptions
@@ -4720,7 +5049,7 @@ func (w *waInstance) PrepareMedia(mediaType, mimetype, fileName string, data []b
 	}
 	mt := whatsmeow.MediaDocument
 	switch mediaType {
-	case "image":
+	case "image", "sticker":
 		mt = whatsmeow.MediaImage
 	case "video":
 		mt = whatsmeow.MediaVideo
@@ -4734,6 +5063,9 @@ func (w *waInstance) PrepareMedia(mediaType, mimetype, fileName string, data []b
 		return nil, fmt.Errorf("gagal upload media: %w", err)
 	}
 	pm := &PreparedMedia{mediaType: mediaType, mimetype: mimetype, fileName: fileName, up: up}
+	if mediaType == "sticker" {
+		pm.animated = animatedSticker(data)
+	}
 	if len(audioOptions) > 0 {
 		pm.audio = audioOptions[0]
 	}
@@ -4766,9 +5098,24 @@ func (w *waInstance) sendPreparedMediaTo(to types.JID, caption string, pm *Prepa
 	if client == nil || !client.IsConnected() {
 		return fmt.Errorf("client WA tidak terhubung")
 	}
+	msg := pm.message(caption)
+	ctx, cancel := context.WithTimeout(context.Background(), mediaWASendTimeout)
+	defer cancel()
+	_, err := w.sendChatPayload(ctx, client, to, msg, chatSendOptions(to, ""))
+	return normalizeWASendError(err, mediaWASendTimeout)
+}
+
+func (pm *PreparedMedia) message(caption string) *waProto.Message {
 	up := pm.up
 	var msg *waProto.Message
 	switch pm.mediaType {
+	case "sticker":
+		msg = &waProto.Message{StickerMessage: &waProto.StickerMessage{
+			Mimetype: proto.String("image/webp"), IsAnimated: proto.Bool(pm.animated),
+			Width: proto.Uint32(stickerSide), Height: proto.Uint32(stickerSide),
+			URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath), MediaKey: up.MediaKey,
+			FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: proto.Uint64(up.FileLength),
+		}}
 	case "image":
 		msg = &waProto.Message{ImageMessage: &waProto.ImageMessage{
 			Caption: proto.String(caption), Mimetype: proto.String(pm.mimetype),
@@ -4776,11 +5123,7 @@ func (w *waInstance) sendPreparedMediaTo(to types.JID, caption string, pm *Prepa
 			FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: proto.Uint64(up.FileLength),
 		}}
 	case "video":
-		msg = &waProto.Message{VideoMessage: &waProto.VideoMessage{
-			Caption: proto.String(caption), Mimetype: proto.String(pm.mimetype),
-			URL: proto.String(up.URL), DirectPath: proto.String(up.DirectPath), MediaKey: up.MediaKey,
-			FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: proto.Uint64(up.FileLength),
-		}}
+		msg = &waProto.Message{VideoMessage: uploadedVideoMessage(up, pm.mimetype, caption)}
 	case "audio":
 		msg = &waProto.Message{AudioMessage: &waProto.AudioMessage{
 			Mimetype: proto.String(pm.mimetype), PTT: proto.Bool(pm.audio.VoiceNote), Seconds: proto.Uint32(pm.audio.Seconds),
@@ -4795,23 +5138,18 @@ func (w *waInstance) sendPreparedMediaTo(to types.JID, caption string, pm *Prepa
 			FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: proto.Uint64(up.FileLength),
 		}}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), mediaWASendTimeout)
-	defer cancel()
-	_, err := client.SendMessage(ctx, to, msg)
-	return normalizeWASendError(err, mediaWASendTimeout)
+	return msg
 }
 
 // Suspend memutus socket WA tanpa menghapus sesi (device tetap tersimpan di store).
 // Dipakai saat langganan tenant tidak aktif; cukup Connect() lagi untuk menyambung tanpa scan QR.
 func (w *waInstance) Suspend() {
+	w.connectionMu.Lock()
+	defer w.connectionMu.Unlock()
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.client != nil {
-		w.client.Disconnect()
-		w.client = nil
-	}
-	w.qrCode = ""
-	w.status = "disconnected"
+	client, store := w.detachClientLocked()
+	w.mu.Unlock()
+	closeWASession(client, store)
 }
 
 func (w *waInstance) SendMessage(to types.JID, message string, replyToID ...string) error {
@@ -4871,9 +5209,9 @@ func (w *waInstance) MarkIncomingRead(chat, sender types.JID, rawIDs []string) e
 // MarkConversationRead menyinkronkan pembacaan dari dashboard ke WhatsApp.
 // Untuk akun yang memakai LID, gunakan JID LID bila mapping tersedia agar
 // receipt dikirim ke alamat chat yang sama dengan aplikasi WhatsApp.
-func (w *waInstance) MarkConversationRead(phone string, rawIDs []string) error {
+func (w *waInstance) MarkConversationRead(phone string, rawIDs []string, lastMessageAt time.Time) error {
 	phone = strings.TrimSpace(phone)
-	if phone == "" || len(rawIDs) == 0 {
+	if phone == "" {
 		return nil
 	}
 	w.mu.Lock()
@@ -4894,14 +5232,14 @@ func (w *waInstance) MarkConversationRead(phone string, rawIDs []string) error {
 	}
 	// Pesan grup berasal dari banyak participant. MarkChatAsRead menyinkronkan
 	// posisi thread tanpa mengirim receipt dengan participant yang keliru.
-	if !isGroup {
+	if !isGroup && len(rawIDs) > 0 {
 		if err := w.MarkIncomingRead(jid, jid, rawIDs); err != nil {
 			return err
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := client.SendAppState(ctx, appstate.BuildMarkChatAsRead(jid, true, time.Now(), nil)); err != nil {
+	if err := client.SendAppState(ctx, appstate.BuildMarkChatAsRead(jid, true, lastMessageAt, nil)); err != nil {
 		return fmt.Errorf("gagal menyinkronkan status baca antar perangkat: %w", err)
 	}
 	return nil
@@ -4972,7 +5310,17 @@ func (w *waInstance) reconcileReadStates(seq uint64) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		err := w.syncInboxAppState(ctx, client, false)
+		err := func() error {
+			defer w.HoldAccount()()
+			w.mu.Lock()
+			current := w.readPollSeq == seq && w.client == client && w.readyLocked()
+			w.mu.Unlock()
+			if !current {
+				return nil
+			}
+			w.retryChatSettings()
+			return w.syncInboxAppState(ctx, client, false)
+		}()
 		cancel()
 		if err != nil && !errors.Is(err, whatsmeow.ErrNotConnected) {
 			log.Printf("WA agent %d: rekonsiliasi status baca tertunda: %v", w.agentID, err)
@@ -5018,9 +5366,10 @@ func (w *waInstance) SendMessageWithDelayGuarded(to types.JID, message string, m
 		}
 		ctx := context.Background()
 		_ = client.SendPresence(ctx, types.PresenceAvailable)
-		_ = client.SendChatPresence(ctx, to, types.ChatPresenceComposing, types.ChatPresenceMediaText)
+		target := chatPresenceTarget(ctx, client, to)
+		_ = client.SendChatPresence(ctx, target, types.ChatPresenceComposing, types.ChatPresenceMediaText)
 		time.Sleep(delay)
-		_ = client.SendChatPresence(ctx, to, types.ChatPresencePaused, types.ChatPresenceMediaText)
+		_ = client.SendChatPresence(ctx, target, types.ChatPresencePaused, types.ChatPresenceMediaText)
 		if guard != nil && !guard() {
 			return nil
 		}
@@ -5084,11 +5433,12 @@ func (w *waInstance) sendTextWithOriginAndGetID(to types.JID, message string, de
 	// Humanisasi: tampilkan "mengetik..." selama jeda, lalu kirim.
 	_ = client.SendPresence(ctx, types.PresenceAvailable)
 	if delay > 0 {
-		_ = client.SendChatPresence(ctx, to, types.ChatPresenceComposing, types.ChatPresenceMediaText)
+		target := chatPresenceTarget(ctx, client, to)
+		_ = client.SendChatPresence(ctx, target, types.ChatPresenceComposing, types.ChatPresenceMediaText)
 		if err := waitWASendDelay(ctx, delay); err != nil {
 			return "", err
 		}
-		_ = client.SendChatPresence(ctx, to, types.ChatPresencePaused, types.ChatPresenceMediaText)
+		_ = client.SendChatPresence(ctx, target, types.ChatPresencePaused, types.ChatPresenceMediaText)
 	}
 	if beforeSend != nil {
 		if err := beforeSend(); err != nil {
@@ -5096,6 +5446,19 @@ func (w *waInstance) sendTextWithOriginAndGetID(to types.JID, message string, de
 		}
 	}
 
+	msg := textMessage(to, message, replyToID...)
+	extra := chatSendOptions(to, client.GenerateMessageID())
+	if automatic {
+		rememberAutomaticReply(w.agentID, extra.ID)
+	}
+	resp, err := w.sendChatPayload(ctx, client, to, msg, extra)
+	if err != nil {
+		return extra.ID, normalizeWASendError(err, interactiveWASendTimeout)
+	}
+	return resp.ID, nil
+}
+
+func textMessage(to types.JID, message string, replyToID ...string) *waProto.Message {
 	msg := &waProto.Message{
 		Conversation: proto.String(message),
 	}
@@ -5111,15 +5474,7 @@ func (w *waInstance) sendTextWithOriginAndGetID(to types.JID, message string, de
 			},
 		}
 	}
-	extra := whatsmeow.SendRequestExtra{ID: client.GenerateMessageID()}
-	if automatic {
-		rememberAutomaticReply(w.agentID, extra.ID)
-	}
-	resp, err := client.SendMessage(ctx, to, msg, extra)
-	if err != nil {
-		return extra.ID, normalizeWASendError(err, interactiveWASendTimeout)
-	}
-	return resp.ID, nil
+	return msg
 }
 
 // SendTextAndGetID mengirim teks dan mengembalikan ID pesan WhatsApp (untuk revoke).
@@ -5168,6 +5523,12 @@ func (w *waInstance) SendContact(toNumber, text, displayName, number string) err
 		return fmt.Errorf("nomor kartu kontak tidak valid: %s", reason)
 	}
 	ctx := context.Background()
+	msg := contactMessage(text, displayName, number)
+	_, err = w.sendChatPayload(ctx, client, jid, msg, chatSendOptions(jid, ""))
+	return err
+}
+
+func contactMessage(text, displayName, number string) *waProto.Message {
 	msg := &waProto.Message{
 		ExtendedTextMessage: &waProto.ExtendedTextMessage{
 			Text: proto.String(text),
@@ -5179,18 +5540,18 @@ func (w *waInstance) SendContact(toNumber, text, displayName, number string) err
 			Vcard:       proto.String(buildVCard(displayName, number)),
 		}
 	}
-	_, err = client.SendMessage(ctx, jid, msg)
-	return err
+	return msg
 }
 
 // buildVCard menyusun vCard 3.0 minimal yang dikenali WhatsApp.
 func buildVCard(name, number string) string {
 	digits := NormalizePhone(number)
-	return "BEGIN:VCARD\n" +
-		"VERSION:3.0\n" +
-		"N:;" + name + ";;;\n" +
-		"FN:" + name + "\n" +
-		"TEL;type=CELL;type=VOICE;waid=" + digits + ":+" + digits + "\n" +
+	name = strings.NewReplacer(`\`, `\\`, ";", `\;`, ",", `\,`, "\r\n", `\n`, "\n", `\n`, "\r", `\n`).Replace(name)
+	return "BEGIN:VCARD\r\n" +
+		"VERSION:3.0\r\n" +
+		"N:;" + name + ";;;\r\n" +
+		"FN:" + name + "\r\n" +
+		"TEL;type=CELL;type=VOICE;waid=" + digits + ":+" + digits + "\r\n" +
 		"END:VCARD"
 }
 
@@ -5202,7 +5563,8 @@ type ReplyButton struct {
 // nativeFlowBizNodes memberi tahu server WhatsApp bahwa payload ini adalah
 // interactive native-flow. whatsmeow menambahkan node bisnis otomatis untuk
 // ButtonsMessage lama, tetapi belum mendeteksi InteractiveMessage modern.
-func nativeFlowBizNodes() []waBinary.Node {
+func nativeFlowBizNodes() []waBinary.Node { return nativeFlowNodes("mixed", "9") }
+func nativeFlowNodes(name, version string) []waBinary.Node {
 	return []waBinary.Node{{
 		Tag: "biz",
 		Content: []waBinary.Node{{
@@ -5214,8 +5576,7 @@ func nativeFlowBizNodes() []waBinary.Node {
 			Content: []waBinary.Node{{
 				Tag: "native_flow",
 				Attrs: waBinary.Attrs{
-					"name": "mixed",
-					"v":    "9",
+					"name": name, "v": version,
 				},
 			}},
 		}},

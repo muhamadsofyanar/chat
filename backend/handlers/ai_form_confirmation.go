@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -23,23 +23,28 @@ func confirmAIForm(session models.AIFormSession, form models.AIForm, steps []aiF
 	result := aiFormRuntimeResult{handled: true}
 	natural := conversationalAIFormEnabled(session.AgentID)
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		// Match the lock order used when disabling a service. A confirmation
+		// must see the latest enabled, handoff and field settings.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND agent_id = ? AND enabled = ?", form.ID, form.AgentID, true).First(&form).Error; err != nil {
+			return err
+		}
 		var fresh models.AIFormSession
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND agent_id = ? AND sender = ? AND form_id = ?", session.ID, form.AgentID, session.Sender, form.ID).First(&fresh).Error; err != nil {
 			return err
 		}
 		data := map[string]string{}
-		if err := json.Unmarshal([]byte(fresh.DataJSON), &data); err != nil {
-			return err
+		if err := json.Unmarshal([]byte(fresh.DataJSON), &data); err != nil || data == nil {
+			return errStaleDraft
 		}
 		if fresh.Status == "completed" {
 			result.reply = "Data sudah dikonfirmasi sebelumnya. Tidak ada permintaan baru yang dibuat."
 			return nil
 		}
+		if fresh.Status != session.Status || fresh.DataJSON != session.DataJSON || fresh.StepIndex != session.StepIndex || fresh.TenantID != session.TenantID || fresh.TenantID != form.TenantID {
+			return errStaleDraft
+		}
 		if time.Now().After(fresh.ExpiresAt) || (fresh.Status != "confirming" && fresh.Status != "collecting") {
 			return fmt.Errorf("sesi layanan tidak aktif")
-		}
-		if err := tx.Where("id = ? AND agent_id = ? AND enabled = ?", form.ID, form.AgentID, true).First(&form).Error; err != nil {
-			return err
 		}
 		steps = parseAIFormSteps(form)
 		missing := nextMissingAIFormField(steps, data)
@@ -53,22 +58,31 @@ func confirmAIForm(session models.AIFormSession, form models.AIForm, steps []aiF
 			return tx.Model(&fresh).Updates(map[string]any{"step_index": missing, "status": "collecting"}).Error
 		}
 		if fresh.Status != "confirming" {
+			fresh.Status = "confirming"
+			fresh.StepIndex = len(steps)
 			result = aiFormConfirmation(fresh, form, steps, natural)
-			return tx.Model(&fresh).Update("status", "confirming").Error
+			return tx.Model(&fresh).Updates(map[string]any{"status": "confirming", "step_index": fresh.StepIndex}).Error
 		}
 		clean := map[string]string{}
 		for key, value := range data {
-			if key != "_edit_submission_id" && key != conversationEditKey {
+			if key != "_edit_submission_id" && key != "_edit_submission_version" && key != conversationEditKey {
 				clean[key] = value
 			}
 		}
 		encoded, _ := json.Marshal(clean)
 		summary := aiFormSummary(form, steps, string(encoded))
 		code := ""
-		if editID, err := strconv.ParseUint(data["_edit_submission_id"], 10, 64); err == nil && editID > 0 {
+		if data["_edit_submission_id"] != "" || data["_edit_submission_version"] != "" {
+			editID, err := strconv.ParseUint(data["_edit_submission_id"], 10, 64)
+			if err != nil || editID == 0 {
+				return errStaleDraft
+			}
 			var existing models.AIFormSubmission
-			if err := tx.Where("id = ? AND agent_id = ? AND sender = ? AND form_id = ?", editID, form.AgentID, fresh.Sender, form.ID).First(&existing).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND tenant_id = ? AND agent_id = ? AND sender = ? AND form_id = ? AND status = ?", editID, fresh.TenantID, form.AgentID, fresh.Sender, form.ID, "submitted").First(&existing).Error; err != nil {
 				return err
+			}
+			if data["_edit_submission_version"] != serviceSubmissionVersion(existing) {
+				return errStaleDraft
 			}
 			code = existing.Code
 			if err := tx.Model(&existing).Updates(map[string]any{"data_json": string(encoded), "summary": summary, "status": "submitted"}).Error; err != nil {
@@ -87,7 +101,7 @@ func confirmAIForm(session models.AIFormSession, form models.AIForm, steps []aiF
 			}
 			message := strings.TrimSpace(form.SuccessMessage)
 			if message == "" {
-				message = "Terima kasih, kak. Permintaannya sudah saya catat dengan kode *{code}*."
+				message = "Terima kasih. Permintaannya sudah saya catat dengan kode *{code}*."
 			} else if !strings.Contains(message, "{code}") {
 				message += "\n\nKode data: *{code}*"
 			}
@@ -97,6 +111,9 @@ func confirmAIForm(session models.AIFormSession, form models.AIForm, steps []aiF
 		result.handoffSummary = "Kode data: " + code + "\n" + summary
 		return tx.Model(&fresh).Updates(map[string]any{"status": "completed", "data_json": string(encoded)}).Error
 	})
+	if err == errStaleDraft {
+		return staleServiceAction()
+	}
 	if err != nil {
 		return aiFormRuntimeResult{handled: true, reply: "Data belum berhasil dikonfirmasi. Silakan coba lagi atau minta bantuan CS."}
 	}

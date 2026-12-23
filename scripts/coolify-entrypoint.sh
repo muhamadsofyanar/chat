@@ -7,8 +7,9 @@ fail() { printf '[runtime] preflight failed: %s\n' "$1" >&2; exit 1; }
 [ -w /app/data ] || fail 'data directory not writable'
 [ -w /home/chatlop/.config ] || fail 'config directory not writable'
 [ "${LICENSE_MACHINE_ID_PATH:-}" = /app/data/.license-machine-id ] || fail 'unexpected installation identity path'
-if [ -e "$LICENSE_MACHINE_ID_PATH" ]; then
-  [ -r "$LICENSE_MACHINE_ID_PATH" ] || fail 'installation identity not readable'
-fi
+[ -s "$LICENSE_MACHINE_ID_PATH" ] && [ -r "$LICENSE_MACHINE_ID_PATH" ] || fail 'identitas lama tidak tersedia, cek volume app-data'
+[ "$DB_PATH" = /app/data/wa-assistant.db ] || fail 'DB_PATH berubah'
+[ "$DB_NAME" = wa_assistant ] || fail 'DB_NAME berubah'
+[ "$GOODWORKS_UPGRADE" = 1 ] || fail 'mode upgrade diperlukan'
 printf '[runtime] preflight OK; starting vendor Linux backend\n'
 exec /app/wa-server "$@"

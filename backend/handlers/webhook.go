@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -11,27 +11,60 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"wa-assistant/backend/database"
+	"wa-assistant/backend/gateway"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 
 	"go.mau.fi/whatsmeow/types"
 )
 
+type webhookInteractive struct {
+	ActionID string `json:"action_id"`
+}
+
+type webhookAdReferral struct {
+	SourceApp string `json:"source_app,omitempty"`
+	SourceID  string `json:"source_id,omitempty"`
+	AdTitle   string `json:"ad_title,omitempty"`
+}
+
+type webhookMediaMeta struct {
+	Filename     string `json:"filename,omitempty"`
+	Mimetype     string `json:"mimetype,omitempty"`
+	DownloadPath string `json:"download_path,omitempty"`
+}
+
 // webhookPayload = bentuk JSON yang dikirim ke URL webhook tenant saat ada pesan masuk.
 type webhookPayload struct {
-	Event     string `json:"event"` // "message.received"
-	AgentID   uint   `json:"agent_id"`
-	Number    string `json:"number"`     // nomor kita (agent/CS)
-	From      string `json:"from"`       // nomor pengirim
-	Name      string `json:"name"`       // nama profil pengirim
-	Type      string `json:"type"`       // text | image | document | audio | video | sticker
-	Text      string `json:"text"`       // teks / caption
-	MediaType string `json:"media_type"` // "" untuk teks
-	MessageID string `json:"message_id"` // ID pesan WhatsApp
-	Timestamp int64  `json:"timestamp"`  // unix detik
+	Event            string                       `json:"event"` // "message.received" | "group.message"
+	AgentID          uint                         `json:"agent_id"`
+	Number           string                       `json:"number"` // nomor kita (agent/CS)
+	From             string                       `json:"from"`   // nomor pengirim atau JID grup
+	ChatJID          string                       `json:"chat_jid,omitempty"`
+	IsGroup          bool                         `json:"is_group,omitempty"`
+	Participant      string                       `json:"participant,omitempty"`
+	ParticipantName  string                       `json:"participant_name,omitempty"`
+	Name             string                       `json:"name"`       // nama profil pengirim
+	Type             string                       `json:"type"`       // text | image | document | audio | video | sticker | location | poll | order | contact
+	Text             string                       `json:"text"`       // teks / caption
+	MediaType        string                       `json:"media_type"` // "" untuk teks
+	MessageID        string                       `json:"message_id"` // ID pesan WhatsApp
+	ReplyTo          string                       `json:"reply_to,omitempty"`
+	ReplyText        string                       `json:"reply_text,omitempty"`
+	Forwarded        bool                         `json:"forwarded,omitempty"`
+	MentionsEveryone bool                         `json:"mentions_everyone,omitempty"`
+	InteractiveReply *webhookInteractive          `json:"interactive_reply,omitempty"`
+	Location         *services.IncomingLocation   `json:"location,omitempty"`
+	Order            *services.IncomingOrder      `json:"order,omitempty"`
+	Poll             *services.InboxPoll          `json:"poll,omitempty"`
+	AdReferral       *webhookAdReferral           `json:"ad_referral,omitempty"`
+	Conversion       *services.IncomingConversion `json:"conversion,omitempty"`
+	Media            *webhookMediaMeta            `json:"media,omitempty"`
+	Timestamp        int64                        `json:"timestamp"` // unix detik
 }
 
 type imageAnalysisWebhookPayload struct {
@@ -51,72 +84,391 @@ type imageAnalysisWebhookPayload struct {
 	Timestamp  int64   `json:"timestamp"`
 }
 
-var webhookClient = &http.Client{Timeout: 10 * time.Second}
+var webhookClient = &http.Client{
+	Timeout:   10 * time.Second,
+	Transport: services.PublicHTTPTransport(10 * time.Second),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// A signed event is meant for the configured origin. A GET redirect
+		// also cannot be treated as confirmation that the body was accepted.
+		if len(via) == 0 || len(via) >= 5 || req.Method != http.MethodPost ||
+			req.URL.Host != via[0].URL.Host || req.URL.Scheme != via[0].URL.Scheme || checkRemoteURL(req.URL) != nil {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	},
+}
 
-// dispatchIncomingWebhook mengirim notifikasi pesan masuk ke webhook agent (bila diset),
-// asinkron & dengan retry ringan — tidak memblokir alur balasan AI/menu. Seluruh kerja
-// (termasuk lookup DB) dilakukan di goroutine; hanya field skalar yang ditangkap supaya
-// byte media (in.Data) tidak tertahan hidup selama proses webhook.
+func downloadableMediaType(mtype string) bool {
+	switch mtype {
+	case "image", "video", "audio", "document", "sticker":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildWebhookMedia(mtype, filename, mimetype, msgID string) *webhookMediaMeta {
+	if !downloadableMediaType(mtype) {
+		return nil
+	}
+	meta := &webhookMediaMeta{
+		Filename: strings.TrimSpace(filename),
+		Mimetype: strings.TrimSpace(mimetype),
+	}
+	if strings.TrimSpace(msgID) != "" {
+		meta.DownloadPath = "/api/v1/messages/" + strings.TrimSpace(msgID) + "/media"
+	}
+	if meta.Filename == "" && meta.Mimetype == "" && meta.DownloadPath == "" {
+		return nil
+	}
+	return meta
+}
+
+// Persist the event before returning from the WA callback. Give the media
+// pipeline time to publish the downloadable copy without holding WA traffic.
 func dispatchIncomingWebhook(agentID uint, sender types.JID, in services.IncomingMessage) {
 	from, name, text, mtype, msgID := sender.User, in.PushName, in.Text, in.MediaType, in.WAMsgID
-	services.Go("webhook", func() {
-		// Media disimpan oleh processMessage pada goroutine utama. Tunggu sampai barisnya siap
-		// agar integrasi bisa langsung memanggil /messages/:message_id/media dari event ini.
-		if mtype != "" && msgID != "" {
-			for attempt := 0; attempt < 20; attempt++ {
-				var count int64
-				database.DB.Model(&models.ChatHistory{}).
-					Where("agent_id = ? AND wa_msg_id = ? AND media_path <> ''", agentID, msgID).Count(&count)
-				if count > 0 {
-					break
-				}
-				time.Sleep(100 * time.Millisecond)
-			}
+	delay := time.Duration(0)
+	if downloadableMediaType(mtype) && msgID != "" {
+		delay = 2 * time.Second
+	}
+	a, ok := webhookTarget(agentID, "message.received")
+	if !ok {
+		return
+	}
+	typ := "text"
+	if mtype != "" {
+		typ = mtype
+	}
+	payload := webhookPayload{
+		Event:            "message.received",
+		AgentID:          a.ID,
+		Number:           a.Number,
+		From:             from,
+		ChatJID:          sender.ToNonAD().String(),
+		Name:             name,
+		Type:             typ,
+		Text:             text,
+		MediaType:        mtype,
+		MessageID:        msgID,
+		ReplyTo:          in.ReplyTo,
+		ReplyText:        in.ReplyText,
+		Forwarded:        in.Forwarded,
+		MentionsEveryone: in.MentionsEveryone,
+		Location:         in.Location,
+		Order:            in.Order,
+		Conversion:       in.Conversion,
+		Media:            buildWebhookMedia(mtype, in.FileName, in.Mimetype, msgID),
+		Timestamp:        time.Now().Unix(),
+	}
+	if strings.TrimSpace(in.ActionID) != "" {
+		payload.InteractiveReply = &webhookInteractive{ActionID: strings.TrimSpace(in.ActionID)}
+	}
+	if in.AdReferral != nil {
+		payload.AdReferral = &webhookAdReferral{
+			SourceApp: in.AdReferral.SourceApp,
+			SourceID:  in.AdReferral.SourceID,
+			AdTitle:   in.AdReferral.AdTitle,
 		}
-		var a models.Agent
-		if database.DB.Select("id", "number", "webhook_url", "webhook_secret").First(&a, agentID).Error != nil || a.WebhookURL == "" {
-			return
+	}
+	if in.PollJSON != "" {
+		var poll services.InboxPoll
+		if json.Unmarshal([]byte(in.PollJSON), &poll) == nil && poll.Question != "" {
+			payload.Poll = &poll
 		}
-		typ := "text"
-		if mtype != "" {
-			typ = mtype
-		}
-		body, err := json.Marshal(webhookPayload{
-			Event:     "message.received",
-			AgentID:   a.ID,
-			Number:    a.Number,
-			From:      from,
-			Name:      name,
-			Type:      typ,
-			Text:      text,
-			MediaType: mtype,
-			MessageID: msgID,
-			Timestamp: time.Now().Unix(),
-		})
-		if err != nil {
-			return
-		}
-		postWebhookWithRetry(a.WebhookURL, a.WebhookSecret, body)
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	queueWebhook(a, "message.received", body, delay)
+}
+
+func dispatchGroupMessageWebhook(agentID uint, m services.GroupMessageMeta) {
+	a, ok := webhookTarget(agentID, "group.message")
+	if !ok {
+		return
+	}
+	typ := "text"
+	if m.MediaType != "" {
+		typ = m.MediaType
+	}
+	participant := strings.TrimSpace(m.SenderPN)
+	if participant == "" {
+		participant = strings.TrimSpace(m.SenderJID)
+	}
+	payload := webhookPayload{
+		Event:            "group.message",
+		AgentID:          a.ID,
+		Number:           a.Number,
+		From:             m.GroupJID,
+		ChatJID:          m.GroupJID,
+		IsGroup:          true,
+		Participant:      participant,
+		ParticipantName:  strings.TrimSpace(m.SenderName),
+		Name:             strings.TrimSpace(m.SenderName),
+		Type:             typ,
+		Text:             strings.TrimSpace(m.Text),
+		MediaType:        m.MediaType,
+		MessageID:        m.MessageID,
+		ReplyTo:          m.ReplyTo,
+		ReplyText:        m.ReplyText,
+		Forwarded:        m.Forwarded,
+		MentionsEveryone: m.MentionsEveryone,
+		Location:         m.Location,
+		Order:            m.Order,
+		Media:            buildWebhookMedia(m.MediaType, m.FileName, m.Mimetype, m.MessageID),
+		Timestamp:        time.Now().Unix(),
+	}
+	if !m.Timestamp.IsZero() {
+		payload.Timestamp = m.Timestamp.Unix()
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	queueWebhook(a, "group.message", body, 0)
+}
+
+func dispatchReactionWebhook(agentID uint, update services.MessageReactionUpdate) {
+	a, ok := webhookTarget(agentID, "message.reaction")
+	if !ok {
+		return
+	}
+	at := time.Now().Unix()
+	if !update.Timestamp.IsZero() {
+		at = update.Timestamp.Unix()
+	}
+	reactor := strings.TrimSpace(update.Reactor)
+	if update.Mine {
+		reactor = a.Number
+	}
+	body, err := json.Marshal(struct {
+		Event       string `json:"event"`
+		AgentID     uint   `json:"agent_id"`
+		Number      string `json:"number"`
+		Chat        string `json:"chat"`
+		IsGroup     bool   `json:"is_group,omitempty"`
+		MessageID   string `json:"message_id"`
+		Reactor     string `json:"reactor"`
+		ReactorName string `json:"reactor_name,omitempty"`
+		Emoji       string `json:"emoji"`
+		Removed     bool   `json:"removed,omitempty"`
+		FromMe      bool   `json:"from_me,omitempty"`
+		Timestamp   int64  `json:"timestamp"`
+	}{
+		Event:       "message.reaction",
+		AgentID:     a.ID,
+		Number:      a.Number,
+		Chat:        services.NormalizeInboxSender(update.Sender),
+		IsGroup:     services.IsGroupJID(update.Sender),
+		MessageID:   strings.TrimSpace(update.WAMsgID),
+		Reactor:     reactor,
+		ReactorName: strings.TrimSpace(update.ReactorName),
+		Emoji:       strings.TrimSpace(update.Emoji),
+		Removed:     strings.TrimSpace(update.Emoji) == "",
+		FromMe:      update.Mine,
+		Timestamp:   at,
 	})
+	if err == nil {
+		queueWebhook(a, "message.reaction", body, 0)
+	}
+}
+
+func dispatchRevokeWebhook(agentID uint, sender, messageID string) {
+	a, ok := webhookTarget(agentID, "message.revoked")
+	if !ok {
+		return
+	}
+	chat := services.NormalizeInboxSender(sender)
+	body, err := json.Marshal(struct {
+		Event     string `json:"event"`
+		AgentID   uint   `json:"agent_id"`
+		Number    string `json:"number"`
+		Chat      string `json:"chat"`
+		IsGroup   bool   `json:"is_group,omitempty"`
+		MessageID string `json:"message_id"`
+		Timestamp int64  `json:"timestamp"`
+	}{
+		Event:     "message.revoked",
+		AgentID:   a.ID,
+		Number:    a.Number,
+		Chat:      chat,
+		IsGroup:   services.IsGroupJID(chat),
+		MessageID: strings.TrimSpace(messageID),
+		Timestamp: time.Now().Unix(),
+	})
+	if err == nil {
+		queueWebhook(a, "message.revoked", body, 0)
+	}
+}
+
+func dispatchEditWebhook(agentID uint, m services.MessageEdit) {
+	a, ok := webhookTarget(agentID, "message.edited")
+	if !ok {
+		return
+	}
+	at := time.Now().Unix()
+	if !m.At.IsZero() {
+		at = m.At.Unix()
+	}
+	chat := services.NormalizeInboxSender(m.Sender)
+	body, err := json.Marshal(struct {
+		Event       string `json:"event"`
+		AgentID     uint   `json:"agent_id"`
+		Number      string `json:"number"`
+		Chat        string `json:"chat"`
+		IsGroup     bool   `json:"is_group,omitempty"`
+		MessageID   string `json:"message_id"`
+		Text        string `json:"text"`
+		Participant string `json:"participant,omitempty"`
+		FromMe      bool   `json:"from_me,omitempty"`
+		Timestamp   int64  `json:"timestamp"`
+	}{
+		Event:       "message.edited",
+		AgentID:     a.ID,
+		Number:      a.Number,
+		Chat:        chat,
+		IsGroup:     services.IsGroupJID(chat),
+		MessageID:   strings.TrimSpace(m.ID),
+		Text:        m.Text,
+		Participant: strings.TrimSpace(m.Participant),
+		FromMe:      m.FromMe,
+		Timestamp:   at,
+	})
+	if err == nil {
+		queueWebhook(a, "message.edited", body, 0)
+	}
+}
+
+func dispatchPollVoteWebhook(agentID uint, v services.PollVote, question string, selected []string) {
+	a, ok := webhookTarget(agentID, "poll.vote")
+	if !ok {
+		return
+	}
+	at := time.Now().Unix()
+	if v.At > 0 {
+		at = v.At / 1000
+	}
+	chat := services.NormalizeInboxSender(v.Sender)
+	if selected == nil {
+		selected = []string{}
+	}
+	body, err := json.Marshal(struct {
+		Event           string   `json:"event"`
+		AgentID         uint     `json:"agent_id"`
+		Number          string   `json:"number"`
+		Chat            string   `json:"chat"`
+		IsGroup         bool     `json:"is_group,omitempty"`
+		PollID          string   `json:"poll_id"`
+		Question        string   `json:"question,omitempty"`
+		Voter           string   `json:"voter"`
+		SelectedOptions []string `json:"selected_options"`
+		Timestamp       int64    `json:"timestamp"`
+	}{
+		Event:           "poll.vote",
+		AgentID:         a.ID,
+		Number:          a.Number,
+		Chat:            chat,
+		IsGroup:         services.IsGroupJID(chat),
+		PollID:          v.ID,
+		Question:        question,
+		Voter:           v.Voter,
+		SelectedOptions: selected,
+		Timestamp:       at,
+	})
+	if err == nil {
+		queueWebhook(a, "poll.vote", body, 0)
+	}
+}
+
+func dispatchCallOfferWebhook(agentID uint, call services.InboxCall) {
+	a, ok := webhookTarget(agentID, "call.offer")
+	if !ok {
+		return
+	}
+	at := time.Now().Unix()
+	if !call.At.IsZero() {
+		at = call.At.Unix()
+	}
+	media := call.Media
+	if media == "" {
+		media = "voice"
+	}
+	body, err := json.Marshal(struct {
+		Event     string `json:"event"`
+		AgentID   uint   `json:"agent_id"`
+		Number    string `json:"number"`
+		CallID    string `json:"call_id"`
+		From      string `json:"from"`
+		Media     string `json:"media"`
+		Timestamp int64  `json:"timestamp"`
+	}{
+		Event:     "call.offer",
+		AgentID:   a.ID,
+		Number:    a.Number,
+		CallID:    call.CallID,
+		From:      call.Sender,
+		Media:     media,
+		Timestamp: at,
+	})
+	if err == nil {
+		queueWebhook(a, "call.offer", body, 0)
+	}
+}
+
+func dispatchGroupParticipantsWebhook(agentID uint, e services.GroupUpdate) {
+	if len(e.ParticipantChanges) == 0 {
+		return
+	}
+	a, ok := webhookTarget(agentID, "group.participants")
+	if !ok {
+		return
+	}
+	at := time.Now().Unix()
+	if !e.At.IsZero() {
+		at = e.At.Unix()
+	}
+	body, err := json.Marshal(struct {
+		Event     string                            `json:"event"`
+		AgentID   uint                              `json:"agent_id"`
+		Number    string                            `json:"number"`
+		GroupJID  string                            `json:"group_jid"`
+		Actor     string                            `json:"actor,omitempty"`
+		Changes   []services.GroupParticipantChange `json:"changes"`
+		Summary   string                            `json:"summary,omitempty"`
+		Timestamp int64                             `json:"timestamp"`
+	}{
+		Event:     "group.participants",
+		AgentID:   a.ID,
+		Number:    a.Number,
+		GroupJID:  e.Group,
+		Actor:     e.Actor,
+		Changes:   e.ParticipantChanges,
+		Summary:   e.Text,
+		Timestamp: at,
+	})
+	if err == nil {
+		queueWebhook(a, "group.participants", body, 0)
+	}
 }
 
 func dispatchImageAnalysisWebhook(agentID uint, sender types.JID, in services.IncomingMessage, analysis, status, model string, confidence float64, needsHuman bool, answer string, productID uint) {
 	from, name, messageID := sender.User, in.PushName, in.WAMsgID
-	services.Go("webhook-image-analysis", func() {
-		var agent models.Agent
-		if database.DB.Select("id", "number", "webhook_url", "webhook_secret").First(&agent, agentID).Error != nil || agent.WebhookURL == "" {
-			return
-		}
-		body, err := json.Marshal(imageAnalysisWebhookPayload{
-			Event: "image.analyzed", AgentID: agent.ID, Number: agent.Number,
-			From: from, Name: name, MessageID: messageID, Status: status,
-			Analysis: analysis, Answer: answer, ProductID: productID,
-			Confidence: confidence, NeedsHuman: needsHuman, Model: model, Timestamp: time.Now().Unix(),
-		})
-		if err == nil {
-			postWebhookWithRetry(agent.WebhookURL, agent.WebhookSecret, body)
-		}
+
+	agent, ok := webhookTarget(agentID, "image.analyzed")
+	if !ok {
+		return
+	}
+	body, err := json.Marshal(imageAnalysisWebhookPayload{
+		Event: "image.analyzed", AgentID: agent.ID, Number: agent.Number,
+		From: from, Name: name, MessageID: messageID, Status: status,
+		Analysis: analysis, Answer: answer, ProductID: productID,
+		Confidence: confidence, NeedsHuman: needsHuman, Model: model, Timestamp: time.Now().Unix(),
 	})
+	if err == nil {
+		queueWebhook(agent, "image.analyzed", body, 0)
+	}
 }
 
 func dispatchStoredImageAnalysisWebhook(agentID uint, row models.ChatHistory, name, status string, result services.VisionAnalysisResult, needsHuman bool) {
@@ -141,66 +493,59 @@ func OnWAReceipt(agentID uint, m services.ReceiptMeta) {
 	if receiptRank(m.Status) == 0 {
 		return
 	}
+	if m.Group != "" {
+		// Group events never advance the DM, campaign or webhook delivery state.
+		if services.IsGroupJID(m.Group) && m.Participant != "" {
+			saveReceiptTimes(agentID, m)
+		}
+		return
+	}
 	for _, id := range m.MessageIDs {
 		rememberReceipt(agentID, id, m.Status)
 	}
-	services.Go("webhook-status", func() {
-		if len(m.MessageIDs) > 0 {
-			if err := applyDeliveryReceipt(agentID, m.MessageIDs, m.Status); err != nil {
-				log.Printf("Gagal menyimpan receipt WhatsApp agent=%d status=%s: %v", agentID, m.Status, err)
-			} else {
-				// Sertakan ID agar frontend dapat mengenali receipt untuk pesan yang
-				// baru saja dimasukkan langsung ke cache. Recipient receipt dapat berupa
-				// LID yang berbeda dari nomor chat, sehingga sender saja tidak cukup.
-				for _, messageID := range m.MessageIDs {
-					inboxEvents.publish(agentID, m.Recipient, "receipt", messageID)
-				}
-			}
-		}
 
-		var a models.Agent
-		if database.DB.Select("id", "number", "webhook_url", "webhook_secret").First(&a, agentID).Error != nil || a.WebhookURL == "" {
-			return
+	if len(m.MessageIDs) > 0 {
+		if err := gateway.Receipt(database.DB, agentID, services.WA(agentID).Account(), m.MessageIDs, m.Status); err != nil {
+			log.Printf("Gagal memperbarui status gateway agent=%d: %v", agentID, err)
 		}
-		body, err := json.Marshal(webhookStatusPayload{
-			Event:      "message.status",
-			AgentID:    a.ID,
-			Number:     a.Number,
-			To:         m.Recipient,
-			Status:     m.Status,
-			MessageIDs: m.MessageIDs,
-			Timestamp:  m.Timestamp,
-		})
-		if err != nil {
-			return
-		}
-		postWebhookWithRetry(a.WebhookURL, a.WebhookSecret, body)
-	})
-}
-
-// postWebhookWithRetry mengirim POST bertanda tangan HMAC-SHA256 (header X-Signature),
-// mengulang beberapa kali dengan jeda bila endpoint tenant gagal/nonaktif sesaat.
-func postWebhookWithRetry(url, secret string, body []byte) {
-	delays := []time.Duration{0, 2 * time.Second, 5 * time.Second}
-	for attempt, d := range delays {
-		if d > 0 {
-			time.Sleep(d)
-		}
-		req, err := newSignedWebhookRequest(url, secret, bytes.NewReader(body))
-		if err != nil {
-			return
-		}
-		resp, err := webhookClient.Do(req)
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return
+		reconcileFollowUpReceipts(agentID, m.MessageIDs)
+		saveReceiptTimes(agentID, m)
+		if err := applyDeliveryReceipt(agentID, m.MessageIDs, m.Status); err != nil {
+			log.Printf("Gagal menyimpan receipt WhatsApp agent=%d status=%s: %v", agentID, m.Status, err)
+		} else {
+			// Sertakan ID agar frontend dapat mengenali receipt untuk pesan yang
+			// baru saja dimasukkan langsung ke cache. Recipient receipt dapat berupa
+			// LID yang berbeda dari nomor chat, sehingga sender saja tidak cukup.
+			var rows []models.ChatHistory
+			database.DB.Select("wa_msg_id", "sender").Where("agent_id = ? AND wa_msg_id IN ?", agentID, m.MessageIDs).Find(&rows)
+			senders := make(map[string]string, len(rows))
+			for _, row := range rows {
+				senders[row.WAMsgID] = row.Sender
 			}
-		}
-		if attempt == len(delays)-1 {
-			log.Printf("Webhook gagal terkirim ke %s setelah %d percobaan", url, len(delays))
+			for _, messageID := range m.MessageIDs {
+				// An empty sender refreshes the selected thread if its row has not arrived yet.
+				inboxEvents.publish(agentID, senders[messageID], "receipt", messageID)
+			}
 		}
 	}
+
+	a, ok := webhookTarget(agentID, "message.status")
+	if !ok {
+		return
+	}
+	body, err := json.Marshal(webhookStatusPayload{
+		Event:      "message.status",
+		AgentID:    a.ID,
+		Number:     a.Number,
+		To:         m.Recipient,
+		Status:     m.Status,
+		MessageIDs: m.MessageIDs,
+		Timestamp:  m.Timestamp,
+	})
+	if err != nil {
+		return
+	}
+	queueWebhook(a, "message.status", body, 0)
 }
 
 func newSignedWebhookRequest(url, secret string, body io.Reader) (*http.Request, error) {
@@ -210,6 +555,9 @@ func newSignedWebhookRequest(url, secret string, body io.Reader) (*http.Request,
 	}
 	req, err := http.NewRequest("POST", url, bytes.NewReader(payload))
 	if err != nil {
+		return nil, err
+	}
+	if err := checkRemoteURL(req.URL); err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")

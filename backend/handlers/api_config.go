@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"wa-assistant/backend/database"
 	"wa-assistant/backend/models"
@@ -19,29 +20,39 @@ import (
 // apiConfigKeys = semua key AppSetting yang dipakai untuk konfigurasi API.
 var apiConfigKeys = []string{
 	"api_key", "api_model", "vision_model",
-	"ai_provider", "deepseek_api_key", "deepseek_model", "codingportal_api_key", "codingportal_model", "custom_api_key", "custom_model",
+	"ai_provider", "deepseek_api_key", "deepseek_model", "embedding_enabled",
 }
+
+// Keep the live configuration in commit order when two admins save at once.
+var saveAIConfigMu sync.Mutex
 
 // sensitiveAPIKeys = key yang disimpan terenkripsi at-rest & disamarkan saat ditampilkan.
 var sensitiveAPIKeys = map[string]bool{
-	"api_key":              true,
-	"deepseek_api_key":     true,
-	"codingportal_api_key": true,
-	"custom_api_key":       true,
+	"api_key":          true,
+	"deepseek_api_key": true,
 }
 
 // GetAPIConfig mengembalikan seluruh konfigurasi API (key sensitif disamarkan sebagian).
 func GetAPIConfig(c *gin.Context) {
-	out := map[string]string{}
+	// One read keeps the provider, model and search mode in the same snapshot.
+	var settings []models.AppSetting
+	if err := database.DB.WithContext(c.Request.Context()).Where("`key` IN ?", apiConfigKeys).Find(&settings).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Pengaturan AI belum dapat dimuat."})
+		return
+	}
+	out := make(map[string]string, len(apiConfigKeys)+1)
 	for _, k := range apiConfigKeys {
-		var s models.AppSetting
-		if database.DB.First(&s, "`key` = ?", k).Error == nil {
-			out[k] = maskIfKey(k, decodeSetting(k, s.Value))
-		} else {
-			out[k] = ""
+		out[k] = ""
+	}
+	for _, s := range settings {
+		if _, allowed := out[s.Key]; allowed {
+			out[s.Key] = maskIfKey(s.Key, decodeSetting(s.Key, s.Value))
 		}
 	}
 	out["embedding_model"] = services.EmbeddingRuntimeStatus().Model
+	if out["embedding_enabled"] == "" {
+		out["embedding_enabled"] = "true"
+	}
 	c.JSON(200, out)
 }
 
@@ -54,30 +65,13 @@ func SaveAPIConfig(c *gin.Context) {
 		return
 	}
 	if provider := strings.TrimSpace(req["ai_provider"]); provider != "" {
-		if provider != "openrouter" && provider != "deepseek" && provider != "codingportal" && provider != "custom" {
-			c.JSON(400, gin.H{"error": "Pilih penyedia AI yang valid."})
+		if provider != "openrouter" && provider != "deepseek" {
+			c.JSON(400, gin.H{"error": "Pilih OpenRouter atau DeepSeek."})
 			return
 		}
 		key := "api_key"
-		if provider == "custom" {
-			key = "custom_api_key"
-			if services.CustomAIBase() == "" {
-				c.JSON(400, gin.H{"error": "Atur CUSTOM_AI_BASE_URL HTTPS di server."})
-				return
-			}
-			if strings.TrimSpace(req["custom_model"]) == "" && database.GetAppSetting("custom_model", "") == "" {
-				c.JSON(400, gin.H{"error": "Pilih model Custom AI."})
-				return
-			}
-		}
 		if provider == "deepseek" {
 			key = "deepseek_api_key"
-		} else if provider == "codingportal" {
-			key = "codingportal_api_key"
-			if strings.TrimSpace(req["codingportal_model"]) == "" && database.GetAppSetting("codingportal_model", "") == "" {
-				c.JSON(400, gin.H{"error": "Pilih model Coding Portal."})
-				return
-			}
 		}
 		newKey := strings.TrimSpace(req[key])
 		if (newKey == "" || strings.Contains(newKey, "*")) && !services.AIProviderConfigured(provider) {
@@ -87,6 +81,10 @@ func SaveAPIConfig(c *gin.Context) {
 	}
 	if model := strings.TrimSpace(req["deepseek_model"]); model != "" && !regexp.MustCompile(`^deepseek-[a-zA-Z0-9._-]{1,100}$`).MatchString(model) {
 		c.JSON(400, gin.H{"error": "Pilih model dari katalog DeepSeek."})
+		return
+	}
+	if flag := strings.TrimSpace(req["embedding_enabled"]); flag != "" && flag != "true" && flag != "false" {
+		c.JSON(400, gin.H{"error": "Pilihan pencarian tidak valid."})
 		return
 	}
 	updates := map[string]string{}
@@ -114,6 +112,8 @@ func SaveAPIConfig(c *gin.Context) {
 			updates[k] = stored
 		}
 	}
+	saveAIConfigMu.Lock()
+	defer saveAIConfigMu.Unlock()
 	if err := database.DB.Transaction(func(tx *gorm.DB) error {
 		for key, value := range updates {
 			if err := tx.Save(&models.AppSetting{Key: key, Value: value}).Error; err != nil {
@@ -125,8 +125,13 @@ func SaveAPIConfig(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Konfigurasi belum tersimpan. Coba lagi."})
 		return
 	}
-	// Chat/vision settings are independent of the managed local embedding model.
-	services.InitAI()
+	if flag, ok := updates["embedding_enabled"]; ok {
+		services.SetEmbeddingEnabled(flag == "true")
+		delete(updates, "embedding_enabled")
+	}
+	if len(updates) > 0 {
+		services.InitAI()
+	}
 	c.JSON(200, gin.H{"message": "Konfigurasi API disimpan"})
 }
 
@@ -153,7 +158,7 @@ func ListChatModels(c *gin.Context) {
 		}
 		provider, key = req.Provider, req.APIKey
 	}
-	if provider != "openrouter" && provider != "deepseek" && provider != "codingportal" && provider != "custom" {
+	if provider != "openrouter" && provider != "deepseek" {
 		c.JSON(400, gin.H{"error": "Penyedia AI tidak valid."})
 		return
 	}

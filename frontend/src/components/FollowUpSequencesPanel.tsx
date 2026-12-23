@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useMemo, useState, type MouseEvent } from 'react';
 import {
@@ -11,7 +11,6 @@ import { useTheme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
-import ScheduleSendIcon from '@mui/icons-material/ScheduleSendOutlined';
 import PersonAddIcon from '@mui/icons-material/PersonAddAlt1Outlined';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import AccessTimeIcon from '@mui/icons-material/AccessTimeOutlined';
@@ -238,7 +237,7 @@ export default function FollowUpSequencesPanel({ agentId }: { agentId: number })
 
       {(!flows || flows.length === 0) ? (
         <EmptyState
-          icon={<ScheduleSendIcon sx={{ fontSize: 48 }} />}
+          illustration="schedule"
           title="Belum ada Follow-up"
           description="Buat rangkaian pesan untuk menindaklanjuti pelanggan secara otomatis, misalnya ucapan terima kasih lalu pengingat beberapa hari kemudian."
           actionLabel="Buat Follow-up"
@@ -432,7 +431,7 @@ export default function FollowUpSequencesPanel({ agentId }: { agentId: number })
                 label={
                   <Box sx={{ pt: 0.65 }}>
                     <Typography variant="body2" sx={{ fontWeight: 700 }}>Hentikan saat kontak membalas</Typography>
-                    <Typography variant="caption" color="text.secondary">Pesan berikutnya tidak dikirim setelah kontak membalas.</Typography>
+                    <Typography variant="caption" color="text.secondary">{stopOnReply ? 'Balasan kontak menghentikan rangkaian.' : 'Pesan tetap dapat berlanjut. Langkah AI berhenti saat kontak membalas.'} Pesanan terkonfirmasi selalu menghentikan rangkaian.</Typography>
                   </Box>
                 } />
             </Paper>

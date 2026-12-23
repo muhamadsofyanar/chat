@@ -1,41 +1,115 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
+import { DateButton, DateFilter } from './inbox/InboxCalendar';
+import { PendingReplyError, InboxAttempts, InboxDrafts, type RetryPayload } from '../services/inboxRecovery';
+import DeliveryNotice from './inbox/DeliveryNotice';
+import MediaGallery from './inbox/MediaGallery';
+import { canDownload, mediaURL, participantPhoneFor, profilePictureURL } from './inbox/mediaDownload';
+import { isVoiceNote } from './inbox/audioWaveform';
+import CollectionsOutlinedIcon from '@mui/icons-material/CollectionsOutlined';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import ContactText from './inbox/ContactText';
+import ChatSearchPanel from './inbox/ChatSearchPanel';
+import NotificationsNoneRounded from '@mui/icons-material/NotificationsNoneRounded';
+import DesktopNotifications from './inbox/DesktopNotifications';
+import { InboxSearchResults, InboxSearchTabs, type InboxSearchKind } from './inbox/InboxSearch';
+import { avatarColor, contactInitial, displayNumber } from './inbox/contactDirectory';
+import { useInboxOnline } from './inbox/useInboxOnline';
+import { ChatListLoading, ChatRefresh, SyncProgress } from './inbox/ChatListLoading';
+import { usePreviewEscape } from './inbox/usePreviewEscape';
+import StickerIcon from '@mui/icons-material/StickyNote2Outlined';
+import NewChatDialog from './inbox/NewChatDialog';
+import { useInboxMarks } from './inbox/useInboxMarks';
+import TapIcon from '@mui/icons-material/TouchAppOutlined';
+import { useQueryClient } from '@tanstack/react-query';
+import PollIcon from '@mui/icons-material/PollOutlined';
+import LocationIcon from '@mui/icons-material/LocationOnOutlined';
+import { usePinnedMessages } from '../pinnedMessages';
+import { ExtraMessageDialog, ChangeMessageDialog, RelayDialog } from './inbox/InboxActions';
+import InboxPollBubble from './inbox/InboxPollBubble';
+import MessageSelectionBar from './inbox/MessageSelectionBar';
+import CheckBoxOutlinedIcon from '@mui/icons-material/CheckBoxOutlined';
+import Checkbox from '@mui/material/Checkbox';
+import { MessageTools, canForward, type MessageChange, type ForwardText, type SelectedMessage } from './inbox/messageTools';
+import ForwardTextDialog from './inbox/ForwardTextDialog';
+import { starKey, whatsappStars } from './inbox/chatSearch';
+import StarIcon from '@mui/icons-material/Star';
+import chatPattern from './inbox/chatPattern.svg';
+import AddRoundedIcon from '@mui/icons-material/AddRounded';
+import AddCommentOutlinedIcon from '@mui/icons-material/AddCommentOutlined';
+import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
+import ChannelIcon from '@mui/icons-material/CampaignOutlined';
+import ExitGroupIcon from '@mui/icons-material/ExitToAppRounded';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutlineRounded';
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
+import FavoriteBorderIcon from '@mui/icons-material/FavoriteBorder';
+import FavoriteIcon from '@mui/icons-material/Favorite';
+import SupportAgentOutlinedIcon from '@mui/icons-material/SupportAgentOutlined';
+import SubjectRoundedIcon from '@mui/icons-material/SubjectRounded';
+import InboxWelcome from './inbox/InboxWelcome';
+import KeyboardDoubleArrowDownIcon from '@mui/icons-material/KeyboardDoubleArrowDown';
+import { SIDEBAR_DESKTOP_MEDIA } from './dashboardLayout';
+import WorkspaceIllustration from "./common/WorkspaceIllustration";
 import { normalizePhone } from '../services/phone';
+import type { InboxTyping } from '../services/inboxTyping';
+import { subscribeInboxEvents } from '../services/inboxStream';
+import FilterListOutlinedIcon from '@mui/icons-material/FilterListOutlined';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
- memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type ClipboardEvent as ReactClipboardEvent, type ReactNode, type RefObject, type UIEvent,
+ lazy, Suspense, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type ClipboardEvent as ReactClipboardEvent, type ReactNode, type RefObject,
 } from 'react';
 import {
   Box, Typography, TextField, IconButton, Stack, Chip, Button, CircularProgress,
-  Avatar, Dialog, DialogTitle, DialogContent, DialogActions, Alert, Collapse,
-  Tooltip, InputAdornment, useMediaQuery, Popover, Menu, MenuItem, ListItemIcon,
+  Avatar, Badge, Dialog, DialogTitle, DialogContent, DialogActions, Alert, Collapse,
+  Tooltip, InputAdornment, useMediaQuery, Popover, Menu, MenuList, MenuItem, ListItemIcon,
 } from '@mui/material';
 import { useTheme, alpha, styled } from '@mui/material/styles';
 import SendIcon from '@mui/icons-material/Send';
 import SmartToyIcon from '@mui/icons-material/SmartToy';
 import TaskAltIcon from '@mui/icons-material/TaskAlt';
-import AttachFileIcon from '@mui/icons-material/AttachFile';
+import MusicNoteIcon from '@mui/icons-material/MusicNote';
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
-import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
+import ReplyAllRoundedIcon from '@mui/icons-material/ReplyAllRounded';
+import DocumentCard from './inbox/DocumentCard';
 import CloseIcon from '@mui/icons-material/Close';
 import DeleteIcon from '@mui/icons-material/Delete';
 import AccessTimeIcon from '@mui/icons-material/AccessTime';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlined';
 import CallMessage from './inbox/CallMessage';
-import ConversationWorkBar from './inbox/ConversationWorkBar';
+import { AdMessageSource, AdSourceDetails } from './common/AdSource';
+import { adPlatform } from '../services/adSource';
+import { followUpError } from '../followUpTasks';
 import ConversationBriefBar from './inbox/ConversationBriefBar';
 import ConversationWorkFilter from './inbox/ConversationWorkFilter';
 import PinnedMessagesBar from './inbox/PinnedMessagesBar';
 import PushPinOutlinedIcon from '@mui/icons-material/PushPinOutlined';
-import { matchesWorkFilter, useConversationWork, type WorkFilter } from '../conversationWork';
+import { matchesWorkFilter, useConversationWork, useConversationWorkActions, type WorkFilter } from '../conversationWork';
 import MessageActions from './inbox/MessageActions';
+import MicRoundedIcon from '@mui/icons-material/MicRounded';
+import ReactionBadge from './inbox/ReactionBadge';
 import MediaDownloadButton from './inbox/MediaDownloadButton';
+import BlockIcon from '@mui/icons-material/BlockRounded';
+import PersonAddIcon from '@mui/icons-material/PersonAddAltOutlined';
+import InboxAudio from './inbox/InboxAudio';
+import { BlockedNotice, InboxPeerDialog, UnknownNumber } from './inbox/InboxContactPrivacy';
+import TimerOutlined from '@mui/icons-material/TimerOutlined';
+import ScheduleRounded from '@mui/icons-material/ScheduleRounded';
+import GroupsOutlined from '@mui/icons-material/GroupsOutlined';
+import CustomerInfo from './inbox/CustomerInfo';
+import { useInboxInfo, presenceLabel, type Customer } from './inbox/useInboxTools';
+import { useInboxPeer, type PeerAction } from './inbox/useInboxPeer';
 import InboxPrivacySettings from './inbox/InboxPrivacySettings';
+import InboxContactDialog, { type ContactCard } from './inbox/InboxContactDialog';
+import ContactPageOutlinedIcon from '@mui/icons-material/ContactPageOutlined';
 import { useInboxPrivacy } from './inbox/useInboxPrivacy';
+import { LinkPreviewCard, DraftPreview } from './inbox/LinkPreviewCard';
+import { useDraftLink } from './inbox/useDraftLink';
+import ReadIcon from '@mui/icons-material/MarkEmailReadOutlined';
+import UnreadIcon from '@mui/icons-material/MarkEmailUnreadOutlined';
 import LinkifiedText from './inbox/WhatsAppText';
-import { deliveryPresentation, isOutgoingHistoryMessage, messageActions, REACTION_EMOJIS } from './inbox/messagePresentation';
+import { firstInboxLink, deliveryPresentation, isOutgoingHistoryMessage, messageActions } from './inbox/messagePresentation';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
@@ -54,25 +128,30 @@ import ArchiveOutlinedIcon from '@mui/icons-material/ArchiveOutlined';
 import UnarchiveOutlinedIcon from '@mui/icons-material/UnarchiveOutlined';
 import WifiIcon from '@mui/icons-material/Wifi';
 import WifiOffIcon from '@mui/icons-material/WifiOff';
-import VolumeUpOutlinedIcon from '@mui/icons-material/VolumeUpOutlined';
-import VolumeOffOutlinedIcon from '@mui/icons-material/VolumeOffOutlined';
-import PersonOutlineOutlinedIcon from '@mui/icons-material/PersonOutlineOutlined';
 import {
   useContacts, useConversation, useConversationBrief, useRefreshConversationBrief,
-  useSendMessage, useSendMedia, postAgentTyping, useRevokeMessage, useResumeBot, useClaimHandoff, useReanalyzeImage,
+  useSendMessage, useSendMedia, inboxOwner, postAgentTyping, useRevokeMessage, useResumeBot, useClaimHandoff, useReanalyzeImage,
   useDeleteInboxConversation,
   useSendReaction,
   useHistorySyncStatus, useRequestHistorySync,
   useMarkConversationRead,
   useLoadOlderConversation,
   useLabels,
-  useSetInboxArchived,
+  useSetInboxArchived, useSetInboxPinned, useSetInboxRead, useSetInboxStars,
   useAgentStatus,
-  useLinkPreview,
 } from '../hooks';
 import TemplatePicker from './TemplatePicker';
+import { useInboxTemplates } from './inbox/useInboxTemplates';
+import { AddInboxTemplate } from './inbox/InboxTemplates';
+import { useGroupMentions } from './inbox/useGroupMentions';
+import { displayMentions } from './inbox/groupMentions';
+import type { GroupIntro, GroupShortcut } from './inbox/groupTools';
+import GroupIntroCard, { type GroupIntroProps } from './inbox/GroupIntroCard';
+import { editMentionDraft, mentionPayload, type MentionDraft } from './inbox/groupMentions';
 import { useTemplateShortcuts } from './inbox/useTemplateShortcuts';
 import VoiceNoteRecorder from './VoiceNoteRecorder';
+import MediaViewer from './inbox/MediaViewer';
+import AttachmentPreview, { ViewOnceIcon, ViewOnceNotice, type ComposerAttachment } from './inbox/AttachmentPreview';
 import { attachmentError, isAudioAttachment, AUDIO_FILE_ACCEPT } from '../services/audioAttachment';
 import { swalConfirm, swalToast } from '../services/swal';
 import {
@@ -85,10 +164,31 @@ import {
 } from '../services/inboxDebug';
 import type { ChatMsg, Contact, HistorySyncStatus } from '../types';
 
-import { inboxPalette, useInboxPalette } from './inbox/palette';
-import GroupDetailsPanel from './inbox/GroupDetailsPanel';
+import PushPinIcon from '@mui/icons-material/PushPin';
+import PersonIcon from '@mui/icons-material/Person';
+import { inboxPalette, useInboxPalette, waLabelColor } from './inbox/palette';
 import ChatLabelsDialog from './inbox/ChatLabelsDialog';
 import { useDebouncedValue } from '../useDebouncedValue';
+
+const StickerPicker = lazy(() => import('./inbox/StickerPicker'));
+const InboxInteractiveDialog = lazy(() => import('./inbox/InboxInteractiveDialog'));
+const InboxScheduleDialog = lazy(() => import('./inbox/InboxScheduleDialog'));
+const GroupInviteDialog = lazy(() => import('./inbox/GroupInviteDialog'));
+const WhatsAppAccount = lazy(() => import('./inbox/WhatsAppAccount'));
+const WhatsAppChannels = lazy(() => import('./inbox/WhatsAppChannels'));
+const CallHistory = lazy(() => import('./inbox/InboxActivity').then(m => ({ default: m.CallHistory })));
+const LeaveGroup = lazy(() => import('./inbox/InboxActivity').then(m => ({ default: m.LeaveGroup })));
+const MessageInfo = lazy(() => import('./inbox/InboxActivity').then(m => ({ default: m.MessageInfo })));
+const GroupAdminDialog = lazy(() => import('./inbox/GroupAdminDialog'));
+const CallRulesDialog = lazy(() => import('./inbox/InboxControls').then(m => ({ default: m.CallRulesDialog })));
+const ExpiryDialog = lazy(() => import('./inbox/InboxControls').then(m => ({ default: m.ExpiryDialog })));
+const ForgetDialog = lazy(() => import('./inbox/InboxControls').then(m => ({ default: m.ForgetDialog })));
+
+function LoadingInboxTool() {
+  return <Box sx={{ position: 'fixed', inset: 0, display: 'grid', placeItems: 'center', zIndex: 1300, bgcolor: 'rgba(0,0,0,.12)' }}>
+    <CircularProgress aria-label="Membuka dialog" size={26} />
+  </Box>;
+}
 
 const CHAT_EMOJIS = [
   '😀', '😃', '😄', '😁', '😊', '🙂', '😉', '😍',
@@ -99,10 +199,9 @@ const CHAT_EMOJIS = [
   '💬', '📞', '💳', '💰', '🧾', '⏰', '📍', '🏠',
 ];
 
-type InboxFilter = 'all' | 'unread' | 'read' | 'handoff' | 'groups';
-type ContactSidePanel = 'details' | null;
+type InboxFilter = 'all' | 'unread' | 'read' | 'handoff' | 'groups' | 'favorites';
+type ContactSidePanel = 'details' | 'search' | 'media' | null;
 
-const CONTACT_RENDER_BATCH = 80;
 const EMPTY_REVOKED_MESSAGE_IDS: string[] = [];
 const MAX_COMPOSER_TEXT_LENGTH = 65_536;
 const COMPOSER_TYPING_IDLE_MS = 2_800;
@@ -158,13 +257,7 @@ const ComposerTextarea = styled('textarea')(({ theme }) => ({
   },
 }));
 
-type ComposerAttachment = {
-  file: File;
-  previewURL: string;
-  kind: 'image' | 'video' | 'audio' | 'document';
-  voiceNote?: boolean;
-  audioSeconds?: number;
-};
+const FILE_ACCEPT = `image/*,video/*,${AUDIO_FILE_ACCEPT},.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip`;
 
 function composerAttachmentKind(file: File): ComposerAttachment['kind'] {
   if (isAudioAttachment(file)) return 'audio';
@@ -193,13 +286,8 @@ function composerFileAllowed(file: File): boolean {
   return COMPOSER_FILE_EXTENSIONS.has(extension) || Boolean(COMPOSER_MEDIA_MIME_BY_EXTENSION[extension]);
 }
 
-function formatComposerFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
-}
-
 function composerSendErrorMessage(error: unknown, hasFile: boolean): string {
+  if (error instanceof PendingReplyError) return error.message;
   const requestError = error as {
     code?: string;
     message?: string;
@@ -213,11 +301,9 @@ function composerSendErrorMessage(error: unknown, hasFile: boolean): string {
     || requestError.response?.status === 504
     || requestError.message?.toLowerCase().includes('timeout')
   ) {
-    return 'Pengiriman terlalu lama. Composer sudah diaktifkan kembali; periksa chat sebelum mencoba ulang agar pesan tidak terkirim ganda.';
+    return 'Konfirmasi pengiriman belum diterima hingga batas waktu. Periksa percakapan sebelum mengirim ulang.';
   }
-  return hasFile
-    ? 'Media belum berhasil dikirim. File dan caption tetap tersedia untuk dicoba kembali.'
-    : 'Pesan belum berhasil dikirim. Teks tetap tersedia untuk dicoba kembali.';
+  return (hasFile ? 'Pengiriman media' : 'Pengiriman pesan') + ' belum dapat dipastikan. Periksa percakapan sebelum mengirim ulang.';
 }
 
 type ConversationHistoryWindow = {
@@ -228,15 +314,11 @@ type ConversationHistoryWindow = {
   hasMore: boolean;
 };
 
-const labelPalette = ['#00a884', '#53bdeb', '#a855f7', '#f59e0b', '#ef4444', '#06b6d4', '#84cc16', '#ec4899'];
-function waLabelColor(value?: number) {
-  return labelPalette[Math.abs(value || 0) % labelPalette.length];
-}
-
 function HistorySyncNotice({
-  status,
+  status, retry,
 }: {
   status?: HistorySyncStatus;
+  retry?: () => void;
 }) {
   const WA = useInboxPalette();
   const [hiddenStatusKey, setHiddenStatusKey] = useState('');
@@ -254,25 +336,19 @@ function HistorySyncNotice({
   ].join('|');
   const hidden = Boolean(statusKey) && hiddenStatusKey === statusKey;
 
-  // Banner adalah umpan balik singkat, bukan keadaan modal. Kegagalan diberi
-  // waktu baca lebih panjang tetapi tetap hilang agar area chat tidak terasa
-  // terkunci; percobaan sinkron berikutnya memiliki statusKey baru.
+  // Keep failures and partial history visible until acknowledged or superseded.
   useEffect(() => {
-    if (!status || syncing) return undefined;
-    const delay = failed ? 12_000 : stillStale ? 8_000 : 4_000;
-    const t = window.setTimeout(() => setHiddenStatusKey(statusKey), delay);
+    if (!status || syncing || failed || stillStale) return undefined;
+    const t = window.setTimeout(() => setHiddenStatusKey(statusKey), 4_000);
     return () => window.clearTimeout(t);
   }, [failed, status, statusKey, stillStale, syncing]);
 
   if (!status || hidden) return null;
   if (status.state !== 'syncing' && status.state !== 'failed' && status.state !== 'completed') return null;
 
+  if (syncing) return <SyncProgress status={status} />;
   let text: string;
-  if (syncing) {
-    const progress = status.progress > 0 ? ` ${Math.min(status.progress, 99)}%` : '';
-    text = `Menyinkronkan…${progress}`;
-    if (status.imported > 0) text += ` · ${status.imported} pesan`;
-  } else if (failed) {
+  if (failed) {
     text = status.error || status.message || 'Sinkronisasi belum selesai. Periksa status koneksi, lalu coba kembali.';
   } else if (stillStale) {
     text = status.message || 'Riwayat lokal belum lengkap. Belum semua data percakapan tersedia dari WhatsApp.';
@@ -281,22 +357,11 @@ function HistorySyncNotice({
   } else {
     text = status.message || 'Tidak ada entri tambahan yang tersimpan. Kelengkapan riwayat belum dapat dipastikan.';
   }
-  const warn = failed || (stillStale && !syncing);
+  const warn = failed || stillStale;
   return (
     <Alert
-      severity={failed ? 'error' : warn ? 'warning' : 'success'}
-      icon={
-        syncing
-          ? (
-            <CircularProgress
-              size={16}
-              thickness={4.5}
-              sx={{ color: 'inherit', display: 'block' }}
-            />
-          )
-          : undefined
-      }
-      onClose={syncing ? undefined : () => setHiddenStatusKey(statusKey)}
+      severity={failed ? 'error' : warn ? 'warning' : !status.imported ? 'info' : 'success'}
+      onClose={() => setHiddenStatusKey(statusKey)}
       sx={{
         py: 0,
         px: 1.5,
@@ -318,6 +383,7 @@ function HistorySyncNotice({
           lineHeight: 0,
         },
         '& .MuiAlert-message': {
+          flexWrap: 'wrap', gap: .5,
           py: 0.7,
           fontSize: 12.5,
           lineHeight: 1.35,
@@ -330,32 +396,36 @@ function HistorySyncNotice({
         },
       }}
     >
-      {text}
+      <span>{text}</span>
+      {warn && retry && <Button size="small" color="inherit" onClick={retry} sx={{ py: 0 }}>Coba lagi</Button>}
     </Alert>
   );
 }
 
-function WhatsAppConnectionNotice({ status }: { status?: string }) {
-  if (!status || status === 'connected') return null;
-  const reconnecting = status === 'connecting' || status === 'pairing';
-  return (
-    <Alert
-      severity={reconnecting ? 'warning' : 'error'}
-      icon={reconnecting ? <WifiIcon fontSize="small" /> : <WifiOffIcon fontSize="small" />}
-      sx={{
-        py: 0,
-        px: 1.25,
-        borderRadius: 0,
-        borderBottom: `1px solid ${alpha(reconnecting ? '#ed6c02' : '#d32f2f', 0.2)}`,
-        '& .MuiAlert-icon': { py: 0.8, mr: 0.8 },
-        '& .MuiAlert-message': { py: 0.75, fontSize: 12, lineHeight: 1.35 },
-      }}
-    >
-      {reconnecting
-        ? 'WhatsApp sedang menyambung ulang. Pesan baru dapat terlambat; sinkronisasi tersedia setelah status online.'
-        : 'WhatsApp tidak terhubung. Inbox tidak menerima pesan realtime dan data terakhir mungkin belum lengkap. Tautkan kembali di menu Koneksi WhatsApp.'}
-    </Alert>
-  );
+function connectionDescription(status: string) {
+  switch (status) {
+    case 'offline': return 'Internet terputus. Draf tetap tersedia di tab ini.';
+    case 'checking': return 'Memeriksa koneksi WhatsApp…';
+    case 'connecting': return 'WhatsApp sedang menyambung. Riwayat tersimpan dapat dibaca.';
+    case 'qr': case 'pairing': case 'expired': case 'pair_error': return 'Perangkat belum tertaut. Periksa QR atau kode di menu Koneksi WhatsApp.';
+    case 'session_replaced': return 'Sesi WhatsApp sedang dipakai oleh koneksi lain. Periksa perangkat tertaut sebelum menyambung kembali.';
+    case 'client_outdated': return 'WhatsApp meminta pembaruan klien. Hubungi pengelola ChatLoop.';
+    case 'restricted': return 'WhatsApp membatasi akun ini sementara. Periksa pemberitahuan di ponsel.';
+    case 'connect_failed': return 'WhatsApp menolak koneksi. Periksa akun di ponsel dan menu Koneksi WhatsApp.';
+    case 'disconnected': return 'WhatsApp sedang offline. Periksa menu Koneksi WhatsApp.';
+    default: return 'Status WhatsApp belum dapat diperiksa. Periksa koneksi ke ChatLoop.';
+  }
+}
+
+function WhatsAppConnectionNotice({ status, retry }: { status: string; retry: () => void }) {
+  if (status === 'connected') return null;
+  const waiting = status === 'connecting' || status === 'checking';
+  return <Alert severity={waiting ? 'info' : 'warning'}
+    action={!waiting && <IconButton aria-label="Periksa ulang koneksi" title="Periksa ulang koneksi" color="inherit" size="small" onClick={retry}><RefreshIcon fontSize="small" /></IconButton>}
+    icon={waiting ? <WifiIcon fontSize="small" /> : <WifiOffIcon fontSize="small" />}
+    sx={{ py: 0, px: 1.25, borderRadius: 0, '& .MuiAlert-icon': { py: 0.6 }, '& .MuiAlert-message': { py: 0.6, fontSize: 12 } }}>
+    {connectionDescription(status)}
+  </Alert>;
 }
 
 function mediaTypeLabel(mediaType?: string) {
@@ -365,6 +435,16 @@ function mediaTypeLabel(mediaType?: string) {
   if (mediaType === 'audio') return 'audio';
   if (mediaType === 'document') return 'dokumen';
   return 'media';
+}
+
+function InboxAttachment({ agentId, m, token }: { agentId: number; m: ChatMsg; token: string }) {
+  if (m.media_type === 'document') {
+    const url = token && (m.media_downloadable || m.media_recoverable) ? mediaURL(agentId, m.id, token) : undefined;
+    return <DocumentCard message={m} url={url} />;
+  }
+  return m.media_downloadable
+    ? <MediaView agentId={agentId} m={m} token={token} />
+    : <MissingMediaNotice m={m} />;
 }
 
 function MissingMediaNotice({ m }: { m: ChatMsg }) {
@@ -401,15 +481,16 @@ function MissingMediaNotice({ m }: { m: ChatMsg }) {
 
 function MediaView({ agentId, m, token }: { agentId: number; m: ChatMsg; token: string }) {
   const WA = useInboxPalette();
-  const [zoom, setZoom] = useState<string | null>(null);
+  const [viewing, setViewing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [mediaExpired, setMediaExpired] = useState(false);
-  const [imageURL, setImageURL] = useState('');
+  const [image, setImage] = useState<{ src: string; blob: Blob }>();
+  const imageURL = image?.src;
   const [retry, setRetry] = useState(0);
   const [inView, setInView] = useState(false);
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const url = `/api/agents/${agentId}/media/${m.id}?token=${encodeURIComponent(token)}`;
+  const url = mediaURL(agentId, m.id, token);
   const isVisual = m.media_type === 'image' || m.media_type === 'sticker';
 
   // Hanya unduh media yang terlihat di viewport — buka chat 200 pesan tidak membanjiri server.
@@ -444,7 +525,7 @@ function MediaView({ agentId, m, token }: { agentId: number; m: ChatMsg; token: 
       setLoading(true);
       setErrorText('');
       setMediaExpired(false);
-      setImageURL('');
+      setImage(undefined);
     });
     void fetch(url, { signal: controller.signal })
       .then(async response => {
@@ -458,7 +539,7 @@ function MediaView({ agentId, m, token }: { agentId: number; m: ChatMsg; token: 
       .then(blob => {
         if (!active) return;
         objectURL = URL.createObjectURL(blob);
-        setImageURL(objectURL);
+        setImage({ src: objectURL, blob });
         setLoading(false);
       })
       .catch(error => {
@@ -477,19 +558,26 @@ function MediaView({ agentId, m, token }: { agentId: number; m: ChatMsg; token: 
   }, [agentId, inView, isVisual, m.id, retry, token, url]);
 
   if (m.media_type === 'image' || m.media_type === 'sticker') {
+    const sticker = m.media_type === 'sticker';
     return (
       <>
         <Box
           ref={hostRef}
-          sx={{ position: 'relative', width: '100%', minHeight: imageURL || errorText ? 0 : 165, borderRadius: 1, overflow: 'hidden', bgcolor: alpha(WA.meta, 0.08) }}
+          sx={{ position: 'relative', width: '100%', minHeight: imageURL || errorText ? 0 : 165, borderRadius: 1, overflow: 'hidden',
+            bgcolor: sticker && imageURL ? 'transparent' : alpha(WA.meta, 0.08) }}
         >
           {imageURL && (
             <Box
               component="img"
               src={imageURL}
-              alt="Media WhatsApp"
-              onClick={() => setZoom(imageURL)}
-              sx={{ width: '100%', height: 'auto', maxHeight: 360, objectFit: 'contain', borderRadius: 1, display: 'block', cursor: 'pointer' }}
+              alt={sticker ? 'Stiker WhatsApp' : 'Media WhatsApp'}
+              role="button" tabIndex={0} aria-label={sticker ? 'Buka stiker' : 'Buka gambar'}
+              onError={() => { setImage(undefined); setErrorText(sticker ? 'Stiker tidak bisa dibaca.' : 'Gambar tidak bisa dibaca.'); }}
+              onClick={() => setViewing(true)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setViewing(true); }
+              }}
+              sx={{ width: '100%', height: 'auto', aspectRatio: sticker ? '1 / 1' : undefined, maxHeight: 360, objectFit: 'contain', borderRadius: 1, display: 'block', cursor: 'pointer' }}
             />
           )}
           {!token && (
@@ -511,17 +599,17 @@ function MediaView({ agentId, m, token }: { agentId: number; m: ChatMsg; token: 
               <Button size="small" startIcon={<RefreshIcon />} onClick={() => setRetry(value => value + 1)} sx={{ mt: 0.35, fontSize: 11.5 }}>Coba lagi</Button>
             </Stack>
           )}
+          {!sticker && token && imageURL && <Box sx={{ position: 'absolute', left: 6, bottom: 6 }}>
+            <MediaDownloadButton url={url} message={m} cachedURL={imageURL} />
+          </Box>}
         </Box>
-        {token && imageURL && <MediaDownloadButton url={url} message={m} cachedURL={imageURL} />}
-        <Dialog open={!!zoom} onClose={() => setZoom(null)} maxWidth="md" onClick={() => setZoom(null)}>
-          <Box component="img" src={zoom || ''} alt="" sx={{ maxWidth: '90vw', maxHeight: '85vh', display: 'block' }} />
-        </Dialog>
+        {viewing && imageURL && <MediaViewer message={m} url={url} image={imageURL} sticker={sticker ? image.blob : undefined} onClose={() => setViewing(false)} />}
       </>
     );
   }
   if (!token) return <MissingMediaNotice m={m} />;
   if (!inView) {
-    const reservedHeight = m.media_type === 'video' ? 180 : m.media_type === 'audio' ? 54 : 48;
+    const reservedHeight = m.media_type === 'video' ? 180 : m.media_type === 'audio' ? 58 : 48;
     return (
       <Box
         ref={hostRef}
@@ -530,37 +618,22 @@ function MediaView({ agentId, m, token }: { agentId: number; m: ChatMsg; token: 
     );
   }
   if (m.media_type === 'audio') {
-    return (
-      <Stack ref={hostRef} sx={{ width: '100%', overflow: 'hidden' }}>
-        <audio src={url} controls preload="none" style={{ width: '100%', height: 40, display: 'block' }} />
-        <MediaDownloadButton url={url} message={m} />
-      </Stack>
-    );
+    return <InboxAudio key={m.id} agentId={agentId} message={m} url={url} token={token} />;
   }
   if (m.media_type === 'video') {
     return (
-      <Stack ref={hostRef} sx={{ width: '100%', borderRadius: 1, overflow: 'hidden' }}>
+      <Stack ref={hostRef} sx={{ width: '100%', borderRadius: 1, overflow: 'hidden', position: 'relative' }}>
         <video
           src={url}
           controls
           preload="none"
           style={{ width: '100%', maxHeight: 360, aspectRatio: '4 / 3', objectFit: 'contain', borderRadius: 8, display: 'block' }}
         />
-        <MediaDownloadButton url={url} message={m} />
+        <Box sx={{ position: 'absolute', left: 6, top: 6 }}><MediaDownloadButton url={url} message={m} /></Box>
       </Stack>
     );
   }
-  return (
-    <Box ref={hostRef} component="a" href={`${url}&download=1`} download={m.file_name || true} target="_blank" rel="noopener noreferrer" aria-label={`Unduh ${m.file_name || 'dokumen'}`}
-      sx={{ display: 'flex', alignItems: 'center', gap: 1.25, p: 1.5, minHeight: 76, minWidth: 0, borderRadius: '6px', bgcolor: alpha(WA.meta, 0.08), color: WA.text, textDecoration: 'none', '&:hover': { bgcolor: alpha(WA.meta, 0.14) } }}>
-      <InsertDriveFileOutlinedIcon sx={{ fontSize: 34, color: WA.meta, flexShrink: 0 }} />
-      <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography sx={{ fontSize: 13.5, lineHeight: 1.4, fontWeight: 500, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={m.file_name}>{m.file_name || 'Dokumen'}</Typography>
-        <Typography sx={{ fontSize: 11, color: WA.meta, mt: 0.5 }}>{m.file_name?.split('.').pop()?.toUpperCase() || 'FILE'} · Unduh</Typography>
-      </Box>
-      <FileDownloadOutlinedIcon sx={{ fontSize: 23, color: WA.meta, flexShrink: 0 }} />
-    </Box>
-  );
+  return <MissingMediaNotice m={m} />;
 }
 
 /** Zona waktu tampilan Inbox — selaras pengguna Indonesia / WA Web. */
@@ -600,11 +673,8 @@ function fmtListTime(ts?: string) {
   const yest = new Date();
   yest.setDate(yest.getDate() - 1);
   if (key === calendarDayJakarta(yest)) return 'Kemarin';
-  const diffDays = (Date.now() - d.getTime()) / 86400000;
-  if (diffDays < 7) {
-    return d.toLocaleDateString('id-ID', { weekday: 'short', timeZone: INBOX_TZ });
-  }
-  return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', timeZone: INBOX_TZ });
+  const [year, month, day] = key.split('-');
+  return `${day}/${month}/${year.slice(-2)}`;
 }
 
 /** Kunci hari (YYYY-MM-DD, Asia/Jakarta) untuk memisah chip tanggal di thread. */
@@ -639,7 +709,7 @@ function cleanHistoryMediaText(value?: string) {
   return (value || '').replace(historyMediaPrefix, '').trim();
 }
 
-function mediaPreviewLabel(m: Pick<ChatMsg, 'message' | 'media_type' | 'file_name' | 'reply'>) {
+function mediaPreviewLabel(m: ChatMsg) {
   const message = cleanHistoryMediaText(m.message);
   const reply = cleanHistoryMediaText(m.reply);
   if (message) return message;
@@ -647,35 +717,17 @@ function mediaPreviewLabel(m: Pick<ChatMsg, 'message' | 'media_type' | 'file_nam
   if (m.media_type === 'image') return '📷 Foto';
   if (m.media_type === 'sticker') return '🌟 Stiker';
   if (m.media_type === 'video') return '🎥 Video';
-  if (m.media_type === 'audio') return '🎵 Audio';
+  if (m.media_type === 'audio') return isVoiceNote(m) ? '🎤 Pesan suara' : '🎵 Audio';
   if (m.media_type === 'document') return `📄 ${m.file_name || 'Dokumen'}`;
   return 'Pesan';
 }
 
-function avatarColor(seed: string) {
-  const colors = ['#0f6cbd', '#53bdeb', '#a855f7', '#f59e0b', '#ef4444', '#06b6d4', '#84cc16', '#ec4899'];
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  return colors[h % colors.length];
-}
-
-function contactInitial(...names: Array<string | undefined>) {
-  for (const name of names) {
-    const letter = name?.match(/\p{L}/u)?.[0];
-    if (letter) return Array.from(letter.toLocaleUpperCase('id-ID'))[0];
-  }
-  return '';
-}
-
-function profilePictureURL(agentId: number, sender: string, token: string) {
-  if (!agentId || !sender || !token) return undefined;
-  return `/api/agents/${agentId}/profile-picture?sender=${encodeURIComponent(sender)}&token=${encodeURIComponent(token)}`;
-}
-
 /** Avatar foto profil: baru fetch saat baris masuk viewport (hemat bandwidth + WA API). */
 const LazyContactAvatar = memo(function LazyContactAvatar({
-  agentId, sender, mediaToken, name, profileName, isGroup,
+  agentId, sender, mediaToken, name, profileName, isGroup, small = false, photoVersion,
 }: {
+  small?: boolean;
+  photoVersion?: number;
   agentId: number;
   sender: string;
   mediaToken: string;
@@ -710,19 +762,19 @@ const LazyContactAvatar = memo(function LazyContactAvatar({
     <Avatar
       data-inbox-private="photos"
       ref={ref}
-      src={active ? profilePictureURL(agentId, sender, mediaToken) : undefined}
+      src={active ? profilePictureURL(agentId, sender, mediaToken, photoVersion) : undefined}
       slotProps={{ img: { loading: 'lazy', decoding: 'async' } }}
       sx={{
-        width: 44,
-        height: 44,
-        fontSize: 16,
+        width: small ? 30 : 44,
+        height: small ? 30 : 44,
+        fontSize: small ? 13 : 16,
         fontWeight: 600,
-        bgcolor: avatarColor(sender),
-        color: '#fff',
+        bgcolor: theme => alpha(avatarColor(sender), theme.palette.mode === 'dark' ? 0.2 : 0.25),
+        color: theme => theme.palette.mode === 'dark' ? avatarColor(sender) : '#345464',
         flexShrink: 0,
       }}
     >
-      {isGroup ? <GroupsOutlinedIcon sx={{ fontSize: 21 }} /> : initial || <PersonOutlineOutlinedIcon sx={{ fontSize: 23 }} />}
+      {isGroup ? <GroupsOutlinedIcon sx={{ fontSize: 21 }} /> : initial || <PersonIcon sx={{ fontSize: 23 }} />}
     </Avatar>
   );
 });
@@ -756,7 +808,7 @@ const ReplyThumb = memo(function ReplyThumb({
     if (mediaType !== 'image' && mediaType !== 'sticker' && mediaType !== 'video') return;
     const controller = new AbortController();
     let objectURL = '';
-    void fetch(`/api/agents/${agentId}/media/${messageId}?token=${encodeURIComponent(token)}`, {
+    void fetch(mediaURL(agentId, messageId, token), {
       signal: controller.signal,
     })
       .then((r) => (r.ok ? r.blob() : Promise.reject()))
@@ -802,10 +854,12 @@ const ReplyThumb = memo(function ReplyThumb({
 });
 
 const Bubble = memo(function Bubble({
-  side, tag, time, name, replyPreview, onReply, onOpenReply, onRevoke, copyText, replyUnavailable, media = false, onAnalyze, analysisLabel, children, deliveryStatus, reactions, onReact, myReaction, agentId, mediaToken,
+  message, side, tag, time, name, compacted, replyPreview, onReply, onOpenReply, onRevoke, copyText, replyUnavailable, media = false, onAnalyze, analysisLabel, children, deliveryStatus, group, reactions, onReact, myReaction, agentId, mediaToken,
 }: {
+  message: ChatMsg;
   side: 'left' | 'right';
   tag?: string;
+  compacted?: boolean;
   time?: string;
   name?: string;
   replyPreview?: ReplyPreview | null;
@@ -819,6 +873,7 @@ const Bubble = memo(function Bubble({
   analysisLabel?: string;
   children: ReactNode;
   deliveryStatus?: string;
+  group?: boolean;
   reactions?: { emoji: string; reactor_name?: string; mine?: boolean }[];
   onReact?: (emoji: string) => void;
   myReaction?: string;
@@ -827,8 +882,27 @@ const Bubble = memo(function Bubble({
 }) {
   const WA = useInboxPalette();
   const isLeft = side === 'left';
-  const delivery = deliveryPresentation(deliveryStatus || '');
+  const delivery = deliveryPresentation(deliveryStatus || '', group);
+  const star = !message.revoked && message.media_type !== 'view_once' ? starKey(message, !isLeft) : undefined;
+  const tools = useContext(MessageTools);
+  const starred = !!star && tools?.stars.has(star);
+  const selecting = !!tools?.selection;
+  const checked = !!star && !!tools?.selection?.has(star);
+  const selectMessage = () => {
+    if (star) tools?.select({ key: star, id: message.id, outgoing: !isLeft, text: copyText || '' });
+  };
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const skipTap = useRef(false);
+  const [hoverTarget, setHoverTarget] = useState<HTMLElement | null>(null);
+  const documentCard = media && message.media_type === 'document';
+  const audio = media && message.media_type === 'audio' && message.media_downloadable && !!mediaToken;
+  const voice = audio && isVoiceNote(message);
+  const sticker = media && message.media_type === 'sticker' && message.media_downloadable && !!mediaToken;
+  const showReactions = !message.revoked && !!reactions?.length && isLeft !== isOutgoingHistoryMessage(message);
+  const poll = message.media_type === 'poll' && !message.revoked && isLeft !== isOutgoingHistoryMessage(message);
+  const inlineTime = Boolean(!poll && !message.edited_at && !media && copyText);
   const quoteText = replyPreview?.text || '';
+  const quoteAccent = replyPreview?.fromHuman ? WA.quoteSelf : WA.greenDark;
   const quoteLabel = replyPreview?.fromHuman ? 'Anda' : replyPreview?.author || 'Pesan yang dibalas';
   const showThumb = Boolean(
     replyPreview?.localId
@@ -840,100 +914,142 @@ const Bubble = memo(function Bubble({
   return (
     <Box
       data-message-side={side}
+      onPointerEnter={event => {
+        if (!selecting && !event.buttons && event.pointerType !== 'touch' && window.matchMedia('(any-hover: hover)').matches) {
+          setHoverTarget(event.currentTarget);
+        }
+      }}
+      onPointerLeave={() => setHoverTarget(null)}
+      onContextMenu={event => {
+        if (selecting) return;
+        if (!event.currentTarget.contains(event.target as Node)
+          || (event.target as HTMLElement).closest('a,button,video,audio') || window.getSelection()?.toString()) return;
+        const trigger = event.currentTarget.querySelector<HTMLButtonElement>('.message-actions');
+        if (trigger) { event.preventDefault(); trigger.click(); }
+      }}
+      onTouchStart={event => {
+        if (selecting) return;
+        skipTap.current = false;
+        const touch = event.touches[0];
+        touchStart.current = onReply && event.touches.length === 1
+          && !(event.target as HTMLElement).closest('button,a,input,video,audio,[role="button"]')
+          ? { x: touch.clientX, y: touch.clientY } : null;
+      }}
+      onTouchCancel={() => { touchStart.current = null; }}
+      onTouchEnd={event => {
+        const start = touchStart.current;
+        touchStart.current = null;
+        const last = event.changedTouches[0];
+        if (!start || !last || event.touches.length) return;
+        const dx = last.clientX - start.x;
+        if (dx > 62 && Math.abs(last.clientY - start.y) < 30 && !window.getSelection()?.toString()) {
+          skipTap.current = true;
+          onReply?.();
+        }
+      }}
+      onClick={event => {
+        if (selecting) { selectMessage(); return; }
+        if (!window.matchMedia('(pointer: coarse)').matches || skipTap.current || !event.currentTarget.contains(event.target as Node)) return;
+        if ((event.target as HTMLElement).closest('button,a,input,video,audio,[role="button"]') || window.getSelection()?.toString()) return;
+        event.currentTarget.querySelector<HTMLButtonElement>('.message-actions')?.click();
+      }}
       sx={{
-        alignSelf: isLeft ? 'flex-start' : 'flex-end',
-        maxWidth: { xs: '92%', sm: '82%', md: '75%', lg: 560 },
+        alignSelf: selecting ? 'stretch' : isLeft ? 'flex-start' : 'flex-end',
+        maxWidth: selecting ? undefined : { xs: '92%', sm: '82%', md: '75%', lg: 560 },
+        ...(selecting && {
+          position: 'relative', minHeight: 44, cursor: star ? 'pointer' : undefined, userSelect: 'none',
+          pl: { xs: '56px', sm: 'max(76px, (100% - 860px) / 2 + 24px)' },
+          pr: { xs: '18px', sm: 'max(24px, (100% - 860px) / 2 + 24px)' },
+          bgcolor: checked ? alpha(WA.green, .14) : undefined,
+          '@media (hover: hover)': { '&:hover': { bgcolor: star ? alpha(WA.green, checked ? .18 : .07) : undefined } },
+        }),
         display: 'flex',
         flexDirection: isLeft ? 'row' : 'row-reverse',
-        alignItems: 'flex-end',
+        alignItems: selecting ? 'center' : 'flex-end',
         gap: 0.5,
-        '&:hover .message-actions, &:focus-within .message-actions': { opacity: 1 },
-        '&:hover .reaction-bar, &:focus-within .reaction-bar': { opacity: 1, pointerEvents: 'auto', transform: 'translateY(0)' },
       }}
     >
-      <Box sx={{ position: 'relative', minWidth: 0 }}>
-        {onReact && (
-          <Box
-            className="reaction-bar"
-            role="group"
-            aria-label="Beri reaksi emoji"
-            sx={{
-              position: 'absolute',
-              top: -18,
-              ...(isLeft ? { left: 6 } : { right: 6 }),
-              zIndex: 3,
-              display: 'flex',
-              gap: 0.25,
-              p: 0.4,
-              borderRadius: '999px',
-              bgcolor: WA.panel,
-              border: '1px solid',
-              borderColor: WA.border,
-              boxShadow: '0 6px 18px rgba(0, 0, 0, 0.14)',
-              opacity: 0,
-              pointerEvents: 'none',
-              transform: 'translateY(3px)',
-              transition: 'opacity 140ms ease, transform 140ms ease',
-              '@media (hover: none), (pointer: coarse)': { display: 'none' },
-              '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
-            }}
-          >
-            {REACTION_EMOJIS.map((emoji) => {
-              const active = myReaction === emoji;
-              return (
-                <IconButton
-                  key={emoji}
-                  size="small"
-                  aria-label={active ? `Cabut reaksi ${emoji}` : `Beri reaksi ${emoji}`}
-                  aria-pressed={active}
-                  title={active ? 'Klik lagi untuk mencabut' : emoji}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onReact(active ? '' : emoji);
-                  }}
-                  sx={{
-                    width: 30, height: 30, minWidth: 30, minHeight: 30, p: 0, fontSize: 16, lineHeight: 1,
-                    borderRadius: '999px',
-                    bgcolor: active ? alpha(WA.green, 0.16) : 'transparent',
-                    '&:hover': { bgcolor: alpha(WA.green, 0.12), transform: 'scale(1.12)' },
-                    transition: 'transform 120ms ease, background-color 120ms ease',
-                    '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } },
-                  }}
-                >
-                  {emoji}
-                </IconButton>
-              );
-            })}
-          </Box>
-        )}
+      {selecting && star && <Checkbox checked={checked} onChange={selectMessage} onClick={event => event.stopPropagation()}
+        slotProps={{ input: { 'aria-label': `Pilih pesan ${isLeft ? 'masuk' : 'keluar'} ${time || ''}` } }}
+        sx={{ position: 'absolute', left: { xs: '4px', sm: '10px' }, top: '50%', transform: 'translateY(-50%)',
+          width: 44, height: 44, p: 0, color: WA.meta, '&.Mui-checked': { color: WA.green },
+          '&.Mui-focusVisible': { outline: '2px solid', outlineColor: WA.green } }} />}
+      {isLeft && name && !selecting && <Box data-group-avatar sx={{ width: 30, mr: 1, flexShrink: 0, alignSelf: 'flex-start' }}>
+        {!compacted && <LazyContactAvatar agentId={agentId || 0} mediaToken={mediaToken || ''} isGroup={false}
+          sender={participantPhoneFor(message) || ''}
+          name={name === 'Anggota grup' ? undefined : name} small />}
+      </Box>}
+      <Box inert={selecting} sx={{ position: 'relative', minWidth: 0, mb: showReactions ? '22px' : 0, ...(selecting && {
+        maxWidth: { xs: '100%', sm: 'min(90%, 560px)' }, pointerEvents: 'none',
+        '& [data-media-download]': { display: 'none' },
+      }) }}>
         <Box
           data-inbox-private={isLeft ? 'incoming' : 'outgoing'}
           sx={{
-            pl: media ? '4px' : 1.5,
-            pr: media ? '4px' : 1.5,
-            pt: media ? '4px' : 1.25,
-            pb: media ? '4px' : 0.75,
-            width: media ? { xs: 260, sm: 300 } : undefined,
+            position: 'relative',
+            pl: media ? '4px' : 1.25,
+            pr: media ? '4px' : 1.25,
+            pt: media ? '4px' : 0.75,
+            pb: media ? '4px' : 0.5,
+            width: audio || poll || documentCard ? { xs: 318, sm: 336 } : media ? { xs: 260, sm: 300 } : undefined,
             maxWidth: '100%',
-            borderRadius: '8px',
+            borderRadius: '9px',
             bgcolor: isLeft ? WA.bubbleIn : WA.bubbleOut,
-            border: '1px solid',
-            borderColor: isLeft ? WA.bubbleBorderIn : WA.bubbleBorderOut,
+            '& a': { color: WA.link },
+            ...((!media || voice || documentCard) && !compacted && {
+              borderTopLeftRadius: isLeft ? 0 : '9px',
+              borderTopRightRadius: isLeft ? '9px' : 0,
+              '&::before': {
+                content: '""', position: 'absolute', top: 0, width: 8, height: 11,
+                ...(isLeft ? { left: -7 } : { right: -7 }),
+                clipPath: isLeft ? 'polygon(0 0,100% 0,100% 100%)' : 'polygon(0 0,100% 0,0 100%)',
+                bgcolor: 'inherit',
+              },
+            }),
             color: WA.text,
             whiteSpace: 'normal',
             wordBreak: 'break-word',
+            ...(poll && {
+              display: 'flex', flexDirection: 'column', padding: 0,
+              bgcolor: (theme) => theme.palette.mode === 'dark' ? '#242626' : isLeft ? WA.bubbleIn : WA.bubbleOut,
+              '& > [data-inbox-time]': { order: 1, mr: 1.5, mt: 0, mb: 1.5, '& .MuiTypography-root': { fontSize: 12 } },
+              '& > [data-poll-footer]': { order: 2 },
+              '& > [data-message-author], & > .MuiTypography-root': { px: 1.5, pt: 1 },
+            }),
+            ...(audio && tag !== 'Bot' && !message.edited_at && {
+              '& > [data-audio-player]:nth-last-child(2) + [data-inbox-time]': {
+                position: 'absolute', bottom: 5, right: voice && isLeft ? 74 : 9, m: 0,
+                '& .MuiTypography-root': { fontSize: 12 },
+              },
+            }),
+            ...(inlineTime && {
+              '& > [data-inbox-text]:nth-last-child(2)::after': {
+                content: '""', display: 'inline-block', width: (isLeft ? 40 : tag === 'Bot' ? 120 : 62) + (starred ? 16 : 0), height: 1,
+              },
+              '& > [data-inbox-text]:nth-last-child(2) + [data-inbox-time]': {
+                position: 'absolute', bottom: 5, right: 8, mt: 0,
+              },
+            }),
             fontSize: '14.5px',
-            lineHeight: 1.45,
-            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
+            lineHeight: 1.42,
+            boxShadow: '0 1px 1px rgba(11,20,26,.15)',
+            ...(sticker && {
+              width: { xs: 152, sm: 174 }, bgcolor: 'transparent', boxShadow: 'none', p: 0,
+              '& > [data-inbox-time], & > [data-message-author]': { width: 'fit-content', maxWidth: '100%',
+                bgcolor: isLeft ? WA.bubbleIn : WA.bubbleOut, borderRadius: 5, px: 1, py: .5 },
+              '& > [data-inbox-time]': { mt: .25, mr: 0, ml: isLeft ? 0 : 'auto' },
+            }),
           }}
         >
-          {name && (
-            <Typography data-message-author sx={{ fontSize: 12.5, fontWeight: 600, color: WA.greenDark, lineHeight: 1.35, mb: 0.5, px: media ? 0.75 : 0, pt: media ? 0.5 : 0, overflowWrap: 'anywhere' }}>
+          {name && !compacted && (
+            <Typography data-message-author sx={{ fontSize: 12.5, fontWeight: 600, color: theme => theme.palette.mode === 'dark'
+              ? avatarColor(message.participant_jid || name) : WA.greenDark, lineHeight: 1.35, mb: 0.25, px: media ? 0.75 : 0, pt: media ? 0.5 : 0, overflowWrap: 'anywhere' }}>
               {name}
             </Typography>
           )}
           {replyPreview && quoteText && (
             <Box
+              data-message-quote
               role={onOpenReply ? 'button' : undefined}
               tabIndex={onOpenReply ? 0 : undefined}
               onClick={(event) => {
@@ -948,24 +1064,24 @@ const Bubble = memo(function Bubble({
               }}
               sx={{
                 borderLeft: '4px solid',
-                borderColor: WA.green,
-                pl: 0.75,
-                pr: 0.45,
-                py: 0.35,
-                mb: 0.5,
-                bgcolor: isLeft ? 'rgba(0,0,0,0.04)' : 'rgba(0,0,0,0.05)',
-                borderRadius: '0 4px 4px 0',
+                borderColor: quoteAccent,
+                px: 1,
+                py: .75,
+                mx: media ? 0 : -.75,
+                mt: media ? 0 : -.25,
+                mb: 0.75,
+                bgcolor: (theme) => alpha('#000', theme.palette.mode === 'dark' ? .20 : .055),
+                borderRadius: '7px',
                 fontSize: '0.8rem',
                 lineHeight: 1.3,
                 color: WA.meta,
-                maxHeight: 56,
                 overflow: 'hidden',
                 cursor: onOpenReply ? 'pointer' : 'default',
                 transition: 'background-color 0.15s',
                 display: 'flex',
                 alignItems: 'center',
                 gap: 0.75,
-                '&:hover': onOpenReply ? { bgcolor: 'rgba(0,0,0,0.09)' } : undefined,
+                '&:hover, &:focus-visible': onOpenReply ? { bgcolor: alpha(WA.green, .12) } : undefined,
               }}
             >
               {showThumb && replyPreview.localId && agentId && mediaToken ? (
@@ -984,8 +1100,8 @@ const Bubble = memo(function Bubble({
                       fontSize: '0.78rem',
                       fontWeight: 700,
                       lineHeight: 1.25,
-                      color: WA.greenDark,
-                      mb: 0.1,
+                      color: quoteAccent,
+                      mb: 0.25,
                     }}
                   >
                     {quoteLabel}
@@ -993,16 +1109,16 @@ const Bubble = memo(function Bubble({
                 )}
                 <Typography
                   component="div"
-                  noWrap={!showThumb}
                   sx={{
                     fontSize: '0.8rem',
-                    lineHeight: 1.3,
+                    lineHeight: 1.45,
                     color: WA.meta,
                     display: '-webkit-box',
-                    WebkitLineClamp: quoteLabel ? 2 : 2,
+                    WebkitLineClamp: 2,
                     WebkitBoxOrient: 'vertical',
                     overflow: 'hidden',
-                    whiteSpace: showThumb ? 'normal' : undefined,
+                    whiteSpace: 'pre-line',
+                    overflowWrap: 'anywhere',
                   }}
                 >
                   {quoteText}
@@ -1010,41 +1126,39 @@ const Bubble = memo(function Bubble({
               </Box>
             </Box>
           )}
-          <MessageActions onAnalyze={onAnalyze} analysisLabel={analysisLabel} onReply={onReply} onRevoke={onRevoke} text={copyText} outgoing={!isLeft} replyUnavailable={replyUnavailable} onReact={onReact} myReaction={myReaction} />
+          {!selecting && <MessageActions message={message} hoverTarget={hoverTarget} voiceURL={voice && agentId && mediaToken ? mediaURL(agentId, message.id, mediaToken) : undefined} id={message.id} star={star} onAnalyze={onAnalyze} analysisLabel={analysisLabel} onReply={onReply} onRevoke={onRevoke} text={copyText} outgoing={!isLeft} replyUnavailable={replyUnavailable} onReact={onReact} myReaction={myReaction} />}
+          {message.forwarded && !message.revoked && <Typography sx={{ display: 'flex', alignItems: 'center', gap: .5, fontSize: 12, color: WA.meta, fontStyle: 'italic', px: media ? .75 : 0, mb: .5, mt: .25 }}>
+            <ReplyAllRoundedIcon sx={{ fontSize: 16, transform: 'scaleX(-1)' }} /> Diteruskan
+          </Typography>}
+          {showReactions && <ReactionBadge reactions={reactions} remove={onReact && (() => onReact(''))} />}
           {children}
-          {reactions && reactions.length > 0 && (
-            <Stack direction="row" spacing={0.5} sx={{ mt: 0.5, flexWrap: 'wrap' }}>
-              {reactions.map((reaction, reactionIdx) => (
-                <Box
-                  key={`${reaction.emoji}-${reactionIdx}`}
-                  title={reaction.mine ? 'Anda' : reaction.reactor_name || ''}
-                  sx={{ px: 0.55, py: 0.05, borderRadius: 999, bgcolor: WA.searchBg, fontSize: 12.5, lineHeight: 1.6, boxShadow: '0 1px 2px rgba(16,24,40,0.12)' }}
-                >
-                  {reaction.emoji}
-                </Box>
-              ))}
-            </Stack>
-          )}
           <Stack
+            data-inbox-time
             direction="row"
-            spacing={0.4}
             sx={{ width: 'max-content', minWidth: 'max-content', justifyContent: 'flex-end', alignItems: 'center', mt: 0.25, mr: media ? 0.5 : 0, ml: 'auto', minHeight: 14, gap: 0.5, whiteSpace: 'nowrap', wordBreak: 'normal', flexWrap: 'nowrap', '& > *': { flexShrink: 0 } }}
           >
+            {starred && <StarIcon titleAccess="Pesan berbintang" sx={{ fontSize: 13, color: WA.meta }} />}
             {tag === 'Bot' && <Typography component="span" sx={{ fontSize: 10, color: WA.greenDark, mr: 0.5 }}>Asisten AI</Typography>}
             {time && (
               <Typography component="span" sx={{ fontSize: 11, color: WA.meta, lineHeight: 1, userSelect: 'none' }}>
-                {time}
+                {message.edited_at && !message.revoked && 'Diedit · '}{time}
               </Typography>
             )}
             {!isLeft && deliveryStatus && (
-              <Box component="span" aria-label={delivery.label} title={delivery.label} sx={{ display: 'inline-flex', color: delivery.read ? WA.tick : delivery.icon === 'error' ? 'error.main' : WA.meta, '& svg': { width: 16, height: 16 } }}>
+              <Box component="span" aria-label={delivery.label} title={delivery.label} sx={{ display: 'inline-flex', alignItems: 'center', lineHeight: 1, color: delivery.read ? WA.tick : delivery.icon === 'error' ? 'error.main' : WA.meta, '& svg': { width: 16, height: 16 } }}>
                 {delivery.icon === 'double' ? <DoneAllIcon /> : delivery.icon === 'single' ? <DoneIcon /> : delivery.icon === 'error' ? <ErrorOutlineIcon /> : <AccessTimeIcon />}
               </Box>
             )}
           </Stack>
         </Box>
       </Box>
-      {/* name unused visually in WA web — keep for a11y */}
+      {documentCard && !selecting && message.media_downloadable && tools && canForward(message, !isLeft) && (
+        <IconButton aria-label="Teruskan dokumen" title="Teruskan" onClick={() => tools.relay([message])}
+          sx={{ alignSelf: 'center', width: 32, height: 32, mx: .5, color: WA.text, bgcolor: alpha(WA.panel, .88),
+            '&:hover': { bgcolor: WA.listHover }, flexShrink: 0, display: { xs: 'none', sm: 'inline-flex' } }}>
+          <ReplyAllRoundedIcon sx={{ fontSize: 20, transform: 'scaleX(-1)' }} />
+        </IconButton>
+      )}
       {name ? <Box component="span" sx={{ display: 'none' }}>{name}</Box> : null}
     </Box>
   );
@@ -1109,13 +1223,20 @@ function InfoRow({ label, value }: { label: string; value: string }) {
 /* ─── Contact row (memo) ────────────────────────────────────────────────── */
 
 const ContactRow = memo(function ContactRow({
-  ct, selected, onSelect, onDelete, onArchive, onLabels, deleting, leaving, agentId, mediaToken, aiEnabled,
+  ct, typing, hidePreview, selected, onSelect, onDelete, onArchive, onPin, onRead, onLabels, favorite, onFavorite, draft, deleting, leaving, agentId, mediaToken, aiEnabled,
 }: {
   ct: Contact;
+  typing: InboxTyping;
+  hidePreview: boolean;
+  favorite: boolean;
+  onFavorite: (sender: string) => void;
+  draft?: string;
   selected: boolean;
   onSelect: (sender: string) => void;
   onDelete?: (sender: string) => void;
   onArchive?: (sender: string, archived: boolean) => void;
+  onPin?: (sender: string, pinned: boolean) => void;
+  onRead?: (contact: Contact) => void;
   onLabels?: (sender: string) => void;
   deleting?: boolean;
   leaving?: boolean;
@@ -1125,41 +1246,64 @@ const ContactRow = memo(function ContactRow({
 }) {
   const WA = useInboxPalette();
   const isGroup = Boolean(ct.is_group || ct.sender.endsWith('@g.us'));
-  const label = ct.name || (isGroup ? 'Grup WhatsApp' : `+${ct.sender}`);
+  const label = ct.name || (isGroup ? 'Grup WhatsApp' : displayNumber(ct.sender));
   const unreadCount = ct.unread_count ?? 0;
-  const lastDelivery = ct.last_from_me ? deliveryPresentation(ct.last_delivery_status || 'sent') : null;
+  const activity = useSyncExternalStore(typing.subscribe, () => typing.label(ct.sender));
+  const preview = ct.last_msg || (isGroup ? 'Riwayat belum tersedia' : ct.name ? '+' + ct.sender : ' ');
+  const previewText = ct.preview_stale && !ct.last_reaction ? '⚠ ' + preview + ' · riwayat belum lengkap' : preview;
+  const reactionAudio = ct.last_reaction ? /^(.*pada: ")🎤 (.+")$/.exec(previewText) : null;
+  const lastDelivery = ct.last_from_me ? deliveryPresentation(ct.last_delivery_status || '', isGroup) : null;
   const canDelete = Boolean(onDelete && !isGroup);
   const [actionsAnchor, setActionsAnchor] = useState<HTMLElement | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const holdTimer = useRef(0);
+  const longPress = useRef(false);
+  const cancelHold = useCallback(() => window.clearTimeout(holdTimer.current), []);
+  useEffect(() => cancelHold, [cancelHold]);
+  const showOptions = () => {
+    cancelHold();
+    longPress.current = true;
+    setActionsAnchor(menuButton.current);
+  };
   return (
     <Box
       sx={{
         width: '100%',
-        borderBottom: `1px solid ${WA.border}`,
+        borderRadius: '14px',
         bgcolor: selected ? WA.listActive : 'transparent',
         position: 'relative',
         contentVisibility: 'auto',
-        containIntrinsicSize: '72px',
+        containIntrinsicSize: ct.labels?.length ? '88px' : '72px',
         transition: 'opacity 180ms ease, transform 180ms ease, background-color 120ms ease',
         ...(leaving ? { opacity: 0, transform: 'translateX(24px)', pointerEvents: 'none' as const } : null),
         '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
-        '&::before': selected ? {
-          content: '""',
-          position: 'absolute',
-          left: 0,
-          top: 8,
-          bottom: 8,
-          width: 3,
-          borderRadius: 2,
-          bgcolor: WA.listActiveBar,
-        } : undefined,
-        '&:hover': { bgcolor: selected ? WA.listActive : WA.listHover },
-        '&:hover .conversation-actions, &:focus-within .conversation-actions': { opacity: 1 },
+        '@media (hover: hover) and (pointer: fine)': {
+          '&:hover': { bgcolor: selected ? WA.listActive : WA.listHover },
+          '&:hover .conversation-actions': { opacity: 1 },
+          '&:hover .chat-preview': { pr: 3.75 },
+        },
+        '&:has(.conversation-actions:focus-visible) .conversation-actions': { opacity: 1 },
+        '&:has(.conversation-actions:focus-visible) .chat-preview': { pr: 3.75 },
       }}
     >
       <Box
         component="button"
         type="button"
-        onClick={() => onSelect(ct.sender)}
+        onPointerDown={event => {
+          cancelHold();
+          longPress.current = false;
+          if (event.pointerType === 'touch' && event.isPrimary) holdTimer.current = window.setTimeout(showOptions, 470);
+        }}
+        onPointerUp={cancelHold} onPointerMove={cancelHold} onPointerCancel={cancelHold}
+        onTouchEnd={event => {
+          // Suppress the compatibility click on the newly opened menu backdrop.
+          if (longPress.current && event.cancelable) event.preventDefault();
+        }}
+        onContextMenu={event => { event.preventDefault(); showOptions(); }}
+        onClick={event => {
+          if (!longPress.current || !event.detail) onSelect(ct.sender);
+          longPress.current = false;
+        }}
         sx={{
           appearance: 'none',
           width: '100%',
@@ -1171,10 +1315,11 @@ const ContactRow = memo(function ContactRow({
           display: 'flex',
           alignItems: 'center',
           gap: 1.5,
-          pl: 2,
-          pr: (onArchive || onLabels || canDelete) ? 7 : 2,
-          py: 1.5,
-          minHeight: 72,
+          pl: 1.5,
+          pr: 1.5,
+          WebkitTouchCallout: 'none', userSelect: 'none',
+          py: ct.labels?.length ? 1.1 : 1.5,
+          minHeight: ct.labels?.length ? 88 : 72,
           cursor: 'pointer',
           '&:focus-visible': { outline: `2px solid ${WA.green}`, outlineOffset: -2 },
         }}
@@ -1182,19 +1327,20 @@ const ContactRow = memo(function ContactRow({
         <LazyContactAvatar
           agentId={agentId}
           sender={ct.sender}
-          mediaToken={mediaToken}
+          mediaToken={ct.profileToken || mediaToken}
+          photoVersion={ct.photoVersion}
           name={ct.name}
           profileName={undefined}
           isGroup={isGroup}
         />
         <Box sx={{ minWidth: 0, flex: 1, border: 0 }}>
           <Stack direction="row" sx={{ width: '100%', justifyContent: 'space-between', alignItems: 'baseline', gap: 1.5, mb: 0.2 }}>
-            <Typography
-              noWrap
-              sx={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: unreadCount > 0 ? 600 : 500, fontSize: 15, color: WA.text, lineHeight: 1.3 }}
+            <ContactText value={label}
+              sx={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: unreadCount > 0 ? 600 : 500, fontSize: 16, color: WA.text, lineHeight: 1.3 }}
             >
-              {label}
-            </Typography>
+              {!ct.name && !isGroup && <Box component="span" sx={{ position: 'absolute', width: 1, height: 1, clipPath: 'inset(50%)', overflow: 'hidden' }}>+{ct.sender}</Box>}
+              <span aria-hidden={!ct.name && !isGroup || undefined}>{label}</span>
+            </ContactText>
             <Typography
               className="inbox-time"
               sx={{ fontSize: 12, fontWeight: unreadCount > 0 ? 600 : 400, color: unreadCount > 0 || ct.needs_human ? WA.greenDark : WA.meta, flexShrink: 0, fontVariantNumeric: 'tabular-nums', transition: 'opacity 0.12s' }}
@@ -1202,8 +1348,8 @@ const ContactRow = memo(function ContactRow({
               {fmtListTime(ct.last_at)}
             </Typography>
           </Stack>
-          <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', gap: 0.75 }}>
-            {lastDelivery && (
+          <Stack className="chat-preview" direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', gap: 0.75 }}>
+            {lastDelivery && !draft && !activity && (
               <Box
                 component="span"
                 aria-label={lastDelivery.label}
@@ -1218,47 +1364,29 @@ const ContactRow = memo(function ContactRow({
                 {lastDelivery.icon === 'double' ? <DoneAllIcon /> : lastDelivery.icon === 'single' ? <DoneIcon /> : lastDelivery.icon === 'error' ? <ErrorOutlineIcon /> : <AccessTimeIcon />}
               </Box>
             )}
-            <Typography
-              data-inbox-private="previews"
-              noWrap
-              sx={{ width: 0, fontSize: 13, fontWeight: unreadCount > 0 ? 500 : 400, color: unreadCount > 0 ? WA.text : WA.meta, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.35 }}
+            <ContactText
+              data-inbox-private="previews" hidden={hidePreview}
+              value={activity || (draft ? 'Draf: ' + draft : previewText)}
+              full={!activity && !draft && ct.preview_truncated ? { agentId, contact: ct } : undefined}
+              sx={{ width: 0, fontSize: 14, fontWeight: activity || unreadCount > 0 ? 500 : 400, color: activity ? WA.greenDark : unreadCount > 0 ? WA.text : WA.meta, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.35 }}
             >
-              {ct.preview_stale ? '⚠ ' : ''}
-              {ct.last_msg || (isGroup ? 'Riwayat belum tersedia' : ct.name ? `+${ct.sender}` : ' ')}
-              {ct.preview_stale ? ' · riwayat belum lengkap' : ''}
-            </Typography>
-            {ct.labels?.[0] && (
-              <Box
-                title={ct.labels.map((label) => label.name).join(', ')}
-                sx={{
-                  maxWidth: 82,
-                  height: 19,
-                  px: 0.65,
-                  borderRadius: 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 0.4,
-                  bgcolor: alpha(waLabelColor(ct.labels[0].color), 0.11),
-                  color: waLabelColor(ct.labels[0].color),
-                  flexShrink: 0,
-                }}
-              >
-                <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'currentColor', flexShrink: 0 }} />
-                <Typography noWrap sx={{ minWidth: 0, fontSize: 10.5, fontWeight: 700 }}>
-                  {ct.labels[0].name}{ct.labels.length > 1 ? ` +${ct.labels.length - 1}` : ''}
-                </Typography>
-              </Box>
-            )}
-            {ct.pinned && <PushPinOutlinedIcon titleAccess="Chat tersemat" sx={{ fontSize: 16, color: WA.meta, flexShrink: 0 }} />}
+              {activity ? <span data-chat-activity>{activity}</span> :
+                draft ? <><Box component="span" sx={{ color: WA.greenDark, fontWeight: 600 }}>Draf: </Box>{draft}</> :
+                reactionAudio ? <>{reactionAudio[1]}<MicRoundedIcon titleAccess="Pesan suara" sx={{ fontSize: 18, verticalAlign: '-4px' }} /> {reactionAudio[2]}</> :
+                /^(?:🌟 )?Stiker(?: dari riwayat WhatsApp)?$/i.test(previewText)
+                  ? <><StickerIcon sx={{ fontSize: 17, verticalAlign: '-3px' }} /> Stiker</> : previewText}
+            </ContactText>
+            {favorite && <FavoriteIcon titleAccess="Chat favorit" sx={{ fontSize: 15, color: WA.meta, flexShrink: 0 }} />}
+            {ct.pinned && <PushPinIcon titleAccess="Chat tersemat" sx={{ fontSize: 17, color: WA.meta, flexShrink: 0 }} />}
             {unreadCount > 0 && (
-              <Box
+              <Box aria-label={unreadCount + " pesan belum dibaca"}
                 sx={{
                   minWidth: 20,
                   height: 20,
                   px: 0.6,
                   borderRadius: 10,
                   bgcolor: WA.green,
-                  color: '#fff',
+                  color: WA.onGreen,
                   fontSize: 11,
                   fontWeight: 700,
                   display: 'grid',
@@ -1270,14 +1398,14 @@ const ContactRow = memo(function ContactRow({
               </Box>
             )}
             {ct.needs_human ? (
-              <Box
+              <Box title="Butuh CS" aria-label="Butuh CS"
                 sx={{
                   minWidth: 20,
                   height: 20,
                   px: 0.6,
                   borderRadius: 10,
                   bgcolor: WA.green,
-                  color: '#fff',
+                  color: WA.onGreen,
                   fontSize: 11,
                   fontWeight: 700,
                   display: 'grid',
@@ -1291,15 +1419,47 @@ const ContactRow = memo(function ContactRow({
               <Chip size="small" label="AI off" sx={{ height: 18, fontSize: 10, bgcolor: alpha('#53bdeb', 0.15), color: '#0288d1' }} />
             ) : null}
           </Stack>
+          {!!ct.labels?.length && (
+            <Stack direction="row" data-chat-labels title={ct.labels.map(item => item.name).join(', ')}
+              sx={{ gap: '4px', mt: '4px', minWidth: 0, overflow: 'hidden', alignItems: 'center' }}>
+              {ct.labels.slice(0, 3).map(item => (
+                <Typography key={item.label_id} component="span" noWrap sx={{
+                  minWidth: 0, px: '5px', borderRadius: '4px', fontSize: 10.5, fontWeight: 600,
+                  lineHeight: '16px', letterSpacing: '.35px', textTransform: 'uppercase',
+                  bgcolor: alpha(waLabelColor(item.color), .19),
+                  color: theme => theme.palette.mode === 'dark' ? waLabelColor(item.color) : `color-mix(in srgb, ${waLabelColor(item.color)} 49%, #111b21)`,
+                }}>{item.name}</Typography>
+              ))}
+              {ct.labels.length > 3 && <Typography component="span" sx={{ color: WA.meta, fontSize: 11, flexShrink: 0 }}
+                aria-label={ct.labels.slice(3).map(item => item.name).join(', ')}>+{ct.labels.length - 3}</Typography>}
+            </Stack>
+          )}
         </Box>
       </Box>
-      {(onArchive || onLabels || (canDelete && onDelete)) && <>
-        <IconButton className="conversation-actions" aria-label={`Opsi chat ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actionsAnchor)}
+      <>
+        <IconButton ref={menuButton} className="conversation-actions" aria-label={`Opsi chat ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actionsAnchor)}
           disabled={deleting} onClick={event => { event.stopPropagation(); setActionsAnchor(event.currentTarget); }}
-          sx={{ opacity: actionsAnchor ? 1 : 0, color: WA.meta, position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', bgcolor: selected ? WA.listActive : WA.panel, '@media (hover: none), (pointer: coarse)': { opacity: 1 } }}>
+          sx={{ opacity: actionsAnchor ? 1 : 0, color: WA.meta, position: 'absolute', right: 1, top: 29, width: 36, height: 36,
+            minWidth: '36px !important', minHeight: '36px !important', bgcolor: 'transparent', '@media (hover: none), (pointer: coarse)': { pointerEvents: 'none' } }}>
           {deleting ? <CircularProgress size={16} /> : <ExpandMoreIcon />}
         </IconButton>
         <Menu anchorEl={actionsAnchor} open={Boolean(actionsAnchor)} onClose={() => setActionsAnchor(null)}>
+          <MenuItem onClick={() => { setActionsAnchor(null); onFavorite(ct.sender); }}>
+            <ListItemIcon>{favorite ? <FavoriteIcon fontSize="small" /> : <FavoriteBorderIcon fontSize="small" />}</ListItemIcon>
+            {favorite ? 'Hapus dari favorit' : 'Tambah ke favorit'}
+          </MenuItem>
+          {onRead && !ct.read_only && ct.last_at && (
+            <MenuItem onClick={() => { setActionsAnchor(null); onRead(ct); }}>
+              <ListItemIcon>{unreadCount ? <ReadIcon fontSize="small" /> : <UnreadIcon fontSize="small" />}</ListItemIcon>
+              {unreadCount ? 'Tandai sudah dibaca' : 'Tandai belum dibaca'}
+            </MenuItem>
+          )}
+          {onPin && !ct.archived && !ct.read_only && (
+            <MenuItem onClick={() => { setActionsAnchor(null); onPin(ct.sender, !ct.pinned); }}>
+              <ListItemIcon><PushPinOutlinedIcon fontSize="small" /></ListItemIcon>
+              {ct.pinned ? 'Lepas sematan chat' : 'Sematkan chat'}
+            </MenuItem>
+          )}
           {onLabels && (
             <MenuItem onClick={() => { setActionsAnchor(null); onLabels(ct.sender); }}>
               <ListItemIcon><LabelOutlinedIcon fontSize="small" /></ListItemIcon>
@@ -1318,8 +1478,7 @@ const ContactRow = memo(function ContactRow({
           </MenuItem>
           )}
         </Menu>
-      </>}
-
+      </>
     </Box>
   );
 });
@@ -1327,12 +1486,18 @@ const ContactRow = memo(function ContactRow({
 /* ─── Virtual contact list — DOM tetap sebesar viewport ─────────────────── */
 
 const VirtualContactList = memo(function VirtualContactList({
-  contacts,
+  contacts, typing,
+  hidePreview,
+  favorites,
+  drafts,
+  onFavorite,
   parentRef,
   selectedSender,
   onSelect,
   onDelete,
   onArchive,
+  onPin,
+  onRead,
   onLabels,
   deletingSender,
   leavingSenders,
@@ -1341,11 +1506,18 @@ const VirtualContactList = memo(function VirtualContactList({
   aiEnabled,
 }: {
   contacts: Contact[];
+  typing: InboxTyping;
+  hidePreview: boolean;
+  favorites: ReadonlySet<string>;
+  drafts: ReadonlyMap<string, string>;
+  onFavorite: (sender: string) => void;
   parentRef: RefObject<HTMLDivElement | null>;
   selectedSender: string;
   onSelect: (sender: string) => void;
   onDelete?: (sender: string) => void;
   onArchive?: (sender: string, archived: boolean) => void;
+  onPin?: (sender: string, pinned: boolean) => void;
+  onRead?: (contact: Contact) => void;
   onLabels?: (sender: string) => void;
   deletingSender: string | null;
   leavingSenders: ReadonlySet<string>;
@@ -1357,7 +1529,7 @@ const VirtualContactList = memo(function VirtualContactList({
   const virtualizer = useVirtualizer({
     count: contacts.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 72,
+    estimateSize: index => contacts[index].labels?.length ? 88 : 72,
     getItemKey: (index) => contacts[index].sender,
     overscan: 10,
     useAnimationFrameWithResizeObserver: true,
@@ -1374,12 +1546,19 @@ const VirtualContactList = memo(function VirtualContactList({
             sx={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start}px)`, willChange: 'transform' }}
           >
             <ContactRow
+              typing={typing}
               ct={ct}
+              hidePreview={hidePreview}
               selected={ct.sender === selectedSender}
+              favorite={favorites.has(ct.sender)}
+              onFavorite={onFavorite}
+              draft={ct.sender === selectedSender ? undefined : drafts.get(ct.sender)}
               onSelect={onSelect}
               onLabels={onLabels}
               onDelete={onDelete}
               onArchive={onArchive}
+              onPin={onPin}
+              onRead={onRead}
               leaving={leavingSenders.has(ct.sender)}
               deleting={deletingSender === ct.sender}
               agentId={agentId}
@@ -1395,128 +1574,23 @@ const VirtualContactList = memo(function VirtualContactList({
 
 /* ─── Message list item ─────────────────────────────────────────────────── */
 
-// Deteksi URL untuk linkifikasi + preview. Sama konservatif dengan backend.
-const LINK_URL_RE = /https?:\/\/[^\s<>"')\]]+/g;
-
-/** Potong tanda baca trailing yang bukan bagian URL (titik, koma, kurung tutup). */
-function trimLinkPunct(url: string): string {
-  return url.replace(/[.,;:!?）】」』"')\]]+$/, '');
+function SharedContact({ text }: { text: string }) {
+  return <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
+    <ContactPageOutlinedIcon color="primary" />
+    <Box sx={{ minWidth: 0 }}><Typography variant="caption" color="text.secondary">Kartu kontak</Typography>
+      <Typography variant="body2" sx={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{text}</Typography></Box>
+  </Stack>;
 }
 
-/** Kartu preview OpenGraph untuk URL pertama dalam pesan (auto, lazy viewport). */
-function LinkPreviewCard({
-  agentId, url, sx,
-}: {
-  agentId: number;
-  url: string;
-  sx?: object;
-}) {
-  const WA = useInboxPalette();
-  const [inView, setInView] = useState(false);
-  const hostRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
-    if (typeof IntersectionObserver === 'undefined') {
-      const fallback = window.setTimeout(() => setInView(true), 0);
-      return () => window.clearTimeout(fallback);
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setInView(true);
-          io.disconnect();
-        }
-      },
-      { rootMargin: '200px 0px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-
-  const previewQ = useLinkPreview(agentId, url, inView && !!url);
-  const preview = previewQ.data;
-
-  // Host Box selalu dirender agar IntersectionObserver punya elemen untuk
-  // di-observe (kalau return null duluan, inView tidak pernah true dan query
-  // tidak pernah di-fetch). Isi kartu baru muncul saat preview tersedia.
-  return (
-    <Box ref={hostRef} sx={{ minWidth: 0, whiteSpace: 'normal', ...sx }}>
-      {previewQ.isError || !preview || (!preview.image && !preview.title) ? null : (
-        <Box sx={{ mb: 0.75, width: '100%', maxWidth: 440 }}>
-          <Box
-            component="a"
-            href={preview.url || url}
-            target="_blank"
-            rel="noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            sx={{ textDecoration: 'none', display: 'block' }}
-          >
-        <Box
-          sx={{
-            display: 'flex',
-            overflow: 'hidden',
-            borderRadius: 1,
-            border: '1px solid',
-            borderColor: alpha(WA.meta, 0.16),
-            bgcolor: 'rgba(0,0,0,0.03)',
-            '&:hover': { borderColor: alpha(WA.meta, 0.32) },
-          }}
-        >
-          {preview.image && (
-            <Box
-              component="img"
-              src={preview.image}
-              alt=""
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-              sx={{
-                width: 76,
-                height: 80,
-                objectFit: 'cover',
-                flexShrink: 0,
-                bgcolor: 'action.hover',
-              }}
-            />
-          )}
-          <Box sx={{ minWidth: 0, flex: 1, p: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 0.35 }}>
-            {preview.site_name && (
-              <Typography noWrap sx={{ fontSize: 10.5, fontWeight: 700, color: WA.meta, textTransform: 'uppercase', letterSpacing: 0.4 }}>
-                {preview.site_name}
-              </Typography>
-            )}
-            <Typography noWrap sx={{ fontSize: 13, fontWeight: 600, color: WA.text, lineHeight: 1.3 }} title={preview.title}>
-              {preview.title}
-            </Typography>
-            {preview.description && (
-              <Typography
-                noWrap
-                sx={{ fontSize: 11.5, color: WA.meta, lineHeight: 1.35 }}
-                title={preview.description}
-              >
-                {preview.description}
-              </Typography>
-            )}
-          </Box>
-        </Box>
-      </Box>
-        </Box>
-      )}
-    </Box>
-  );
-}
-
-/** URL pertama dalam teks (untuk preview), atau null. */
-function firstLinkInText(text: string): string | null {
-  const match = text.match(LINK_URL_RE);
-  if (!match) return null;
-  return trimLinkPunct(match[0]);
+// Older group events saved only this one-line label. A label alone never
+// grants access to media, and never implies the file was forwarded.
+function legacyGroupDocument(text: string) {
+  return /^📄 ([^/\\\r\n]{1,240}\.[a-z0-9]{1,10})$/i.exec(text)?.[1];
 }
 
 const MessageBlock = memo(function MessageBlock({
-  m,
+  m: original,
+  selecting,
   agentId,
   mediaToken,
   inboundQuote,
@@ -1529,6 +1603,7 @@ const MessageBlock = memo(function MessageBlock({
   compacted,
 }: {
   m: ChatMsg;
+  selecting: boolean;
   agentId: number;
   mediaToken: string;
   compacted?: boolean;
@@ -1541,29 +1616,46 @@ const MessageBlock = memo(function MessageBlock({
   onVision: (m: ChatMsg) => void;
 }) {
   const WA = useInboxPalette();
-  const inboundActions = messageActions(m, 'left');
-  const outboundActions = messageActions(m, 'right');
-  const myReaction = m.reactions?.find((reaction) => reaction.mine)?.emoji;
-  const outgoingMedia = isOutgoingHistoryMessage(m);
-  const isGroup = m.sender.endsWith('@g.us');
-  const participantPhone = /^([0-9]+)(?::[0-9]+)?@s\.whatsapp\.net$/.exec(m.participant_jid || '')?.[1];
-  const author = isGroup ? (m.participant_name || (participantPhone ? `+${participantPhone}` : 'Anggota grup')) : undefined;
-  let rawMessage = (m.message || '').trim();
-  if (isGroup && m.media_type !== 'system') {
+  const inboundActions = messageActions(original, 'left');
+  const outboundActions = messageActions(original, 'right');
+  const myReaction = original.reactions?.find((reaction) => reaction.mine)?.emoji;
+  const outgoingMedia = isOutgoingHistoryMessage(original);
+  const isGroup = original.sender.endsWith('@g.us');
+  const participantPhone = participantPhoneFor(original);
+  const author = isGroup ? (original.participant_name || (participantPhone ? `+${participantPhone}` : 'Anggota grup')) : undefined;
+  let rawMessage = (original.message || '').trim();
+  if (isGroup && original.media_type !== 'system') {
     // Legacy group text included a known author prefix. Never split arbitrary
     // colons in customer text or infer a profile name from message content.
-    for (const label of [m.participant_name, participantPhone && `+${participantPhone}`]) {
+    for (const label of [original.participant_name, participantPhone && `+${participantPhone}`]) {
       if (label && rawMessage.startsWith(`${label}: `)) { rawMessage = rawMessage.slice(label.length + 2); break; }
     }
   }
-  if (m.media_type === 'document' && m.file_name && rawMessage === `📄 ${m.file_name}`) rawMessage = '';
-  let rawReply = (m.reply || '').trim();
+  let rawReply = (original.reply || '').trim();
+  const legacy = isGroup && !original.media_type && !original.revoked && legacyGroupDocument(outgoingMedia ? rawReply : rawMessage);
+  const m = legacy ? { ...original, media_type: 'document', file_name: legacy, media_downloadable: false } : original;
+  if (m.media_type === 'document') {
+    const label = m.file_name || 'Dokumen';
+    const text = outgoingMedia ? rawReply : rawMessage;
+    if (text === `📄 ${label}` || text === `📎 ${label}`) {
+      if (outgoingMedia) rawReply = '';
+      else rawMessage = '';
+    }
+  }
   if (m.media_type === 'audio' && ['🎵 Audio', '🎤 Pesan suara', '🎤 Voice note'].includes(rawReply)) rawReply = '';
   if (m.media_type === 'audio' && ['🎵 Audio', '🎤 Pesan suara', '🎤 Voice note'].includes(rawMessage)) rawMessage = '';
-  const visibleMessage = cleanHistoryMediaText(rawMessage)
+  if (m.media_type === 'sticker') {
+    const placeholder = /^(?:🌟\s*)?(?:Stiker|\[sticker\])$/i;
+    if (placeholder.test(rawMessage)) rawMessage = '';
+    if (outgoingMedia && placeholder.test(rawReply)) rawReply = '';
+  }
+  const messageBody = cleanHistoryMediaText(rawMessage)
     || (!m.media_type && historyMediaPrefix.test(rawMessage) ? rawMessage : '');
-  const visibleReply = cleanHistoryMediaText(rawReply)
+  const replyBody = cleanHistoryMediaText(rawReply)
     || (!m.media_type && historyMediaPrefix.test(rawReply) ? rawReply : '');
+  const mentions = isGroup ? m.mention_names : undefined;
+  const visibleMessage = displayMentions(messageBody, mentions);
+  const visibleReply = displayMentions(replyBody, mentions);
   const hasDownloadableAttachment = (
     m.media_type === 'image'
     || m.media_type === 'sticker'
@@ -1609,14 +1701,16 @@ const MessageBlock = memo(function MessageBlock({
         gap: 1,
         pt: compacted ? 0.25 : 0.75,
         pb: 0.25,
-        px: { xs: 1.5, sm: 2 },
-        borderRadius: 1,
+        px: selecting ? 0 : { xs: 2.25, sm: 3, lg: 4 },
+        borderRadius: selecting ? 0 : 1,
       }}
     >
       {m.media_type === 'call' && <CallMessage message={m} time={fmtTime(m.created_at)} />}
       {m.media_type !== 'call' && (m.message || (m.media_type && !outgoingMedia)) && (
         <Bubble
+          message={m}
           side="left"
+          compacted={compacted}
           name={author}
           media={hasDownloadableAttachment && !outgoingMedia && !m.revoked}
           onAnalyze={(m.media_type === 'image' || m.media_type === 'sticker') && m.media_available && !outgoingMedia && !m.revoked ? () => onVision(m) : undefined}
@@ -1629,22 +1723,21 @@ const MessageBlock = memo(function MessageBlock({
           onReply={inboundActions.canReply ? () => onReply(m.wa_msg_id!, visibleMessage || mediaPreviewLabel(m)) : undefined}
           onReact={inboundActions.canReact ? (emoji) => onReact(m.wa_msg_id!, emoji) : undefined}
           myReaction={myReaction}
-          copyText={!m.revoked ? visibleMessage : undefined}
+          copyText={!m.revoked && m.media_type !== 'view_once' ? visibleMessage : undefined}
           replyUnavailable={!m.revoked && !inboundActions.canReply ? 'Sinkronkan riwayat untuk melengkapi identitas pesan ini.' : undefined}
           reactions={m.reactions}
         >
           {m.revoked ? (
             <Typography sx={{ fontStyle: 'italic', color: WA.meta, fontSize: 13 }}>Pesan ini dihapus</Typography>
-          ) : (
+          ) : m.media_type === 'poll' && !outgoingMedia ? <InboxPollBubble agentId={agentId} message={m} token={mediaToken} /> : m.media_type === 'view_once' ? <ViewOnceNotice text={visibleMessage} /> : (
             <>
-              {hasDownloadableAttachment && m.media_downloadable && !outgoingMedia && <MediaView agentId={agentId} m={m} token={mediaToken} />}
-              {hasDownloadableAttachment && !m.media_downloadable && !outgoingMedia && <MissingMediaNotice m={m} />}
-              {visibleMessage && (
-                <Box sx={{ mt: hasDownloadableAttachment ? 0.5 : 0, px: hasDownloadableAttachment ? 0.75 : 0, fontSize: 'inherit', lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>
-                  {!m.from_human && firstLinkInText(visibleMessage) && (
-                    <LinkPreviewCard agentId={agentId} url={firstLinkInText(visibleMessage) as string} />
-                  )}
-                  <LinkifiedText text={visibleMessage} />
+              {m.ad_referral && !m.from_human && <AdMessageSource ad={m.ad_referral} />}
+              {hasDownloadableAttachment && !outgoingMedia && <InboxAttachment agentId={agentId} m={m} token={mediaToken} />}
+              {m.media_type === 'contact' && !outgoingMedia && <SharedContact text={visibleMessage} />}
+              {visibleMessage && (m.media_type !== 'contact' || outgoingMedia) && (
+                <Box data-inbox-text sx={{ mt: hasDownloadableAttachment ? 0.5 : 0, px: hasDownloadableAttachment ? 0.75 : 0, fontSize: 'inherit', lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>
+                  {!m.link_preview_disabled && <LinkPreviewCard agentId={agentId} text={messageBody} />}
+                  <LinkifiedText text={messageBody} mentions={mentions} />
                 </Box>
               )}
               {m.image_analysis && (
@@ -1682,12 +1775,15 @@ const MessageBlock = memo(function MessageBlock({
       {m.media_type !== 'call' && (m.reply || (m.media_type && outgoingMedia)) && (
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
           <Bubble
+            message={m}
             side="right"
-            name={isGroup ? 'Anda' : undefined}
+            compacted={compacted && !m.message}
+            group={isGroup}
+            name={isGroup && m.media_type !== 'document' ? 'Anda' : undefined}
             media={hasDownloadableAttachment && outgoingMedia && !m.revoked}
             tag={m.from_human ? 'CS' : 'Bot'}
             time={fmtTime(m.created_at)}
-            deliveryStatus={!m.revoked && !m.message ? (m.delivery_status || (m.wa_msg_id ? 'sent' : undefined)) : undefined}
+            deliveryStatus={!m.revoked && !m.message ? (m.delivery_status || 'unknown') : undefined}
             reactions={m.reactions}
             replyPreview={outboundQuote}
             agentId={agentId}
@@ -1697,21 +1793,19 @@ const MessageBlock = memo(function MessageBlock({
             onReact={outboundActions.canReact ? (emoji) => onReact(m.wa_msg_id!, emoji) : undefined}
             myReaction={myReaction}
             onRevoke={outboundActions.canRevoke ? () => onRevoke(m.wa_msg_id!) : undefined}
-            copyText={!m.revoked ? visibleReply : undefined}
+            copyText={!m.revoked && m.media_type !== 'view_once' ? visibleReply : undefined}
             replyUnavailable={!m.revoked && !outboundActions.canReply ? 'Balasan tersedia setelah pesan terkirim dan ID WhatsApp tercatat.' : undefined}
           >
             {m.revoked ? (
               <Typography sx={{ fontStyle: 'italic', color: WA.meta, fontSize: 13 }}>Pesan ini dihapus</Typography>
-            ) : (
+            ) : m.media_type === 'poll' && outgoingMedia ? <InboxPollBubble agentId={agentId} message={m} token={mediaToken} /> : m.media_type === 'view_once' ? <ViewOnceNotice text={visibleReply} outgoing /> : (
               <>
-                {hasDownloadableAttachment && m.media_downloadable && outgoingMedia && <MediaView agentId={agentId} m={m} token={mediaToken} />}
-                {hasDownloadableAttachment && !m.media_downloadable && outgoingMedia && <MissingMediaNotice m={m} />}
-                {visibleReply && (
-                  <Box sx={{ whiteSpace: 'pre-wrap', mt: hasDownloadableAttachment ? 0.5 : 0, px: hasDownloadableAttachment ? 0.75 : 0 }}>
-                    {firstLinkInText(visibleReply) && (
-                      <LinkPreviewCard agentId={agentId} url={firstLinkInText(visibleReply) as string} />
-                    )}
-                    <LinkifiedText text={visibleReply} />
+                {hasDownloadableAttachment && outgoingMedia && <InboxAttachment agentId={agentId} m={m} token={mediaToken} />}
+                {m.media_type === 'contact' && outgoingMedia && <SharedContact text={visibleReply} />}
+                {visibleReply && (m.media_type !== 'contact' || !outgoingMedia) && (
+                  <Box data-inbox-text sx={{ whiteSpace: 'pre-wrap', mt: hasDownloadableAttachment ? 0.5 : 0, px: hasDownloadableAttachment ? 0.75 : 0 }}>
+                    {!m.link_preview_disabled && <LinkPreviewCard agentId={agentId} text={replyBody} />}
+                    <LinkifiedText text={replyBody} mentions={mentions} />
                   </Box>
                 )}
               </>
@@ -1728,6 +1822,8 @@ const MessageBlock = memo(function MessageBlock({
 
 const MessageThread = memo(function MessageThread({
   messages,
+  groupIntro,
+  selecting,
   agentId,
   mediaToken,
   resolveReplyPreview,
@@ -1742,10 +1838,13 @@ const MessageThread = memo(function MessageThread({
   onScrollPosition,
   onUserScrollStart,
   hasOlder,
+  onLoadOlder,
   loadingOlder,
   revealMessageRef,
 }: {
   messages: ChatMsg[];
+  groupIntro?: GroupIntroProps;
+  selecting: boolean;
   agentId: number;
   mediaToken: string;
   resolveReplyPreview: (replyTo?: string, replyText?: string) => ReplyPreview | null;
@@ -1760,6 +1859,7 @@ const MessageThread = memo(function MessageThread({
   onScrollPosition: () => void;
   onUserScrollStart: () => void;
   hasOlder: boolean;
+  onLoadOlder: () => void;
   loadingOlder: boolean;
   revealMessageRef: RefObject<(id: string) => boolean>;
 }) {
@@ -1896,6 +1996,8 @@ const MessageThread = memo(function MessageThread({
   return (
     <Box
       ref={chatRef}
+      data-inbox-timeline
+      data-virtualized={virtualized || undefined}
       onScroll={onScrollPosition}
       onWheel={onUserScrollStart}
       onTouchStart={onUserScrollStart}
@@ -1904,6 +2006,9 @@ const MessageThread = memo(function MessageThread({
         flex: 1,
         minHeight: 0,
         overflowY: 'auto',
+        containerType: 'inline-size',
+        // Virtual rows are transformed. Raise the hovered row above the adjacent message.
+        '& [data-index]:has([data-message-toolbar])': { zIndex: 2 },
         py: { xs: 1.5, md: 2 },
         display: 'flex',
         flexDirection: 'column',
@@ -1938,16 +2043,22 @@ const MessageThread = memo(function MessageThread({
           }}
         >
           {loadingOlder && <CircularProgress size={13} sx={{ color: WA.green }} />}
-          <Typography sx={{ fontSize: 11.5, color: 'inherit' }}>
-            {loadingOlder ? 'Memuat 100 pesan lama…' : 'Scroll ke atas untuk memuat pesan lama'}
-          </Typography>
+          <Button size="small" disabled={loadingOlder} onClick={onLoadOlder}
+            sx={{ color: WA.greenDark, bgcolor: WA.dayChipBg, borderRadius: '20px', px: 2, minHeight: 30,
+              boxShadow: '0 1px 2px #0001', '&:hover': { bgcolor: WA.listHover } }}>
+            {loadingOlder ? 'Memuat…' : 'Muat pesan sebelumnya'}
+          </Button>
         </Box>
       )}
-      <Box sx={virtualized ? { height: virtualizer.getTotalSize(), position: 'relative', flexShrink: 0, width: '100%', maxWidth: 860 } : { width: '100%', maxWidth: 860 }}>
+      <Box sx={{ width: '100%', maxWidth: selecting || groupIntro ? '100%' : 860,
+        ...(groupIntro && { mt: !hasOlder && !loadingOlder ? 'auto' : 0, flexShrink: 0 }),
+        ...(virtualized && { height: virtualizer.getTotalSize(), position: 'relative', flexShrink: 0 }) }}>
       {renderedItems.map(item => {
         const idx = item.index;
         const m = visibleMessages[idx];
         const prev = idx > 0 ? visibleMessages[idx - 1] : null;
+        const intro = idx === 0 && !hasOlder && !loadingOlder ? groupIntro : undefined;
+        const creation = intro && m.media_type === 'system' && / membuat grup(?: "|$)/.test(m.message);
         const curDay = dayKey(m.created_at);
         const showDayChip = Boolean(curDay && (!prev || dayKey(prev.created_at) !== curDay));
         const dayLabel = showDayChip ? fmtDayChip(m.created_at) : '';
@@ -1992,8 +2103,12 @@ const MessageThread = memo(function MessageThread({
                 </Box>
               </Box>
             )}
-            <MessageBlock
+            {intro && <Box {...(creation ? { 'data-local-message-id': m.id, 'data-wa-msg-id': m.wa_msg_id } : {})}>
+              <GroupIntroCard key={intro.group} {...intro} activity={creation ? m.message : undefined} />
+            </Box>}
+            {!creation && <MessageBlock
               m={m}
+              selecting={selecting}
               agentId={agentId}
               mediaToken={mediaToken}
               inboundQuote={inboundQuote}
@@ -2004,13 +2119,13 @@ const MessageThread = memo(function MessageThread({
               onReact={onReact}
               onVision={onVision}
               compacted={compactedFlags[idx]}
-            />
+            />}
           </Box>
         );
       })}
       </Box>
       {showTyping && (
-        <Box sx={{ width: '100%', maxWidth: 860, px: { xs: 1.5, sm: 2 } }}>
+        <Box data-thread-typing sx={{ width: '100%', maxWidth: 860, px: { xs: 1.5, sm: 2 } }}>
           <TypingIndicator />
         </Box>
       )}
@@ -2023,8 +2138,19 @@ const MessageThread = memo(function MessageThread({
 
 const ChatComposer = memo(function ChatComposer({
   agentId,
+  canManageInbox,
+  canSchedule,
+  openSchedule,
+  allowAI,
   sender,
+  drafts,
+  receipts,
+  mentionDrafts,
+  dismissedLinks,
+  recentStickers,
   selectedName,
+  onRetryConnection,
+  sendUnavailable,
   replyTo,
   onClearReply,
   onSend,
@@ -2032,15 +2158,31 @@ const ChatComposer = memo(function ChatComposer({
   onInputNode,
 }: {
   agentId: number;
+  canManageInbox: boolean;
+  canSchedule: boolean;
+  openSchedule: RefObject<(() => void) | null>;
+  allowAI: boolean;
   sender: string;
+  drafts: Map<string, string>;
+  receipts: InboxAttempts;
+  mentionDrafts: Map<string, MentionDraft>;
+  dismissedLinks: Map<string, string>;
+  recentStickers: File[];
   selectedName?: string;
+  sendUnavailable: string;
+  onRetryConnection: () => void;
   replyTo: { id: string; text: string; author?: string } | null;
   onClearReply: () => void;
   onSend: (payload: {
     text: string;
     file: File | null;
+    contact?: ContactCard;
     voiceNote?: boolean;
+    sticker?: 'custom' | 'preset';
+    viewOnce?: boolean;
     audioSeconds?: number;
+    disableLinkPreview?: boolean;
+    mentions?: string[];
     replyTo: { id: string; text: string; author?: string } | null;
   }) => Promise<void>;
   dropTargetRef: RefObject<HTMLDivElement | null>;
@@ -2050,15 +2192,30 @@ const ChatComposer = memo(function ChatComposer({
   // Draft disimpan di ref/uncontrolled textarea: karakter biasa tidak memicu
   // render React. State hanya berubah saat transisi kosong <-> berisi agar
   // tombol Kirim dapat diperbarui.
-  const [hasText, setHasText] = useState(false);
-  const [attachment, setAttachment] = useState<ComposerAttachment | null>(null);
+  const [initialDraft] = useState(() => drafts.get(sender) || '');
+  const { url: draftLink, update: updateDraftLink, dismiss: dismissDraftLink } = useDraftLink(sender, initialDraft, dismissedLinks);
+  const [hasText, setHasText] = useState(Boolean(initialDraft.trim()));
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [selectedFile, setSelectedFile] = useState<number | null>(null);
+  const attachment = attachments.find(entry => entry.id === selectedFile) ?? attachments[0];
+  const captions = useRef(new Map<number, string>());
+  const attachmentSeq = useRef(0);
+  const queueRef = useRef<ComposerAttachment[]>([]);
+  const sendCurrent = useRef(onSend);
+  useLayoutEffect(() => { sendCurrent.current = onSend; }, [onSend]);
   const [dragActive, setDragActive] = useState(false);
   const [dragHint, setDragHint] = useState('Gambar, video, atau dokumen');
-  const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
-  const [previewFailed, setPreviewFailed] = useState(false);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const [attachAnchor, setAttachAnchor] = useState<HTMLElement | null>(null);
+  const [interactiveOpen, setInteractiveOpen] = useState(false);
+  const [scheduleDraft, setScheduleDraft] = useState<string | null>(null);
+  const [extra, setExtra] = useState<'location' | 'poll' | null>(null);
+  const [sharingContact, setSharingContact] = useState(false);
+  const [stickersOpen, setStickersOpen] = useState(false);
   const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null);
+  const closePicker = useCallback(() => setEmojiAnchor(null), []);
+  usePreviewEscape(closePicker, !emojiAnchor);
   const fileInput = useRef<HTMLInputElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const captionInput = useRef<HTMLTextAreaElement>(null);
@@ -2085,14 +2242,15 @@ const ChatComposer = memo(function ChatComposer({
     return () => { observer.disconnect(); cancelAnimationFrame(resizeFrame.current); resizeFrame.current = 0; };
   }, [resizeDraft, sender, attachment]);
 
-  const attachmentRef = useRef<ComposerAttachment | null>(null);
-  const draftRef = useRef('');
+  const draftRef = useRef(initialDraft);
   const draftRevision = useRef(0);
-  const hasTextRef = useRef(false);
+  const hasTextRef = useRef(hasText);
   const dragDepth = useRef(0);
   const typingActive = useRef(false);
+  const typingNotifiedAt = useRef(0);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingDeadline = useRef(0);
+  const activityOwner = inboxOwner(useQueryClient(), agentId);
   const typingRequest = useRef<AbortController | null>(null);
   const senderRef = useRef(sender);
   const file = attachment?.file || null;
@@ -2111,8 +2269,18 @@ const ChatComposer = memo(function ChatComposer({
 
   const bindCaptionInput = useCallback((node: HTMLTextAreaElement | null) => {
     captionInput.current = node;
-    if (node && node.value !== draftRef.current) node.value = draftRef.current;
-  }, []);
+    if (node && attachment) {
+      node.value = attachment.usesDraft ? draftRef.current : captions.current.get(attachment.id) || '';
+      node.setSelectionRange(node.value.length, node.value.length);
+      resizeDraft();
+    }
+  }, [attachment, resizeDraft]);
+
+  const pickFiles = (accept = FILE_ACCEPT) => {
+    if (!fileInput.current) return;
+    fileInput.current.accept = accept;
+    fileInput.current.click();
+  };
 
   const bindMessageInput = useCallback((node: HTMLTextAreaElement | null) => {
     messageInput.current = node;
@@ -2121,10 +2289,18 @@ const ChatComposer = memo(function ChatComposer({
 
   const syncDraftAvailability = useCallback((value: string) => {
     const available = Boolean(value.trim());
+    if (mentionDrafts.has(sender)) {
+      const next = editMentionDraft(mentionDrafts.get(sender), value);
+      if (next) mentionDrafts.set(sender, next);
+      else mentionDrafts.delete(sender);
+    }
+    if (available) drafts.set(sender, value);
+    else drafts.delete(sender);
+    updateDraftLink(value);
     if (hasTextRef.current === available) return;
     hasTextRef.current = available;
     setHasText(available);
-  }, []);
+  }, [drafts, mentionDrafts, sender, updateDraftLink]);
 
   const writeDraftValue = useCallback((nextValue: string) => {
     const value = nextValue.slice(0, MAX_COMPOSER_TEXT_LENGTH);
@@ -2140,7 +2316,7 @@ const ChatComposer = memo(function ChatComposer({
     resizeDraft();
   }, [syncDraftAvailability, resizeDraft]);
 
-  const sendTypingPresence = useCallback((to: string, active: boolean) => {
+  const sendTypingPresence = useCallback((to: string, active: boolean, recording = false) => {
     if (!to) return;
     // Hanya satu request presence boleh hidup. Request lama dibatalkan supaya
     // koneksi lambat tidak menumpuk ketika operator berpindah fokus/chat.
@@ -2149,7 +2325,7 @@ const ChatComposer = memo(function ChatComposer({
     typingRequest.current = controller;
     const requestStartedAt = window.performance.now();
     inboxDebugLog('composer.presence.start', { active });
-    void postAgentTyping(agentId, to, active, controller.signal).finally(() => {
+    void postAgentTyping(agentId, to, active, controller.signal, recording, activityOwner).finally(() => {
       inboxDebugLog('composer.presence.finish', {
         active,
         aborted: controller.signal.aborted,
@@ -2157,46 +2333,63 @@ const ChatComposer = memo(function ChatComposer({
       });
       if (typingRequest.current === controller) typingRequest.current = null;
     });
-  }, [agentId]);
+  }, [agentId, activityOwner]);
 
-  const replaceAttachment = useCallback((nextFile: File | null, voiceNote = false, audioSeconds = 0) => {
-    const previous = attachmentRef.current;
-    if (previous?.previewURL) URL.revokeObjectURL(previous.previewURL);
-
-    let next: ComposerAttachment | null = null;
-    if (nextFile) {
-      const kind = composerAttachmentKind(nextFile);
-      let previewURL = '';
-      if (kind === 'image' || kind === 'video' || kind === 'audio') {
-        try {
-          previewURL = URL.createObjectURL(nextFile);
-        } catch {
-          previewURL = '';
-        }
-      }
-      next = { file: nextFile, previewURL, kind, voiceNote, audioSeconds };
+  const removeAttachment = useCallback((item?: ComposerAttachment) => {
+    const previous = queueRef.current;
+    const next = item ? previous.filter(entry => entry !== item) : [];
+    for (const entry of previous) {
+      if (item && entry !== item) continue;
+      if (entry.previewURL) URL.revokeObjectURL(entry.previewURL);
+      captions.current.delete(entry.id);
     }
-
-    attachmentRef.current = next;
-    setAttachment(next);
-    setImageDims(null);
-    setPreviewFailed(false);
-    if (!next && fileInput.current) fileInput.current.value = '';
+    queueRef.current = next;
+    setAttachments(next);
+    setSelectedFile(current => current === item?.id || !item ? null : current);
+    if (!next.length) {
+      setEmojiAnchor(null);
+      window.requestAnimationFrame(() => messageInput.current?.focus({ preventScroll: true }));
+    }
   }, []);
 
-  const acceptAttachment = useCallback((nextFile: File): boolean => {
-    const sizeError = attachmentError(nextFile);
-    if (sizeError) {
-      swalToast(sizeError, 'error');
-      return false;
+  const toggleViewOnce = () => {
+    if (!attachment || sendingRef.current || !['image', 'video'].includes(attachment.kind)) return;
+    // Keep the private caption in this attachment only. Cancelling it must
+    // never turn that caption into a normal text draft.
+    if (attachment.usesDraft) {
+      captions.current.set(attachment.id, draftRef.current);
+      writeDraftValue('');
     }
-    if (!composerFileAllowed(nextFile)) {
-      swalToast('Format file belum didukung. Pilih gambar, video, audio MP3/M4A/OGG/AAC/AMR, atau dokumen.', 'error');
-      return false;
+    queueRef.current = queueRef.current.map(entry => entry === attachment
+      ? { ...entry, viewOnce: !entry.viewOnce, usesDraft: false } : entry);
+    setAttachments(queueRef.current);
+    requestAnimationFrame(() => captionInput.current?.focus({ preventScroll: true }));
+  };
+
+  const acceptAttachments = useCallback((files: File[], voiceSeconds?: number): boolean => {
+    if (!files.length || sendingRef.current) return false;
+    const normalized = files.map(normalizeComposerFile);
+    for (const candidate of normalized) {
+      const sizeError = attachmentError(candidate);
+      if (sizeError || !composerFileAllowed(candidate)) {
+        swalToast(sizeError || 'Pilih foto, video, audio, atau dokumen yang didukung.', 'error');
+        return false;
+      }
     }
-    replaceAttachment(normalizeComposerFile(nextFile));
+    const extra = normalized.map((file, index): ComposerAttachment => {
+      const kind = composerAttachmentKind(file);
+      return {
+        id: ++attachmentSeq.current, file, kind,
+        previewURL: kind === 'document' ? '' : URL.createObjectURL(file),
+        voiceNote: voiceSeconds !== undefined, audioSeconds: voiceSeconds,
+        usesDraft: !queueRef.current.length && index === 0 && kind !== 'audio',
+      };
+    });
+    queueRef.current = [...queueRef.current, ...extra];
+    setAttachments(queueRef.current);
+    setSelectedFile(extra[0].id);
     return true;
-  }, [replaceAttachment]);
+  }, []);
 
   useEffect(() => {
     const mountedSender = sender;
@@ -2215,14 +2408,15 @@ const ChatComposer = memo(function ChatComposer({
       typingRequest.current = null;
       if (typingActive.current && mountedSender) {
         // Best effort saat komponen dilepas; tidak menunggu respons jaringan.
-        void postAgentTyping(agentId, mountedSender, false);
+        void postAgentTyping(agentId, mountedSender, false, undefined, false, activityOwner);
       }
       typingActive.current = false;
-      const current = attachmentRef.current;
-      if (current?.previewURL) URL.revokeObjectURL(current.previewURL);
-      attachmentRef.current = null;
+      for (const item of queueRef.current) {
+        if (item.previewURL) URL.revokeObjectURL(item.previewURL);
+      }
+      queueRef.current = [];
     };
-  }, [agentId, sender]);
+  }, [agentId, sender, activityOwner]);
 
   useEffect(() => {
     const target = dropTargetRef.current;
@@ -2266,11 +2460,7 @@ const ChatComposer = memo(function ChatComposer({
       resetDrag();
       const files = Array.from(event.dataTransfer?.files || []);
       if (!files.length) return;
-      // Satu pesan satu lampiran: prioritaskan gambar pertama agar drop
-      // campuran (gambar + dokumen) tetap terasa mulus.
-      const picked = files.find((file) => file.type.startsWith('image/')) || files[0];
-      if (files.length > 1) swalToast(`${files.length} berkas dilepas. “${picked.name}” dipakai sebagai lampiran; kirim sisanya satu per satu.`, 'info');
-      acceptAttachment(picked);
+      acceptAttachments(files);
     };
 
     target.addEventListener('dragenter', handleDragEnter);
@@ -2287,15 +2477,14 @@ const ChatComposer = memo(function ChatComposer({
       window.removeEventListener('dragend', resetDrag);
       window.removeEventListener('drop', resetDrag);
     };
-  }, [acceptAttachment, dropTargetRef]);
+  }, [acceptAttachments, dropTargetRef]);
 
   const handlePasteFiles = useCallback((event: ReactClipboardEvent) => {
     const files = Array.from(event.clipboardData?.files || []);
     if (!files.length) return;
     event.preventDefault();
-    const picked = files.find((file) => file.type.startsWith('image/')) || files[0];
-    acceptAttachment(picked);
-  }, [acceptAttachment]);
+    acceptAttachments(files);
+  }, [acceptAttachments]);
 
   const stopTyping = useCallback(() => {
     if (typingTimer.current) {
@@ -2309,15 +2498,28 @@ const ChatComposer = memo(function ChatComposer({
     }
   }, [sendTypingPresence]);
 
+  const recordingRef = useRef(false);
+  const signalRecording = useCallback((active: boolean) => {
+    if (typingTimer.current) clearTimeout(typingTimer.current);
+    typingTimer.current = null;
+    typingActive.current = false;
+    recordingRef.current = active;
+    sendTypingPresence(sender, active, true);
+  }, [sendTypingPresence, sender]);
+
   // Deadline scheduler: keystroke hanya memperpanjang deadline pada ref.
   // Tidak ada clearTimeout/setTimeout baru pada setiap karakter; maksimal satu
   // timer dan satu request presence aktif untuk seluruh burst pengetikan.
   const pulseTyping = useCallback(() => {
+    if (recordingRef.current) return;
     const to = senderRef.current;
     if (!to) return;
-    typingDeadline.current = window.performance.now() + COMPOSER_TYPING_IDLE_MS;
-    if (!typingActive.current) {
+    const now = window.performance.now();
+    typingDeadline.current = now + COMPOSER_TYPING_IDLE_MS;
+    // Keep the six-second CS pause alive for a long reply, only on real input.
+    if (!typingActive.current || now - typingNotifiedAt.current >= COMPOSER_TYPING_IDLE_MS) {
       typingActive.current = true;
+      typingNotifiedAt.current = now;
       sendTypingPresence(to, true);
     }
     if (typingTimer.current) return;
@@ -2347,7 +2549,7 @@ const ChatComposer = memo(function ChatComposer({
     sampleComposerInput({
       input: source === messageInput.current ? 'message' : 'caption',
       length: value.length,
-      has_attachment: Boolean(attachmentRef.current),
+      has_attachment: Boolean(queueRef.current.length),
       typing_active: typingActive.current,
     });
     pulseTyping();
@@ -2357,15 +2559,18 @@ const ChatComposer = memo(function ChatComposer({
     const filled = body.replace(/\{nama\}/g, selectedName || 'kak');
     const current = draftRef.current;
     writeDraftValue(current ? `${current} ${filled}` : filled);
-    if (attachment) acceptAttachment(attachment);
-  }, [acceptAttachment, selectedName, writeDraftValue]);
+    if (attachment) acceptAttachments([attachment]);
+  }, [acceptAttachments, selectedName, writeDraftValue]);
 
+  const templates = useInboxTemplates(agentId, canManageInbox);
+  const [newTemplate, setNewTemplate] = useState<string | null>(null);
+  const mentions = useGroupMentions(agentId, sender, messageInput, mentionDrafts, writeDraftValue);
   const templateShortcuts = useTemplateShortcuts({
-    agentId,
+    agentId, templates, onAdd: setNewTemplate,
     inputRef: messageInput,
     onPick: (body, templateAttachment, shortcut) => {
       if (draftRef.current !== shortcut.value) return;
-      if (templateAttachment && !acceptAttachment(templateAttachment)) return;
+      if (templateAttachment && !acceptAttachments([templateAttachment])) return;
       const filled = body.replace(/\{nama\}/g, selectedName || 'kak');
       writeDraftValue(`${shortcut.value.slice(0, shortcut.start)}${filled}${shortcut.value.slice(shortcut.end)}`);
       const revision = draftRevision.current;
@@ -2381,9 +2586,16 @@ const ChatComposer = memo(function ChatComposer({
   });
 
   const insertEmoji = useCallback((emoji: string) => {
-    const input = document.activeElement === captionInput.current
-      ? captionInput.current
-      : messageInput.current;
+    const caption = captionInput.current;
+    if (caption) {
+      if (caption.value.length + emoji.length > MAX_COMPOSER_TEXT_LENGTH) return;
+      caption.setRangeText(emoji, caption.selectionStart, caption.selectionEnd, 'end');
+      caption.dispatchEvent(new Event('input', { bubbles: true }));
+      setEmojiAnchor(null);
+      window.requestAnimationFrame(() => caption.focus());
+      return;
+    }
+    const input = messageInput.current;
     const current = draftRef.current;
     const start = input?.selectionStart ?? current.length;
     const end = input?.selectionEnd ?? start;
@@ -2397,66 +2609,122 @@ const ChatComposer = memo(function ChatComposer({
     });
   }, [pulseTyping, writeDraftValue]);
 
-  const doSend = useCallback(async () => {
-    if (sendingRef.current) return;
-    const sentRevision = draftRevision.current;
-    const sentDraft = draftRef.current;
-    const payload = {
-      text: attachment?.kind === 'audio' ? '' : draftRef.current.trim(),
-      file,
-      voiceNote: attachment?.voiceNote,
-      audioSeconds: attachment?.audioSeconds,
-      replyTo,
-    };
-    if (!payload.file && !payload.text) return;
-    activateInboxDebugWindow('composer.send', {
-      sender_kind: sender.endsWith('@g.us') ? 'group' : 'customer',
-      text_length: payload.text.length,
-      has_file: Boolean(payload.file),
-    });
-    inboxDebugLog('composer.send.start', {
-      text_length: payload.text.length,
-      has_file: Boolean(payload.file),
-    });
+  const showSchedule = useCallback(() => {
     stopTyping();
+    setScheduleDraft(draftRef.current);
+  }, [stopTyping]);
+  useImperativeHandle(openSchedule, () => showSchedule, [showSchedule]);
+
+  const doSend = useCallback(async () => {
+    if (sendingRef.current || sendUnavailable) return;
+    const sentDraft = draftRef.current;
+    const tagged = mentionDrafts.get(sender);
+    const omittedLink = dismissedLinks.get(sender);
+    const disableLinkPreview = !!omittedLink && omittedLink === firstInboxLink(sentDraft);
+    const pending = queueRef.current;
+    if (!pending.length && !sentDraft.trim()) return;
+    stopTyping();
+    setEmojiAnchor(null);
     sendingRef.current = true;
     setSending(true);
-    // Lepaskan draft teks dari request yang sedang berjalan. Textarea langsung
-    // kosong dan tetap menerima karakter untuk draft berikutnya seperti WA Web.
-    let clearedRevision = sentRevision;
-    if (!payload.file) {
+    const diagnostics = { text_length: sentDraft.length, has_file: !!pending.length };
+    activateInboxDebugWindow('composer.send', {
+      sender_kind: sender.endsWith('@g.us') ? 'group' : 'customer', ...diagnostics,
+    });
+    inboxDebugLog('composer.send.start', diagnostics);
+    if (!pending.length) {
       writeDraftValue('');
-      clearedRevision = draftRevision.current;
       window.requestAnimationFrame(() => messageInput.current?.focus({ preventScroll: true }));
     }
+    const clearedRevision = draftRevision.current;
     try {
-      await onSend(payload);
+      if (pending.length) {
+        // One acknowledged request per file. Stop on error or chat switch.
+        // An explicit retry can only see files still in the queue.
+        for (const [index, entry] of pending.entries()) {
+          if (!queueRef.current.includes(entry)) return;
+          setSelectedFile(entry.id);
+          const caption = entry.usesDraft ? sentDraft : captions.current.get(entry.id) || '';
+          await sendCurrent.current({
+            file: entry.file, text: entry.kind === 'audio' ? '' : caption.trim(),
+            viewOnce: entry.viewOnce, voiceNote: entry.voiceNote, audioSeconds: entry.audioSeconds,
+            replyTo: index === 0 ? replyTo : null,
+          });
+          if (entry.usesDraft && draftRevision.current === clearedRevision &&
+              (messageInput.current || drafts.get(sender) === sentDraft)) writeDraftValue('');
+          removeAttachment(entry);
+        }
+      } else {
+        await onSend({ ...mentionPayload(sentDraft, tagged), file: null, replyTo, disableLinkPreview });
+      }
       inboxDebugLog('composer.send.success');
-      if (payload.file) {
-        // Caption hanya dihapus bila belum diedit selama upload.
-        if (attachment?.kind !== 'audio' && draftRevision.current === sentRevision) writeDraftValue('');
-        replaceAttachment(null);
-      }
     } catch (error) {
-      inboxDebugLog('composer.send.error', {
-        message: composerSendErrorMessage(error, Boolean(payload.file)),
-      });
-      // Response request lama tidak boleh menimpa draft berikutnya.
-      if (!payload.file && draftRevision.current === clearedRevision) {
+      const message = composerSendErrorMessage(error, !!pending.length);
+      inboxDebugLog('composer.send.error', { message });
+      if (!pending.length && draftRevision.current === clearedRevision && (messageInput.current || !drafts.has(sender))) {
+        if (disableLinkPreview) dismissedLinks.set(sender, omittedLink);
         writeDraftValue(sentDraft);
+        if (tagged) mentionDrafts.set(sender, tagged);
       }
-      swalToast(composerSendErrorMessage(error, Boolean(payload.file)), 'error');
+      swalToast(message, 'error');
     } finally {
       sendingRef.current = false;
       setSending(false);
     }
-  }, [attachment, file, onSend, replaceAttachment, replyTo, sender, stopTyping, writeDraftValue]);
+  }, [drafts, mentionDrafts, dismissedLinks, onSend, removeAttachment, replyTo, sender, sendUnavailable, stopTyping, writeDraftValue]);
+
+  const sendSticker = async (file: File, custom: boolean) => {
+    if (sendingRef.current || queueRef.current.length) throw new Error('Selesaikan pengiriman sebelumnya.');
+    sendingRef.current = true;
+    setSending(true);
+    stopTyping();
+    try {
+      // A sticker has no caption. Leave any draft (including its link preview) intact.
+      await sendCurrent.current({ text: '', file, sticker: custom ? 'custom' : 'preset', replyTo });
+      setEmojiAnchor(null);
+    } catch (err) {
+      throw new Error(composerSendErrorMessage(err, true), { cause: err });
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
 
   const isBusy = sending;
-  const canSend = Boolean(file || hasText) && !isBusy;
+  const canSend = Boolean(file || hasText) && !isBusy && !sendUnavailable;
+
+  const clearConfirmedDraft = (data: RetryPayload) => {
+    if (data.to !== sender || data.contact || !messageInput.current || queueRef.current.length) return;
+    const text = mentionPayload(draftRef.current, mentionDrafts.get(sender)).text;
+    if (text && text === (data.message || data.caption)) writeDraftValue('');
+    if (replyTo && data.reply_to === replyTo.id) onClearReply();
+  };
+
+  async function retrySubmission(data: RetryPayload, attachment?: File) {
+    if (sendingRef.current || sendUnavailable || data.to !== sender || queueRef.current.length) return;
+    sendingRef.current = true;
+    setSending(true);
+    const revision = draftRevision.current;
+    try {
+      await onSend({
+        text: data.message || data.caption || '', file: attachment || null,
+        replyTo: data.reply_to ? { id: data.reply_to, text: '' } : null,
+        mentions: data.mentions, contact: data.contact, disableLinkPreview: data.disable_link_preview,
+        viewOnce: data.view_once, voiceNote: data.voice_note, audioSeconds: data.audio_seconds,
+        sticker: data.sticker ? 'custom' : undefined,
+      });
+      if (revision === draftRevision.current) clearConfirmedDraft(data);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }
 
   return (
     <>
+      {!file && <DeliveryNotice agentId={agentId} sender={sender} receipts={receipts}
+        disabled={!!sendUnavailable || isBusy} retry={retrySubmission} resolved={clearConfirmedDraft}
+        notify={message => swalToast(message, 'info')} />}
       {dragActive && (
         <Box
           aria-hidden
@@ -2529,235 +2797,50 @@ const ChatComposer = memo(function ChatComposer({
         </Box>
       )}
 
-      <Dialog
-        open={Boolean(attachment)}
-        onClose={() => {
-          if (!isBusy) replaceAttachment(null);
-        }}
-        fullWidth
-        maxWidth="sm"
-        slotProps={{
-          paper: {
-            sx: {
-              m: { xs: 1, sm: 2 },
-              width: { xs: 'calc(100% - 16px)', sm: '100%' },
-              maxHeight: 'calc(100dvh - 32px)',
-              borderRadius: '8px',
-              overflow: 'hidden',
-              bgcolor: WA.panel,
-              border: `1px solid ${WA.border}`,
-              boxShadow: '0 16px 40px rgba(0, 0, 0, 0.18)',
-              backgroundImage: 'none',
-            },
-          },
-        }}
-      >
-        {attachment && (
-          <>
-            <DialogTitle
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 1.25,
-                py: 1.25,
-                px: 2,
-                minHeight: 64,
-                bgcolor: WA.panel,
-                borderBottom: `1px solid ${WA.border}`,
-              }}
-            >
-              <Box
-                sx={{
-                  width: 40, height: 40, flexShrink: 0, display: 'grid', placeItems: 'center',
-                  borderRadius: '8px', bgcolor: alpha(WA.green, 0.12),
-                  border: '1px solid', borderColor: alpha(WA.green, 0.22), color: WA.greenDark,
+      {attachment && (
+        <AttachmentPreview item={attachment} items={attachments} container={dropTargetRef}
+          destination={selectedName || (sender.endsWith('@g.us') ? 'Grup WhatsApp' : displayNumber(sender))}
+          unavailable={sendUnavailable} onRetry={onRetryConnection} busy={isBusy}
+          onClose={() => removeAttachment()} onRemove={() => removeAttachment(attachment)}
+          onAdd={() => pickFiles()} onSelect={item => setSelectedFile(item.id)} onSend={() => void doSend()}
+          caption={
+            <Stack direction="row" sx={{ bgcolor: WA.panel, borderRadius: '26px', px: 1, py: .4, alignItems: 'flex-end', gap: .6 }}>
+              <IconButton aria-label="Emoji keterangan" onClick={event => setEmojiAnchor(event.currentTarget)}
+                disabled={isBusy} sx={{ color: WA.meta, mb: .15 }}><InsertEmoticonIcon /></IconButton>
+              <ComposerTextarea key={attachment.id} ref={bindCaptionInput} autoFocus rows={1}
+                maxLength={MAX_COMPOSER_TEXT_LENGTH} aria-label="Caption lampiran" placeholder="Tambahkan keterangan"
+                onInput={event => {
+                  if (attachment.usesDraft) handleDraftInput(event.currentTarget);
+                  else {
+                    captions.current.set(attachment.id, event.currentTarget.value);
+                    resizeDraft();
+                  }
                 }}
-              >
-                {attachment.kind === 'image' ? <ImageOutlinedIcon sx={{ fontSize: 20 }} /> : <InsertDriveFileOutlinedIcon sx={{ fontSize: 20 }} />}
-              </Box>
-              <Box sx={{ minWidth: 0, flex: 1 }}>
-                <Typography noWrap title={attachment.file.name} sx={{ fontSize: 14, fontWeight: 600, color: WA.text, lineHeight: 1.35 }}>
-                  {attachment.file.name}
-                </Typography>
-                <Typography noWrap sx={{ fontSize: 12, color: WA.meta, mt: 0.25, fontVariantNumeric: 'tabular-nums' }}>
-                  {formatComposerFileSize(attachment.file.size)}
-                  {attachment.file.name.split('.').pop() ? ` · ${attachment.file.name.split('.').pop()?.toUpperCase()}` : ''}
-                  {imageDims ? ` · ${imageDims.w} × ${imageDims.h} px` : ''}
-                  {` · Siap dikirim ke ${selectedName || 'chat ini'}`}
-                </Typography>
-              </Box>
-              <Chip
-                size="small"
-                label={attachment.kind === 'image' ? 'Gambar' : attachment.kind === 'video' ? 'Video' : attachment.kind === 'audio' ? 'Audio' : 'Dokumen'}
-                sx={{ height: 24, flexShrink: 0, fontSize: 11, fontWeight: 600, borderRadius: '6px', bgcolor: alpha(WA.green, 0.12), color: WA.greenDark, border: '1px solid', borderColor: alpha(WA.green, 0.25) }}
-              />
-              <IconButton
-                size="small"
-                onClick={() => replaceAttachment(null)}
-                disabled={isBusy}
-                aria-label="Batalkan lampiran"
-                sx={{ color: WA.meta, borderRadius: '8px', '&:hover': { bgcolor: WA.listHover, color: WA.text } }}
-              >
-                <CloseIcon fontSize="small" />
-              </IconButton>
-            </DialogTitle>
-            <DialogContent sx={{ p: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-              <Box
-                sx={{
-                  minHeight: { xs: 240, sm: 380 },
-                  maxHeight: 'calc(100dvh - 230px)',
-                  flex: 1,
-                  display: 'grid',
-                  placeItems: 'center',
-                  p: { xs: 1.5, sm: 2.5 },
-                  overflow: 'hidden',
-                  bgcolor: WA.panelAlt,
+                onPaste={handlePasteFiles}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void doSend();
+                  }
                 }}
-              >
-                {attachment.kind === 'image' && attachment.previewURL && !previewFailed ? (
-                  <Box
-                    component="img"
-                    src={attachment.previewURL}
-                    alt={`Preview ${attachment.file.name}`}
-                    decoding="async"
-                    onLoad={(event) => {
-                      const img = event.currentTarget;
-                      if (img.naturalWidth > 0) setImageDims({ w: img.naturalWidth, h: img.naturalHeight });
-                    }}
-                    onError={() => {
-                      if (attachmentRef.current?.previewURL === attachment.previewURL) {
-                        setPreviewFailed(true);
-                      }
-                    }}
-                    sx={{
-                      display: 'block',
-                      maxWidth: '100%',
-                      maxHeight: '100%',
-                      objectFit: 'contain',
-                      borderRadius: '8px',
-                      border: `1px solid ${WA.border}`,
-                      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12)',
-                      bgcolor: WA.panel,
-                    }}
-                  />
-                ) : attachment.kind === 'video' && attachment.previewURL && !previewFailed ? (
-                  <Box
-                    component="video"
-                    src={attachment.previewURL}
-                    controls
-                    preload="metadata"
-                    onError={() => {
-                      if (attachmentRef.current?.previewURL === attachment.previewURL) {
-                        setPreviewFailed(true);
-                      }
-                    }}
-                    sx={{
-                      display: 'block',
-                      width: '100%',
-                      maxHeight: '100%',
-                      borderRadius: 1,
-                      bgcolor: '#111',
-                      boxShadow: '0 4px 18px rgba(0, 0, 0, 0.18)',
-                    }}
-                  />
-                ) : attachment.kind === 'audio' && attachment.previewURL ? (
-                  <Stack spacing={1} sx={{ width: '100%', maxWidth: 400, textAlign: 'center' }}>
-                    <Typography sx={{ fontWeight: 700 }}>{attachment.voiceNote ? 'Voice note' : attachment.file.name}</Typography>
-                    <audio src={attachment.previewURL} controls preload="metadata" style={{ width: '100%' }} />
-                  </Stack>
-                ) : (
-                  <Stack spacing={1} sx={{ alignItems: 'center', maxWidth: 360, textAlign: 'center', px: 2 }}>
-                    <Box
-                      sx={{
-                        width: 76,
-                        height: 76,
-                        display: 'grid',
-                        placeItems: 'center',
-                        borderRadius: 1,
-                        bgcolor: WA.panel,
-                        color: WA.greenDark,
-                        boxShadow: '0 4px 16px rgba(0, 0, 0, 0.10)',
-                      }}
-                    >
-                      <InsertDriveFileOutlinedIcon sx={{ fontSize: 40 }} />
-                    </Box>
-                    <Typography sx={{ fontSize: 14, fontWeight: 700, color: WA.text, wordBreak: 'break-word' }}>
-                      {attachment.file.name}
-                    </Typography>
-                    {previewFailed && (
-                      <Typography sx={{ fontSize: 12, color: WA.meta }}>
-                        Browser tidak dapat menampilkan preview file ini, tetapi file tetap dapat dikirim.
-                      </Typography>
-                    )}
-                  </Stack>
-                )}
-              </Box>
+                onBlur={stopTyping} disabled={isBusy}
+                sx={{ minWidth: 0, pr: 1.5, flex: 1, color: WA.text, WebkitTextFillColor: WA.text,
+                  '&::placeholder': { color: WA.meta, WebkitTextFillColor: WA.meta } }} />
+              {(attachment.kind === 'image' || attachment.kind === 'video') &&
+                <Tooltip title={attachment.viewOnce ? 'Nonaktifkan sekali lihat' : 'Sekali lihat'}>
+                  <IconButton aria-label="Sekali lihat" aria-pressed={!!attachment.viewOnce} disabled={isBusy}
+                    onClick={toggleViewOnce} sx={{ color: attachment.viewOnce ? WA.onGreen : WA.meta,
+                      bgcolor: attachment.viewOnce ? WA.green : undefined, mb: .15,
+                      '&:hover': { bgcolor: attachment.viewOnce ? WA.greenDark : WA.listHover } }}>
+                    <ViewOnceIcon active={attachment.viewOnce} />
+                  </IconButton>
+                </Tooltip>}
+            </Stack>
+          }
+        />
+      )}
 
-              <Stack
-                spacing={1.25}
-                sx={{ p: 2, pt: 1.5, bgcolor: WA.panel, borderTop: `1px solid ${WA.border}` }}
-              >
-                {attachment.kind === 'audio' ? <Typography variant="body2" sx={{ textAlign: 'center', color: WA.meta }}>
-                  Audio dikirim tanpa caption. Teks yang sudah diketik tetap tersimpan untuk pesan berikutnya.
-                </Typography> : <ComposerTextarea
-                  ref={bindCaptionInput}
-                  autoFocus
-                  rows={3}
-                  maxLength={MAX_COMPOSER_TEXT_LENGTH}
-                  aria-label="Caption lampiran"
-                  placeholder="Tambahkan caption…"
-                  defaultValue=""
-                  onInput={(event) => handleDraftInput(event.currentTarget)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                      event.preventDefault();
-                      void doSend();
-                    }
-                  }}
-                  onBlur={stopTyping}
-                  disabled={isBusy}
-                  sx={{
-                    height: 72,
-                    minHeight: 72,
-                    maxHeight: 72,
-                    px: 1.5,
-                    py: 1.25,
-                    bgcolor: WA.composerBg,
-                    border: `1px solid ${WA.border}`,
-                    borderRadius: '8px',
-                    fontSize: 14.5,
-                    lineHeight: '21px',
-                    '&:focus': { borderColor: WA.green, boxShadow: `0 0 0 2px ${alpha(WA.green, 0.22)}` },
-                  }}
-                />}
-                <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                  <Typography sx={{ flex: 1, minWidth: 0, fontSize: 12, color: WA.meta, display: { xs: 'none', sm: 'block' } }}>
-                    {attachment.kind === 'audio' ? 'Periksa audio, lalu kirim.' : 'Enter untuk kirim · Shift+Enter untuk baris baru'}
-                  </Typography>
-                  <Button
-                    variant="outlined"
-                    onClick={() => replaceAttachment(null)}
-                    disabled={isBusy}
-                    sx={{ height: 40, px: 2, borderRadius: '8px', textTransform: 'none', fontWeight: 600, color: WA.text, borderColor: WA.border, bgcolor: WA.panel, '&:hover': { bgcolor: WA.listHover, borderColor: WA.border } }}
-                  >
-                    Batal
-                  </Button>
-                  <Button
-                    variant="contained"
-                    onClick={() => void doSend()}
-                    disabled={!canSend}
-                    startIcon={isBusy ? <CircularProgress size={16} color="inherit" /> : <SendIcon sx={{ fontSize: 18 }} />}
-                    sx={{ height: 40, px: 2.5, borderRadius: '8px', textTransform: 'none', fontWeight: 600, bgcolor: WA.green, color: '#fff', boxShadow: 'none', '&:hover': { bgcolor: WA.greenDark, boxShadow: 'none' }, '&.Mui-disabled': { bgcolor: alpha(WA.green, 0.35), color: '#fff' } }}
-                  >
-                    {isBusy ? 'Mengirim…' : 'Kirim'}
-                  </Button>
-                </Stack>
-              </Stack>
-            </DialogContent>
-          </>
-        )}
-      </Dialog>
-
+      {!file && draftLink && <DraftPreview agentId={agentId} url={draftLink} onDismiss={dismissDraftLink} />}
       {replyTo && (
         <Stack
           direction="row"
@@ -2814,17 +2897,20 @@ const ChatComposer = memo(function ChatComposer({
 
       <Stack
         direction="row"
-        spacing={1}
+        data-inbox-composer
         sx={{
-          px: { xs: 1, sm: 2 },
-          pt: 1,
-          pb: { xs: 1, sm: 1.5 },
+          p: '5px 6px',
+          mb: 'max(10px, env(safe-area-inset-bottom))',
+          mt: 0.5,
           alignItems: 'center',
-          bgcolor: WA.chatBg,
+          bgcolor: WA.composerBg,
           flexShrink: 0,
-          width: '100%',
-          maxWidth: 892,
+          width: { xs: 'calc(100% - 16px)', sm: 'calc(100% - 32px)' },
+          maxWidth: 1060,
+          borderRadius: '27px',
+          boxShadow: '0 1px 5px rgba(11,20,26,.13)',
           mx: 'auto',
+          '&:focus-within': { boxShadow: '0 1px 8px rgba(11,20,26,.18)' },
           // Jangan memakai CSS paint containment di sini. Safari/WebKit dapat
           // gagal menginvalidasi layer glyph textarea saat input sangat cepat,
           // sehingga value DOM ada tetapi area composer terlihat kosong.
@@ -2833,97 +2919,53 @@ const ChatComposer = memo(function ChatComposer({
         <input
           ref={fileInput}
           type="file"
-          accept={`image/*,video/*,${AUDIO_FILE_ACCEPT},.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip`}
-          hidden
-          onChange={(e) => {
-            const selected = e.target.files?.[0] || null;
-            if (selected && !acceptAttachment(selected)) e.target.value = '';
+          accept={FILE_ACCEPT}
+          multiple hidden
+          onChange={event => {
+            acceptAttachments(Array.from(event.target.files || []));
+            event.target.value = '';
           }}
         />
         <IconButton
-          onClick={() => fileInput.current?.click()}
-          title="Lampirkan foto, video, audio, atau dokumen"
-          aria-label="Lampirkan foto, video, audio, atau dokumen"
-          sx={{
-            width: 40,
-            height: 40,
-            minWidth: 40,
-            minHeight: 40,
-            p: 0,
-            display: 'grid',
-            placeItems: 'center',
-            lineHeight: 0,
-            flexShrink: 0,
-            alignSelf: 'center',
-            color: WA.meta,
-            bgcolor: WA.composerBg,
-            border: '1px solid',
-            borderColor: WA.border,
-            borderRadius: '8px !important',
-            '&:hover': { bgcolor: WA.listHover, color: WA.greenDark, borderColor: WA.border },
-          }}
+          onClick={e => setAttachAnchor(e.currentTarget)}
+          disabled={isBusy}
+          title="Lampiran dan kontak"
+          aria-label="Lampiran dan kontak" aria-haspopup="menu" aria-expanded={!!attachAnchor}
+          sx={{ color: WA.text, flexShrink: 0, height: 40, width: 40, borderRadius: '50% !important' }}
         >
-          <AttachFileIcon sx={{ fontSize: 20 }} />
+          <AddRoundedIcon sx={{ fontSize: 27, transform: attachAnchor ? 'rotate(45deg)' : undefined, transition: 'transform .15s' }} />
         </IconButton>
-        <Box sx={{ flexShrink: 0, alignSelf: 'center', display: 'flex', alignItems: 'center', '& .MuiIconButton-root': { width: 40, height: 40, minWidth: 40, minHeight: 40, p: 0, display: 'grid', placeItems: 'center', lineHeight: 0, color: WA.meta, bgcolor: WA.composerBg, border: '1px solid', borderColor: WA.border, borderRadius: '8px', '&:hover': { bgcolor: WA.listHover, color: WA.greenDark }, '& svg': { display: 'block' } } }}>
-        <VoiceNoteRecorder disabled={isBusy} onRecorded={(recorded, seconds) => {
-          const error = attachmentError(recorded);
-          if (error) { swalToast(error, 'error'); return; }
-          replaceAttachment(recorded, true, seconds);
-        }} />
-        </Box>
-        <Box
-          sx={{
-            flexShrink: 0,
-            '& .MuiButton-root': {
-              height: 40,
-              minWidth: 40,
-              px: { xs: 0.9, sm: 1.15 },
-              color: WA.greenDark,
-              bgcolor: WA.composerBg,
-              border: '1px solid',
-              borderColor: WA.border,
-              borderRadius: '8px !important',
-              fontWeight: 600,
-              fontSize: 13,
-              textTransform: 'none',
-              '&:hover': { bgcolor: WA.listHover, borderColor: alpha(WA.green, 0.35) },
-            },
-            '& .MuiButton-startIcon': { mr: 0, ml: 0 },
-          }}
-        >
-          <TemplatePicker
-            agentId={agentId}
-            variant="text"
-            supportsAttachment
-            iconOnly
-            onPick={handleTemplatePick}
-          />
-        </Box>
-        <Box
-          sx={{
-            flex: 1,
-            minWidth: 0,
-            display: 'flex',
-            alignItems: 'center',
-            bgcolor: WA.composerBg,
-            borderRadius: '8px',
-            px: 0.5,
-            py: 0.25,
-            minHeight: 44,
-            border: '1px solid',
-            borderColor: WA.border,
-            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
-            transition: 'border-color 120ms ease, box-shadow 120ms ease',
-            '&:focus-within': {
-              borderColor: WA.green,
-              boxShadow: `0 0 0 2px ${alpha(WA.green, 0.22)}`,
-            },
-          }}
-        >
+        <Menu anchorEl={attachAnchor} open={!!attachAnchor} onClose={() => setAttachAnchor(null)}
+          anchorOrigin={{ vertical: 'top', horizontal: 'left' }} transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
+          <MenuItem onClick={() => { setAttachAnchor(null); pickFiles('.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip'); }}><ListItemIcon><InsertDriveFileOutlinedIcon sx={{ color: '#a08cf8' }} /></ListItemIcon>Dokumen</MenuItem>
+          <MenuItem onClick={() => { setAttachAnchor(null); pickFiles('image/*,video/*'); }}><ListItemIcon><ImageOutlinedIcon sx={{ color: '#478cf7' }} /></ListItemIcon>Foto dan video</MenuItem>
+          <MenuItem onClick={() => { setEmojiAnchor(attachAnchor); setStickersOpen(true); setAttachAnchor(null); }}><ListItemIcon><StickerIcon sx={{ color: '#45b39c' }} /></ListItemIcon>Stiker</MenuItem>
+          <MenuItem onClick={() => { setAttachAnchor(null); pickFiles(AUDIO_FILE_ACCEPT); }}><ListItemIcon><MusicNoteIcon sx={{ color: '#ec7a42' }} /></ListItemIcon>Audio</MenuItem>
+          <MenuItem onClick={() => { setAttachAnchor(null); setSharingContact(true); }}><ListItemIcon><ContactPageOutlinedIcon fontSize="small" /></ListItemIcon>Kartu kontak</MenuItem>
+          <MenuItem onClick={() => { setAttachAnchor(null); setExtra('location'); }}><ListItemIcon><LocationIcon fontSize="small" /></ListItemIcon>Lokasi</MenuItem>
+          <MenuItem onClick={() => { setAttachAnchor(null); setExtra('poll'); }}><ListItemIcon><PollIcon fontSize="small" /></ListItemIcon>Polling</MenuItem>
+          {canSchedule && <MenuItem disabled={!!replyTo || !!sendUnavailable} onClick={() => { setAttachAnchor(null); setInteractiveOpen(true); }}>
+            <ListItemIcon><TapIcon fontSize="small" /></ListItemIcon>Pesan interaktif</MenuItem>}
+          {canSchedule && <MenuItem disabled={!!replyTo || !!sendUnavailable} onClick={() => { setAttachAnchor(null); showSchedule(); }}>
+            <ListItemIcon><ScheduleRounded fontSize="small" /></ListItemIcon>Kirim nanti
+          </MenuItem>}
+        </Menu>
+        {interactiveOpen && canSchedule && <Suspense fallback={<LoadingInboxTool />}><InboxInteractiveDialog agentId={agentId}
+          sender={sender} name={selectedName || sender} disabled={sendUnavailable} close={() => setInteractiveOpen(false)} /></Suspense>}
+        {scheduleDraft !== null && <Suspense fallback={<LoadingInboxTool />}><InboxScheduleDialog agentId={agentId} sender={sender} name={selectedName || sender}
+          initial={scheduleDraft} allowAI={allowAI} canSchedule={canSchedule && !sendUnavailable} close={() => setScheduleDraft(null)}
+          onScheduled={text => { if (text === draftRef.current) writeDraftValue(''); }} /></Suspense>}
+        {extra && <ExtraMessageDialog agentId={agentId} sender={sender} name={selectedName || sender} kind={extra} disabled={sendUnavailable} close={() => setExtra(null)} />}
+        {sharingContact && <InboxContactDialog agentId={agentId} destination={selectedName || sender} sendUnavailable={sendUnavailable}
+          onClose={() => setSharingContact(false)} onSend={async card => {
+            try { await onSend({ contact: card, text: '', file: null, replyTo }); }
+            catch (err) { throw new Error(composerSendErrorMessage(err, false), { cause: err }); }
+          }} />}
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center' }}>
           <IconButton
             size="small"
-            onClick={(event) => setEmojiAnchor(event.currentTarget)}
+            onClick={event => { setStickersOpen(false); setEmojiAnchor(event.currentTarget); }}
+            title="Emoji dan stiker"
             sx={{
               width: 36,
               height: 36,
@@ -2935,7 +2977,7 @@ const ChatComposer = memo(function ChatComposer({
               lineHeight: 0,
               flexShrink: 0,
               color: emojiAnchor ? WA.greenDark : WA.meta,
-              borderRadius: '8px !important',
+              borderRadius: '50% !important',
               '&:hover': { bgcolor: alpha(WA.green, 0.08), color: WA.greenDark },
             }}
             aria-label="Pilih emoji"
@@ -2947,55 +2989,68 @@ const ChatComposer = memo(function ChatComposer({
           <Popover
             open={!!emojiAnchor}
             anchorEl={emojiAnchor}
-            onClose={() => setEmojiAnchor(null)}
+            onClose={closePicker}
             anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
             transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
             slotProps={{
               paper: {
+                role: 'dialog', 'aria-label': attachment ? 'Emoji keterangan' : 'Emoji dan stiker',
                 sx: {
-                  width: 304,
-                  maxWidth: 'calc(100vw - 24px)',
-                  p: 1,
-                  borderRadius: 1,
+                  width: 352, bgcolor: WA.panel, color: WA.text, backgroundImage: 'none',
+                  maxWidth: 'calc(100vw - 32px)', maxHeight: 'min(440px, 76dvh)',
+                  p: 1, border: '1px solid ' + WA.border, borderRadius: '20px',
                   boxShadow: '0 4px 16px rgba(0, 0, 0, 0.10)',
                 },
               },
             }}
           >
-            <Typography sx={{ px: 0.5, pb: 0.75, fontSize: 12, fontWeight: 700, color: WA.meta }}>
-              Emoji
-            </Typography>
-            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 0.25 }}>
+            {!attachment && <Stack direction="row" sx={{ gap: .5, p: .5, bgcolor: WA.panel, position: 'sticky', top: -8, zIndex: 1 }}>
+              {[false, true].map(isSticker => <Button key={String(isSticker)} aria-pressed={isSticker === stickersOpen}
+                startIcon={isSticker ? <StickerIcon /> : <InsertEmoticonIcon />}
+                onClick={() => setStickersOpen(isSticker)} disabled={sending}
+                sx={{ flex: 1, borderRadius: 6, textTransform: 'none', color: WA.meta,
+                  '&[aria-pressed=true]': { color: WA.greenDark, bgcolor: WA.chipActive } }}>
+                {isSticker ? 'Stiker' : 'Emoji'}
+              </Button>)}
+              <IconButton aria-label="Tutup emoji dan stiker" onClick={closePicker}><CloseIcon fontSize="small" /></IconButton>
+            </Stack>}
+            {stickersOpen && !attachment && emojiAnchor ?
+              <Suspense fallback={<Box sx={{ textAlign: 'center', p: 4 }}><CircularProgress size={20} /></Box>}>
+                <StickerPicker onSend={sendSticker} unavailable={sendUnavailable} recent={recentStickers} />
+              </Suspense> :
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 0.25 }}>
               {CHAT_EMOJIS.map((emoji) => (
                 <IconButton
                   key={emoji}
                   size="small"
                   onClick={() => insertEmoji(emoji)}
                   aria-label={`Emoji ${emoji}`}
-                  sx={{ width: 44, height: 44, fontSize: 21, borderRadius: 1.25 }}
+                  sx={{ width: '100%', height: 44, fontSize: 21, borderRadius: 1.25 }}
                 >
                   {emoji}
                 </IconButton>
               ))}
-            </Box>
+            </Box>}
           </Popover>
           <ComposerTextarea
             ref={bindMessageInput}
             {...templateShortcuts.inputProps}
+            {...mentions.inputProps}
             data-chatloop-role="composer-input"
             rows={1}
             maxLength={MAX_COMPOSER_TEXT_LENGTH}
             aria-label="Pesan WhatsApp"
-            placeholder={file ? 'Caption (opsional)' : 'Ketik pesan atau / untuk template'}
-            defaultValue=""
+            placeholder={file ? 'Caption (opsional)' : 'Ketik pesan'}
+            defaultValue={initialDraft}
             onInput={(event) => {
               handleDraftInput(event.currentTarget);
               templateShortcuts.syncInput(event.currentTarget);
+              mentions.syncInput(event.currentTarget);
             }}
-            onSelect={(event) => templateShortcuts.syncInput(event.currentTarget)}
+            onSelect={(event) => { templateShortcuts.syncInput(event.currentTarget); mentions.syncInput(event.currentTarget); }}
             onPaste={handlePasteFiles}
             onKeyDown={(event) => {
-              if (templateShortcuts.handleKeyDown(event)) return;
+              if (mentions.handleKeyDown(event) || templateShortcuts.handleKeyDown(event)) return;
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void doSend();
@@ -3013,6 +3068,7 @@ const ChatComposer = memo(function ChatComposer({
             }}
             onBlur={() => {
               templateShortcuts.close();
+              mentions.close();
               inboxDebugLog('composer.blur', {
                 length: messageInput.current?.value.length || 0,
               });
@@ -3028,15 +3084,40 @@ const ChatComposer = memo(function ChatComposer({
               fontSize: 14.5,
             }}
           />
+          {mentions.popup}
           {templateShortcuts.popup}
+          {newTemplate !== null && canManageInbox && <AddInboxTemplate agentId={agentId} templates={templates}
+            initialTitle={newTemplate} onClose={saved => {
+              setNewTemplate(null);
+              if (saved) window.requestAnimationFrame(templateShortcuts.reopen);
+            }} />}
         </Box>
-        <IconButton
+        <Box sx={{ flexShrink: 0,
+          '& .MuiButton-root': { width: 38, height: 38, minWidth: 38, p: 0, color: WA.meta, borderRadius: '50% !important' },
+          '& .MuiButton-startIcon': { m: 0 },
+        }}>
+          <TemplatePicker
+            agentId={agentId}
+            inbox={templates}
+            label="Pilih template atau ketik /"
+            onAdd={() => setNewTemplate('')}
+            variant="text"
+            supportsAttachment
+            iconOnly
+            onPick={handleTemplatePick}
+          />
+        </Box>
+        {!file && !hasText && !isBusy ? (
+          <Box sx={{ display: 'flex', flexShrink: 0, alignItems: 'center', '& .MuiIconButton-root': { width: 40, height: 40, color: WA.text } }}>
+        <VoiceNoteRecorder disabled={isBusy} onRecording={signalRecording} onRecorded={(recorded, seconds) => { acceptAttachments([recorded], seconds); }} />
+          </Box>
+        ) : <IconButton
           onClick={() => void doSend()}
           disabled={!canSend}
           aria-label="Kirim pesan"
           sx={{
             bgcolor: WA.green,
-            color: '#fff',
+            color: WA.onGreen,
             width: 40,
             height: 40,
             minWidth: 40,
@@ -3047,7 +3128,7 @@ const ChatComposer = memo(function ChatComposer({
             lineHeight: 0,
             flexShrink: 0,
             alignSelf: 'center',
-            borderRadius: '8px !important',
+            borderRadius: '50% !important',
             boxShadow: 'none',
             '&:hover': { bgcolor: WA.greenDark },
             '&.Mui-disabled': { bgcolor: alpha(WA.green, 0.35), color: '#fff' },
@@ -3055,7 +3136,7 @@ const ChatComposer = memo(function ChatComposer({
           }}
         >
           {isBusy ? <CircularProgress size={20} color="inherit" /> : <SendIcon sx={{ fontSize: 20, transform: 'translate(1px, -1px)' }} />}
-        </IconButton>
+        </IconButton>}
       </Stack>
     </>
   );
@@ -3070,42 +3151,107 @@ export default function InboxPanel({
   aiEnabled,
   seed,
   canManageInbox = true,
-  notificationSoundEnabled = true,
-  onToggleNotificationSound,
+  preferenceScope,
+  onOpenMenu,
   onActiveSenderChange,
-  customerTyping = false,
+  typing,
   revokedMessageIDs = EMPTY_REVOKED_MESSAGE_IDS,
+  hiddenMessageIDs = EMPTY_REVOKED_MESSAGE_IDS,
 }: {
   agentId: number;
   agentName: string;
   agentSwitcher?: ReactNode;
   aiEnabled: boolean;
-  seed?: { value: string; n: number } | null;
+  seed?: { value: string; n: number; filter?: 'unread' } | null;
   canManageInbox?: boolean;
-  notificationSoundEnabled?: boolean;
-  onToggleNotificationSound?: () => void;
+  preferenceScope: string;
+  onOpenMenu: () => void;
   onActiveSenderChange?: (sender: string) => void;
-  customerTyping?: boolean;
+  typing: InboxTyping;
   revokedMessageIDs?: string[];
+  hiddenMessageIDs?: string[];
 }) {
   const inboxPrivacy = useInboxPrivacy();
   const WA = useInboxPalette();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
+  const wideInbox = useMediaQuery(theme.breakpoints.up('lg'));
+  useEffect(() => () => onActiveSenderChange?.(''), [onActiveSenderChange]);
   useEffect(() => {
     configureInboxDebugAgent(agentId);
   }, [agentId]);
 
   const {
-    data: contacts,
+    data: contactRows,
     isLoading,
+    isPaused: contactsPaused, page: contactPage, expand: expandContacts, isFetching: contactsFetching,
     isError: contactsError,
     refetch: refetchContacts,
   } = useContacts(agentId);
+  // A successful photo edit also invalidates the browser's cached 204 (no photo).
+  const [photoVersions, setPhotoVersions] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!agentId) return;
+    // Share the existing event stream. Only change the affected avatar URL.
+    return subscribeInboxEvents(agentId, event => {
+      if (event.kind !== 'group_photo' || !event.sender?.endsWith('@g.us')) return;
+      const key = preferenceScope + ':' + event.sender;
+      const version = Date.now();
+      setPhotoVersions(prev => ({ ...prev, [key]: version }));
+    }, () => {});
+  }, [agentId, preferenceScope]);
+  const contacts = useMemo(() => !Object.keys(photoVersions).length ? contactRows : contactRows?.map(row => {
+    const version = photoVersions[preferenceScope + ':' + row.sender];
+    return version ? { ...row, photoVersion: version } : row;
+  }), [contactRows, photoVersions, preferenceScope]);
   const workQuery = useConversationWork(agentId);
   const workBySender = useMemo(() => new Map((workQuery.data?.data || []).map(row => [row.sender, row])), [workQuery.data]);
   const [workFilter, setWorkFilter] = useState<WorkFilter>('all');
   const [sender, setSender] = useState('');
+  const { marks: favorites, toggle: toggleFavorite } = useInboxMarks(preferenceScope, 'favorites');
+  const { marks: localStars, setMany: setLocalStars } = useInboxMarks(preferenceScope, 'stars');
+  const { mutateAsync: setSharedStars, isPending: savingStars } = useSetInboxStars(agentId);
+  const [relaying, setRelaying] = useState<ChatMsg[] | null>(null);
+  const [changeRequest, setChangeRequest] = useState<MessageChange | null>(null);
+  const [forwarding, setForwarding] = useState<ForwardText[] | null>(null);
+  const [picked, setPicked] = useState<Map<string, SelectedMessage> | null>(null);
+  const selectMessage = useCallback((item: SelectedMessage) => {
+    setPicked(previous => {
+      const next = new Map(previous);
+      if (next.has(item.key)) next.delete(item.key);
+      else next.set(item.key, item);
+      return next;
+    });
+  }, []);
+  // Text drafts and unfinished sends are scoped to this operator, number and tab.
+  // The Inbox is keyed by operator and WhatsApp account. No sticker bytes are persisted.
+  const [recentStickers, setRecentStickers] = useState<File[]>([]);
+  const rememberSticker = useCallback((file: File) => {
+    setRecentStickers(current => [file, ...current.filter(entry =>
+      entry !== file && (file.name === 'stiker.webp' || entry.name !== file.name))].slice(0, 8));
+  }, []);
+  const [drafts] = useState(() => new InboxDrafts(preferenceScope));
+  const [receipts] = useState(() => new InboxAttempts(preferenceScope));
+  const mentionDrafts = drafts.mentions;
+  const dismissedLinks = drafts.dismissed;
+  useEffect(() => drafts.connect(), [drafts]);
+  useEffect(() => receipts.connect(), [receipts]);
+  const [newChat, setNewChat] = useState<'chat' | 'group' | null>(null);
+  const [newContact, setNewContact] = useState<{ number: string; name?: string }>();
+  const openSchedule = useRef<(() => void) | null>(null);
+  const [callsOpen, setCallsOpen] = useState(false);
+  const [inboxMenu, setInboxMenu] = useState<HTMLElement | null>(null);
+  const [accountTool, setAccountTool] = useState<'profile' | 'channels' | 'calls' | 'notifications'>();
+  const [leaveTarget, setLeaveTarget] = useState('');
+  const [detail, setDetail] = useState<ChatMsg>();
+  const [chatTool, setChatTool] = useState<{ sender: string; kind: 'expiry' | 'group' | 'schedule'; shortcut?: GroupShortcut } | null>(null);
+  const [inviteCode, setInviteCode] = useState('');
+  const [forget, setForget] = useState<ChatMsg | null>(null);
+  const [chatMenu, setChatMenu] = useState<HTMLElement | null>(null);
+  const [briefOpen, setBriefOpen] = useState(false);
+  const { change: changeWork } = useConversationWorkActions(agentId);
+  const [showLatest, setShowLatest] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
   const selectedWork = workBySender.get(sender);
   const ownedByOtherCS = Boolean(selectedWork?.assigned_user_id && selectedWork.assigned_user_id !== workQuery.data?.current_user_id && selectedWork.status === 'open');
   const workPausesAI = Boolean(selectedWork?.assigned_user_id && selectedWork.status === 'open');
@@ -3114,21 +3260,44 @@ export default function InboxPanel({
       sender_kind: sender.endsWith('@g.us') ? 'group' : sender ? 'customer' : 'none',
     });
   });
-  const { data: agentStatus } = useAgentStatus(agentId);
-  const waStatus = agentStatus?.status || '';
-  const waStatusKnown = Boolean(waStatus);
+  const statusQuery = useAgentStatus(agentId);
+  const agentStatus = statusQuery.data;
+  const browserOnline = useInboxOnline();
+  const waStatus = !browserOnline ? 'offline' : statusQuery.isError || statusQuery.isPaused ? 'unavailable' : agentStatus?.status || 'checking';
   const whatsappConnected = waStatus === 'connected';
-  const historySyncUnavailable = waStatusKnown && !whatsappConnected;
+  const disconnectedAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (['offline', 'disconnected', 'unavailable'].includes(waStatus)) disconnectedAt.current ??= Date.now();
+    // navigator.onLine can recover before the server or the WA session.
+    if (waStatus !== 'connected' || disconnectedAt.current === null || statusQuery.dataUpdatedAt <= disconnectedAt.current) return;
+    disconnectedAt.current = null;
+    void refetchContacts();
+    swalToast('Terhubung kembali. Memperbarui chat…', 'success');
+  }, [waStatus, statusQuery.dataUpdatedAt, refetchContacts]);
+  const historySyncUnavailable = !whatsappConnected;
   const senderIsGroup = sender.endsWith('@g.us');
   const senderIsReadOnly = sender === '0' || sender === '16505361212';
-  const [mobileShowChat, setMobileShowChat] = useState(false);
-  const chatVisible = !isMobile || mobileShowChat;
+  const chatVisible = !isMobile || !!sender;
   const [search, setSearch] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [searchDate, setSearchDate] = useState<string | null>(null);
+  const [searchKind, setSearchKind] = useState<InboxSearchKind>('chat');
+  const [anchor, setAnchor] = useState<number>();
+  const searchingMessages = searchKind !== 'chat';
+  const showSearchTabs = searchFocused || !!search || searchingMessages;
+  const closeSearch = useCallback(() => {
+    setSearch('');
+    setSearchKind('chat');
+    setSearchDate(null);
+    setSearchFocused(false);
+    searchInput.current?.blur();
+  }, []);
   // Filtering runs on the debounced value so typing never re-sorts the
   // whole contact list on every keystroke.
   const debouncedSearch = useDebouncedValue(search, 160);
-  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>(seed?.filter ?? 'all');
   const [labelFilter, setLabelFilter] = useState('');
+  const [filterMenu, setFilterMenu] = useState<HTMLElement | null>(null);
   const [archivedView, setArchivedView] = useState(false);
   // Target dialog label: bisa dibuka dari header, panel detail, maupun menu
   // baris daftar tanpa harus membuka percakapannya dulu.
@@ -3142,6 +3311,14 @@ export default function InboxPanel({
     });
   }, [contacts]);
   const setInboxArchived = useSetInboxArchived(agentId);
+  const { mutate: updatePin, isPending: savingPin } = useSetInboxPinned(agentId);
+  const handlePinContact = useCallback((sender: string, pinned: boolean) => {
+    if (savingPin) return;
+    updatePin({ sender, pinned }, {
+      onError: error => swalToast((error as { response?: { data?: { error?: string } } }).response?.data?.error
+        || 'Sematan belum berhasil diubah.', 'error'),
+    });
+  }, [savingPin, updatePin]);
   // Baris yang sedang diarsipkan/dikeluarkan beranimasi keluar dulu (fade +
   // geser singkat) sebelum mutasi optimistis memindahkannya antar daftar.
   const [leavingArchiveSenders, setLeavingArchiveSenders] = useState<ReadonlySet<string>>(new Set());
@@ -3149,7 +3326,6 @@ export default function InboxPanel({
   useEffect(() => () => {
     archiveTimersRef.current.forEach((timer) => window.clearTimeout(timer));
   }, []);
-  const [contactWindow, setContactWindow] = useState({ key: '', limit: CONTACT_RENDER_BATCH });
   const [olderHistory, setOlderHistory] = useState<ConversationHistoryWindow>({
     sender: '',
     messages: [],
@@ -3162,11 +3338,10 @@ export default function InboxPanel({
   const {
     data: latestConvo,
     isLoading: convoLoading,
-    isFetching: convoFetching,
     isError: convoError,
     isPlaceholderData: convoPlaceholder,
     refetch: refetchConversation,
-  } = useConversation(agentId, sender);
+  } = useConversation(agentId, sender, anchor);
   const loadOlderConversation = useLoadOlderConversation(agentId);
   const loadOlderConversationAsync = loadOlderConversation.mutateAsync;
   const historySyncQ = useHistorySyncStatus(agentId);
@@ -3183,8 +3358,8 @@ export default function InboxPanel({
   const sendReaction = useSendReaction(agentId);
   const sendReactionMutate = sendReaction.mutate;
   const revokingMessage = useRef(false);
-  const sendMsg = useSendMessage(agentId);
-  const sendMedia = useSendMedia(agentId);
+  const sendMsg = useSendMessage(agentId, receipts);
+  const sendMedia = useSendMedia(agentId, receipts);
   const sendMessage = sendMsg.mutateAsync;
   const sendMediaMessage = sendMedia.mutateAsync;
   const markConversationReadNow = markConversationRead.mutate;
@@ -3215,14 +3390,42 @@ export default function InboxPanel({
     () => contacts?.find((ct) => ct.sender === sender),
     [contacts, sender],
   );
-  const selectedName = selectedContact?.name;
+  const selectedName = selectedContact?.name || (newContact?.number === sender ? newContact.name : undefined);
   const selectedInitial = contactInitial(selectedName);
+  const [peerAction, setPeerAction] = useState<PeerAction | null>(null);
+  const { marks: ignoredNumbers, setMany: ignoreNumbers } = useInboxMarks(preferenceScope, 'ignored');
+  const directChat = !!selectedContact && !senderIsGroup && !senderIsReadOnly && !selectedContact.read_only;
+  const peerQuery = useInboxPeer(agentId, sender, directChat && chatVisible && whatsappConnected);
+  const peer = directChat && peerQuery.data?.sender === sender ? peerQuery.data : undefined;
+  const blocked = !!peer?.blocked;
+  const typingLabel = useSyncExternalStore(typing.subscribe, () => typing.label(sender));
+  const customerTyping = !!typingLabel && !blocked && !senderIsReadOnly;
+  // Also check access on long conversations whose introductory card is off screen.
+  const groupState = useInboxInfo<GroupIntro>(agentId, 'group-intro', { group: sender }, senderIsGroup && chatVisible && whatsappConnected);
+  const group = senderIsGroup && groupState.data?.group === sender ? groupState.data : undefined;
+  const groupBlocked = group?.send_blocked || '';
+  const sendUnavailable = blocked ? 'Nomor diblokir di WhatsApp.' : whatsappConnected ? groupBlocked : connectionDescription(waStatus);
+  const showCalls = canManageInbox ? () => setCallsOpen(true) : undefined;
+  const customerQuery = useInboxInfo<Customer>(agentId, 'customer', { sender },
+    directChat && chatVisible && whatsappConnected && !blocked && !!peer, 10_000);
+  const customer = !directChat || !peer || !whatsappConnected || blocked || customerQuery.isError ? undefined : customerQuery.data;
+  const presence = presenceLabel(customer);
+  const showBlocklist = canManageInbox ? () => setPeerAction({ kind: 'list' }) : undefined;
+  const openContactForm = () => {
+    setChatMenu(null);
+    setPeerAction({ kind: 'contact', sender, name: peer?.crm_name || '' });
+  };
+  const changeBlock = canManageInbox && whatsappConnected && peer?.block_known ? () => {
+    setChatMenu(null);
+    setPeerAction({ kind: 'block', sender, name: selectedName || '', blocked: !blocked });
+  } : undefined;
   const [copyHint, setCopyHint] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
   const chatPaneRef = useRef<HTMLDivElement>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const contactListRef = useRef<HTMLDivElement>(null);
   const olderLoadInFlight = useRef(false);
+  const historyWindowRevision = useRef(0);
   const olderScrollAnchor = useRef<{
     sender: string;
     scrollHeight: number;
@@ -3232,6 +3435,12 @@ export default function InboxPanel({
   const stickToBottom = useRef(true);
   const autoScrollUntil = useRef(0);
   const initialScrollCancelled = useRef(false);
+  const jumpFrame = useRef(0);
+  const cancelMessageJump = useCallback(() => {
+    window.cancelAnimationFrame(jumpFrame.current);
+    jumpFrame.current = 0;
+  }, []);
+  useLayoutEffect(() => cancelMessageJump, [sender, anchor, cancelMessageJump]);
   const revokedMessageIDSet = useMemo(
     () => new Set(revokedMessageIDs.map((messageID) => messageID.trim()).filter(Boolean)),
     [revokedMessageIDs],
@@ -3243,12 +3452,14 @@ export default function InboxPanel({
       ...(activeOlderHistory?.messages || []),
       ...latestConvo.data,
     ];
+    const hidden = new Set(hiddenMessageIDs);
     const byIdentity = new Map<string, ChatMsg>();
     for (const message of combined) {
       const waID = (message.wa_msg_id || '').trim();
+      if (hidden.has(waID)) continue;
       const resolvedMessage = waID && revokedMessageIDSet.has(waID)
         ? { ...message, revoked: true }
-        : message;
+        : message.reply_to && hidden.has(message.reply_to) ? { ...message, reply_text: 'Pesan dihapus' } : message;
       byIdentity.set(waID ? `wa:${waID}` : `local:${message.id}`, resolvedMessage);
     }
     return {
@@ -3263,7 +3474,104 @@ export default function InboxPanel({
         ? activeOlderHistory.nextBeforeID
         : latestConvo.next_before_id,
     };
-  }, [activeOlderHistory, latestConvo, revokedMessageIDSet]);
+  }, [activeOlderHistory, latestConvo, revokedMessageIDSet, hiddenMessageIDs]);
+  // Recheck the currently loaded history. A revoked message cannot be
+  // starred, copied or forwarded from a stale selection. Preserve chat order.
+  const selection = useMemo(() => {
+    if (!picked) return null;
+    const selected = new Map<string, SelectedMessage>();
+    if (picked.size && convo?.sender === sender) {
+      for (const message of convo.data) {
+        if (message.revoked || message.media_type === 'view_once') continue;
+        for (const outgoing of [false, true]) {
+          const item = picked.get(starKey(message, outgoing));
+          if (item && item.id === message.id) selected.set(item.key, item);
+        }
+      }
+    }
+    return selected;
+  }, [picked, sender, convo]);
+  const { stars, ids: starIDs } = useMemo(() => whatsappStars(convo?.data || [], localStars, canManageInbox),
+    [convo?.data, localStars, canManageInbox]);
+  const markStars = useCallback(async (keys: string[], marked: boolean) => {
+    if (savingStars || !sender) return;
+    const shared = keys.flatMap(key => starIDs.get(key) || []);
+    const personal = keys.filter(key => !starIDs.has(key));
+    if (shared.length) {
+      try {
+        await setSharedStars({ sender, message_ids: shared, starred: marked });
+      } catch (error) {
+        swalToast((error as { response?: { data?: { error?: string } } }).response?.data?.error
+          || 'Bintang belum tersinkron. Periksa koneksi WhatsApp.', 'error');
+        return;
+      }
+      const changed = new Set(shared);
+      setOlderHistory(previous => previous.sender === sender ? { ...previous,
+        messages: previous.messages.map(m => m.wa_msg_id && changed.has(m.wa_msg_id) ? { ...m, starred: marked } : m),
+      } : previous);
+    }
+    if (personal.length) {
+      setLocalStars(personal, marked);
+      swalToast(shared.length ? 'Pesan tanpa ID WhatsApp ditandai di browser ini.' : 'Bintang diperbarui di browser ini.');
+    }
+    setPicked(current => current === picked ? null : current);
+  }, [picked, savingStars, sender, setLocalStars, setSharedStars, starIDs]);
+  const pins = usePinnedMessages(agentId, sender);
+  const pinned = useMemo(() => new Set((pins.data?.data || []).map(pin => pin.message_id)), [pins.data]);
+  const manage = canManageInbox && !senderIsReadOnly && !selectedContact?.read_only && !ownedByOtherCS;
+  const downloadSelection = !selection?.size || convo?.sender !== sender ? [] : convo.data.filter(row =>
+    row.sender === sender && canDownload(row) && selection.get(starKey(row, isOutgoingHistoryMessage(row)))?.id === row.id);
+  const relaySelection = (() => {
+    if (!selection?.size || !convo) return [];
+    const byID = new Map(convo.data.map(row => [row.id, row]));
+    const rows: ChatMsg[] = [];
+    for (const part of selection.values()) {
+      const row = byID.get(part.id);
+      if (!row || !canForward(row, part.outgoing)) return [];
+      rows.push(row);
+    }
+    return rows;
+  })();
+  const photoVersion = photoVersions[preferenceScope + ':' + sender];
+  const groupIntro = useMemo<GroupIntroProps | undefined>(() => senderIsGroup && chatVisible ? {
+    agentId, group: sender, name: selectedName, photoVersion, mediaToken: convo?.media_token || '', connected: whatsappConnected,
+    selecting: !!selection,
+    onAction: manage ? shortcut => setChatTool({ sender, kind: 'group', shortcut }) : undefined,
+  } : undefined, [agentId, sender, senderIsGroup, selectedName, photoVersion, chatVisible, convo?.media_token, whatsappConnected, manage, selection]);
+  const canVote = !sendUnavailable && !senderIsReadOnly && !selectedContact?.read_only && !ownedByOtherCS;
+  const messageTools = useMemo(() => ({ stars, pinned, canVote, info: setDetail, rememberSticker, change: manage ? setChangeRequest : undefined,
+    openInvite: manage ? setInviteCode : undefined,
+    forget: manage && canVote ? setForget : undefined, relay: setRelaying, toggle: (key: string) => void markStars([key], !stars.has(key)),
+    updateOlderPoll: (message: ChatMsg, poll_json: string) => setOlderHistory(previous =>
+      previous.sender === message.sender && previous.messages.some(m => m.id === message.id) ? {
+        ...previous, messages: previous.messages.map(m => m.id === message.id && !m.revoked ? { ...m, poll_json } : m),
+      } : previous),
+    select: selectMessage, selection, forward: (item: ForwardText) => setForwarding([item]) }),
+    [stars, pinned, canVote, rememberSticker, manage, markStars, selectMessage, selection]);
+
+  // Event contact harus mempunyai identitas stabil. Jika callback berganti pada
+  // setiap perubahan sender/query, React.memo pada seluruh ContactRow menjadi
+  // tidak berguna dan satu perpindahan chat merender ulang banyak baris.
+  const contactActionRuntimeRef = useRef({
+    sender,
+    contacts,
+    onActiveSenderChange,
+    deleteConversation: deleteConversationNow,
+  });
+  useLayoutEffect(() => {
+    contactActionRuntimeRef.current = {
+      sender,
+      contacts,
+      onActiveSenderChange,
+      deleteConversation: deleteConversationNow,
+    };
+  }, [
+    contacts,
+    deleteConversationNow,
+    onActiveSenderChange,
+    sender,
+  ]);
+
   const loadOlderMessages = useCallback(async () => {
     if (
       !sender
@@ -3282,13 +3590,14 @@ export default function InboxPanel({
       };
     }
     olderLoadInFlight.current = true;
+    const revision = historyWindowRevision.current;
     try {
       const page = await loadOlderConversationAsync({
         sender,
         before_at: convo.next_before_at,
         before_id: convo.next_before_id,
       });
-      if (page.sender !== sender) return;
+      if (revision !== historyWindowRevision.current || page.sender !== sender || contactActionRuntimeRef.current.sender !== sender) return;
       setOlderHistory((previous) => {
         const previousMessages = previous.sender === sender ? previous.messages : [];
         return {
@@ -3300,6 +3609,7 @@ export default function InboxPanel({
         };
       });
     } catch (error: unknown) {
+      if (revision !== historyWindowRevision.current) return;
       olderScrollAnchor.current = null;
       const message = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
       swalToast(message || 'Pesan lama belum dapat dimuat.', 'error');
@@ -3315,37 +3625,53 @@ export default function InboxPanel({
     ? (lastMessage.wa_msg_id || `local:${lastMessage.id}`)
     : 'empty';
   const conversationReady = Boolean(convo && !convoPlaceholder);
+  const sourceAd = conversationReady && convo?.sender === sender && !senderIsGroup && !senderIsReadOnly
+    ? convo.ad_referral : undefined;
 
+  const lastReadRequest = useRef('');
+  const manualUnread = useRef('');
+  const activePosition = chatVisible && sender ? `${agentId}/${sender}/${selectedContact?.last_at}` : '';
+  const { mutate: updateRead, isPending: savingRead } = useSetInboxRead(agentId);
+  const handleReadContact = useCallback((contact: Contact) => {
+    if (savingRead) return;
+    const read = (contact.unread_count || 0) > 0;
+    const position = `${agentId}/${contact.sender}/${contact.last_at}`;
+    if (position === activePosition) manualUnread.current = read ? '' : position;
+    updateRead({ sender: contact.sender, last_at: contact.last_at, read }, {
+      onError: error => {
+        if (manualUnread.current === position) manualUnread.current = '';
+        swalToast((error as { response?: { data?: { error?: string } } }).response?.data?.error
+          || 'Status baca belum berhasil diubah.', 'error');
+      },
+    });
+  }, [agentId, activePosition, savingRead, updateRead]);
   useEffect(() => {
-    if (sender || !contacts?.length) return undefined;
-    const initial = contacts[0];
-    const selectInitial = window.setTimeout(() => {
-      setSender(initial.sender);
-      onActiveSenderChange?.(initial.sender);
-      // Fire-and-forget; hanya jika masih ada unread.
-      if ((initial.unread_count ?? 0) > 0) {
-        markConversationRead.mutate(initial.sender);
-      }
-    }, 0);
-    return () => window.clearTimeout(selectInitial);
-  }, [contacts, isMobile, markConversationRead, onActiveSenderChange, sender]);
-
-  useEffect(() => {
-    if (!seed?.value) return undefined;
-    const selectSeed = window.setTimeout(() => {
-      setSender(seed.value);
-      onActiveSenderChange?.(seed.value);
-      setMobileShowChat(true);
-    }, 0);
-    return () => window.clearTimeout(selectSeed);
-  }, [seed?.n]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Keep a manual reminder until the chat is reopened or a newer message arrives.
+    if (manualUnread.current && manualUnread.current === activePosition) return;
+    manualUnread.current = '';
+    if (anchor || !chatVisible || !lastMessage?.id || convo?.sender !== sender || !conversationReady || convoError) {
+      lastReadRequest.current = '';
+      return;
+    }
+    const needsRead = (selectedContact?.unread_count || 0) > 0 || (whatsappConnected && selectedContact?.read_sync_pending);
+    if (!needsRead) return;
+    const key = `${agentId}/${sender}/${lastMessage.id}/${whatsappConnected}`;
+    const markVisible = () => {
+      if (document.visibilityState !== 'visible' || lastReadRequest.current === key || manualUnread.current === activePosition) return;
+      lastReadRequest.current = key;
+      markConversationReadNow({ sender, last_message_id: lastMessage.id });
+    };
+    markVisible();
+    document.addEventListener('visibilitychange', markVisible);
+    return () => document.removeEventListener('visibilitychange', markVisible);
+  }, [anchor, agentId, activePosition, sender, selectedContact, chatVisible, lastMessage?.id, convo?.sender, conversationReady, convoError, whatsappConnected, markConversationReadNow]);
 
   useEffect(() => {
     didFirstScroll.current = false;
     stickToBottom.current = true;
     initialScrollCancelled.current = false;
     olderScrollAnchor.current = null;
-  }, [sender, chatVisible]);
+  }, [sender, chatVisible, anchor]);
 
   useLayoutEffect(() => {
     const anchor = olderScrollAnchor.current;
@@ -3385,7 +3711,7 @@ export default function InboxPanel({
   useEffect(() => {
     const el = chatRef.current;
     if (!el) return;
-    if (!didFirstScroll.current && !conversationReady) return;
+    if (anchor || (!didFirstScroll.current && !conversationReady)) return;
     let releaseTimer = 0;
     let verifyTimer = 0;
     let secondFrame = 0;
@@ -3428,29 +3754,33 @@ export default function InboxPanel({
       if (releaseTimer) window.clearTimeout(releaseTimer);
       if (verifyTimer) window.clearTimeout(verifyTimer);
     };
-  }, [conversationReady, lastMessageKey, sender, chatVisible]);
+  }, [conversationReady, lastMessageKey, sender, chatVisible, anchor]);
+
+  // The typing bubble is inserted after the measured message wrapper.
+  // Follow it only if the operator is already reading the newest messages.
+  useLayoutEffect(() => {
+    const el = chatRef.current;
+    if (customerTyping && el && conversationReady && chatVisible && didFirstScroll.current && stickToBottom.current && !olderScrollAnchor.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [customerTyping, conversationReady, chatVisible]);
 
   // Late summary/media loads and composer growth can shrink the viewport after
   // the initial scroll. Follow actual layout changes only while already at bottom.
   useLayoutEffect(() => {
     const el = chatRef.current;
     if (!el || !conversationReady || !chatVisible) return;
-    let frame = 0;
     const observer = new ResizeObserver(() => {
-      if (!didFirstScroll.current || !stickToBottom.current) return;
-      if (olderScrollAnchor.current) return;
-      window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        if (!stickToBottom.current || olderScrollAnchor.current) return;
-        if (el.scrollHeight - el.scrollTop - el.clientHeight > 120) return;
-        autoScrollUntil.current = window.performance.now() + 120;
-        el.scrollTop = el.scrollHeight;
-      });
+      if (!didFirstScroll.current || !stickToBottom.current || olderScrollAnchor.current) return;
+      // A draft card may collapse just before the sent bubble grows. Anchor
+      // before paint so the resulting scroll event can't cancel following.
+      autoScrollUntil.current = window.performance.now() + 120;
+      el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
     // The message wrapper also grows when an image/video obtains dimensions.
     Array.from(el.children).forEach(child => observer.observe(child));
-    return () => { observer.disconnect(); window.cancelAnimationFrame(frame); };
+    return () => observer.disconnect();
   }, [conversationReady, sender, agentId, chatVisible]);
 
   const handleChatScroll = useCallback(() => {
@@ -3459,9 +3789,15 @@ export default function InboxPanel({
     if (window.performance.now() < autoScrollUntil.current) return;
     // Ambang kecil: ketika operator baru naik sedikit, pesan/refetch baru tidak
     // boleh memaksa viewport kembali ke bawah.
-    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottom.current = distance < 40;
+    setShowLatest(distance > 140);
     if (
       didFirstScroll.current
+      // A short thread can be near the top and at the bottom simultaneously.
+      // Closing a draft card must not prepend history and detach the last row.
+      && !stickToBottom.current
+      && !jumpFrame.current
       && el.scrollTop <= 140
       && el.scrollHeight > el.clientHeight + 20
       && convo?.has_more
@@ -3472,9 +3808,10 @@ export default function InboxPanel({
   }, [convo?.has_more, loadOlderConversation.isPending, loadOlderMessages]);
 
   const handleUserScrollStart = useCallback(() => {
+    cancelMessageJump();
     autoScrollUntil.current = 0;
     initialScrollCancelled.current = true;
-  }, []);
+  }, [cancelMessageJump]);
 
   // Index pesan untuk quote preview + navigasi (wa_msg_id, id lokal, lowercase, local:).
   const replyIndex = useMemo(() => {
@@ -3499,12 +3836,12 @@ export default function InboxPanel({
     if (hit) {
       return {
         id: hit.wa_msg_id || `local:${hit.id}`,
-        text: hit.revoked ? 'Pesan ini dihapus' : mediaPreviewLabel(hit) || (replyText || '').trim() || '💬 Pesan',
+        text: hit.revoked ? 'Pesan ini dihapus' : displayMentions(mediaPreviewLabel(hit) || (replyText || '').trim() || '💬 Pesan', hit.mention_names),
         mediaType: hit.media_type || undefined,
         localId: hit.id,
         mediaDownloadable: !hit.revoked && Boolean(hit.media_downloadable),
         fromHuman: !hit.message?.trim() && Boolean(hit.reply?.trim() || hit.from_human),
-        author: selectedName || 'Pelanggan',
+        author: hit.sender.endsWith('@g.us') ? hit.participant_name || 'Anggota grup' : selectedName || 'Pelanggan',
       };
     }
     const text = (replyText || '').trim() || '💬 Pesan';
@@ -3517,23 +3854,6 @@ export default function InboxPanel({
       mediaType: mediaGuess,
     };
   }, [replyIndex, selectedName]);
-
-  const scrollToMessageNode = useCallback((target: HTMLElement) => {
-    stickToBottom.current = false;
-    autoScrollUntil.current = 0;
-    initialScrollCancelled.current = true;
-    window.requestAnimationFrame(() => {
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      target.animate(
-        [
-          { backgroundColor: 'rgba(0, 168, 132, 0)' },
-          { backgroundColor: 'rgba(0, 168, 132, 0.28)' },
-          { backgroundColor: 'rgba(0, 168, 132, 0)' },
-        ],
-        { duration: 1400, easing: 'ease-out' },
-      );
-    });
-  }, []);
 
   // Handler navigasi diteruskan ke setiap bubble. Simpan data lookup terbaru
   // di ref agar identitas handler tetap stabil ketika satu pesan ditambahkan;
@@ -3551,18 +3871,62 @@ export default function InboxPanel({
     const matches = (node: HTMLElement) => localID
       ? node.dataset.localMessageId === localID
       : node.dataset.waMsgId === key;
-    const findNode = () => Array.from(chatRef.current?.querySelectorAll<HTMLElement>('[data-local-message-id]') || []).find(matches);
-    const target = findNode();
-    if (target) { scrollToMessageNode(target); return; }
-    if (revealMessageRef.current(localID ? `local:${localID}` : key)) {
-      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-        const found = findNode();
-        if (found) scrollToMessageNode(found);
-      }));
+    const timeline = chatRef.current;
+    const findNode = () => Array.from(timeline.querySelectorAll<HTMLElement>('[data-local-message-id]')).find(matches);
+    let target = findNode();
+    const reveal = () => revealMessageRef.current(localID ? `local:${localID}` : key);
+    cancelMessageJump();
+    if (!target && !reveal()) {
+      swalToast('Pesan yang dibalas belum tersedia di riwayat yang dimuat. Muat pesan lama atau sinkronkan riwayat.', 'info');
       return;
     }
-    swalToast('Pesan yang dibalas belum tersedia di riwayat yang dimuat. Muat pesan lama atau sinkronkan riwayat.', 'info');
-  }, [scrollToMessageNode]);
+    initialScrollCancelled.current = true;
+    stickToBottom.current = false;
+    autoScrollUntil.current = 0;
+    // Virtual rows can change height after scrollToIndex. Keep the target
+    // centered only while measurements settle, never after user input.
+    const virtual = timeline.dataset.virtualized === 'true';
+    const smooth = !virtual && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const deadline = performance.now() + 900;
+    let stableSince = 0;
+    let lastTop: number | undefined;
+    const position = (now: number) => {
+      jumpFrame.current = 0;
+      if (timeline !== chatRef.current) return;
+      if (!target?.isConnected) target = findNode();
+      if (target) {
+        const top = target.getBoundingClientRect().top;
+        if (lastTop === undefined || Math.abs(top - lastTop) > 2) {
+          target.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'center' });
+          if (lastTop === undefined) {
+            target.animate([{ backgroundColor: 'rgba(0, 168, 132, .26)' }, { backgroundColor: 'transparent' }],
+              { duration: 1400, easing: 'ease-out' });
+          }
+          lastTop = target.getBoundingClientRect().top;
+          stableSince = now;
+        }
+      } else {
+        stableSince = 0;
+        reveal();
+      }
+      if (virtual && now < deadline && (!stableSince || now - stableSince < 400)) {
+        jumpFrame.current = window.requestAnimationFrame(position);
+      }
+    };
+    jumpFrame.current = window.requestAnimationFrame(position);
+  }, [cancelMessageJump]);
+
+  // Position once per result, even if the search opened a different chat.
+  // Subsequent refreshes and user scrolling must not drag the view back.
+  useEffect(() => {
+    if (!anchor || !conversationReady || convoError || !chatVisible) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (didFirstScroll.current) return;
+      didFirstScroll.current = true;
+      handleNavigateReply('local:' + anchor);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [anchor, conversationReady, convoError, chatVisible, sender, handleNavigateReply]);
 
   useEffect(() => {
     const finishedAt = historySyncQ.data?.finished_at || '';
@@ -3610,76 +3974,59 @@ export default function InboxPanel({
   }, [contacts]);
 
   const filterCounts = useMemo(() => {
-    const list = contacts || [];
+    const list = (contacts || []).filter(c => Boolean(c.archived) === archivedView
+      && matchesWorkFilter(workBySender.get(c.sender), workFilter, workQuery.data?.current_user_id || 0)
+      && (!labelFilter || c.labels?.some(label => label.label_id === labelFilter)));
     return {
-      unread: list.filter((contact) => (contact.unread_count || 0) > 0).length,
-      read: list.filter((contact) => (contact.unread_count || 0) === 0).length,
+      read: list.filter((contact) => contact.unread_known !== false && (contact.unread_count || 0) === 0).length,
       handoff: list.filter((contact) => contact.needs_human).length,
-      groups: list.filter((contact) => contact.is_group).length,
     };
-  }, [contacts]);
+  }, [contacts, archivedView, workBySender, workFilter, workQuery.data?.current_user_id, labelFilter]);
 
   const archivedChats = useMemo(() => (contacts || []).filter((c) => c.archived), [contacts]);
   // Seperti WhatsApp: angka di baris Diarsipkan = jumlah chat arsip yang
   // punya pesan belum dibaca (bukan total chat, bukan total pesan).
-  const archivedUnreadChats = useMemo(() => archivedChats.filter((c) => (c.unread_count || 0) > 0).length, [archivedChats]);
+  const loadedArchivedUnread = useMemo(() => archivedChats.filter((c) => (c.unread_count || 0) > 0).length, [archivedChats]);
+
+  // Sort once per contact refresh. Stable sort preserves WhatsApp's tie order.
+  const contactIndex = useMemo(() => (contacts || []).map(c => ({
+    c,
+    time: parseMsgDate(c.last_at)?.getTime() ?? Number.NEGATIVE_INFINITY,
+    name: (c.name || '').toLowerCase(), number: c.sender.toLowerCase(), preview: (c.last_msg || '').toLowerCase(),
+  })).sort((a, b) => {
+    if (Boolean(a.c.pinned) !== Boolean(b.c.pinned)) return a.c.pinned ? -1 : 1;
+    return a.time === b.time ? 0 : b.time - a.time;
+  }), [contacts]);
 
   const filteredContacts = useMemo(() => {
-    const list = contacts || [];
-    const sourceOrder = new Map(list.map((contact, index) => [contact.sender, index]));
+    if (searchingMessages) return [];
     const q = debouncedSearch.trim().toLowerCase();
     const phoneQuery = normalizePhone(debouncedSearch);
-    return list
-      .filter((c) => {
-        if (archivedView !== Boolean(c.archived)) return false;
-        if (!matchesWorkFilter(workBySender.get(c.sender), workFilter, workQuery.data?.current_user_id || 0)) return false;
-        const unread = c.unread_count || 0;
-        if (inboxFilter === 'unread' && unread === 0) return false;
-        if (inboxFilter === 'read' && unread > 0) return false;
-        if (inboxFilter === 'handoff' && !c.needs_human) return false;
-        if (inboxFilter === 'groups' && !c.is_group) return false;
-        if (labelFilter && !(c.labels || []).some((label) => label.label_id === labelFilter)) return false;
-        if (!q) return true;
-        const name = (c.name || '').toLowerCase();
-        const num = c.sender.toLowerCase();
-        const msg = (c.last_msg || '').toLowerCase();
-        return name.includes(q) || num.includes(q) || (!!phoneQuery && num.includes(phoneQuery)) || msg.includes(q);
-      })
-      .sort((left, right) => {
-        if (Boolean(left.pinned) !== Boolean(right.pinned)) return left.pinned ? -1 : 1;
-        const leftTime = parseMsgDate(left.last_at)?.getTime() ?? Number.NEGATIVE_INFINITY;
-        const rightTime = parseMsgDate(right.last_at)?.getTime() ?? Number.NEGATIVE_INFINITY;
-        if (leftTime !== rightTime) return rightTime - leftTime;
-        return (sourceOrder.get(left.sender) ?? 0) - (sourceOrder.get(right.sender) ?? 0);
-      });
-  }, [contacts, inboxFilter, labelFilter, debouncedSearch, workBySender, workFilter, workQuery.data?.current_user_id, archivedView]);
-  const hasAdditionalFilters = Boolean(debouncedSearch.trim() || inboxFilter !== 'all' || labelFilter);
-  const contactWindowKey = `${workFilter}\u0000${inboxFilter}\u0000${labelFilter}\u0000${archivedView ? 'archived' : 'main'}\u0000${debouncedSearch.trim().toLowerCase()}`;
-  // Above this count the list is windowed by the virtualizer instead of
-  // growing the DOM with every scroll batch.
-  const virtualContacts = filteredContacts.length > 60;
-  const contactRenderLimit = contactWindow.key === contactWindowKey
-    ? contactWindow.limit
-    : CONTACT_RENDER_BATCH;
-  const visibleContacts = useMemo(
-    () => filteredContacts.slice(0, contactRenderLimit),
-    [contactRenderLimit, filteredContacts],
-  );
-  const handleContactListScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
-    if (virtualContacts) return;
-    const el = event.currentTarget;
-    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (remaining > 220 || contactRenderLimit >= filteredContacts.length) return;
-    setContactWindow((previous) => {
-      const currentLimit = previous.key === contactWindowKey
-        ? previous.limit
-        : CONTACT_RENDER_BATCH;
-      return {
-        key: contactWindowKey,
-        limit: Math.min(filteredContacts.length, currentLimit + CONTACT_RENDER_BATCH),
-      };
-    });
-  }, [contactRenderLimit, contactWindowKey, filteredContacts.length, virtualContacts]);
+    return contactIndex.filter(({ c, name, number, preview }) => {
+      if (archivedView !== Boolean(c.archived)) return false;
+      if (!matchesWorkFilter(workBySender.get(c.sender), workFilter, workQuery.data?.current_user_id || 0)) return false;
+      const unread = c.unread_count || 0;
+      if (inboxFilter === 'unread' && unread === 0) return false;
+      if (inboxFilter === 'read' && (c.unread_known === false || unread > 0)) return false;
+      if (inboxFilter === 'handoff' && !c.needs_human) return false;
+      if (inboxFilter === 'groups' && !(c.is_group || c.sender.endsWith('@g.us'))) return false;
+      if (inboxFilter === 'favorites' && !favorites.has(c.sender)) return false;
+      if (labelFilter && !(c.labels || []).some((label) => label.label_id === labelFilter)) return false;
+      if (!q) return true;
+      return name.includes(q) || number.includes(q) || (!!phoneQuery && number.includes(phoneQuery)) || preview.includes(q);
+    }).map(({ c }) => c);
+  }, [contactIndex, searchingMessages, favorites, inboxFilter, labelFilter, debouncedSearch, workBySender, workFilter, workQuery.data?.current_user_id, archivedView]);
+  const hasAdditionalFilters = Boolean((!searchingMessages && debouncedSearch.trim()) || inboxFilter !== 'all' || labelFilter);
+  const archivedUnreadChats = contactPage.has_more ? contactPage.archive_unread || 0 : loadedArchivedUnread;
+  const needDirectory = Boolean(hasAdditionalFilters || workFilter !== 'all' || archivedView || filterMenu ||
+    newChat || forwarding || relaying || (sender && !selectedContact && sender !== newContact?.number));
+  useEffect(() => {
+    if (needDirectory && !contactsError) expandContacts(true);
+  }, [needDirectory, expandContacts, contactsError]);
+  const virtualContacts = filteredContacts.length >= 60 || !!contactPage.has_more;
+  useLayoutEffect(() => {
+    if (contactListRef.current) contactListRef.current.scrollTop = 0;
+  }, [debouncedSearch, searchKind, archivedView, inboxFilter, labelFilter, workFilter]);
 
   const handleArchiveContact = useCallback((targetSender: string, nextArchived: boolean) => {
     setLeavingArchiveSenders((prev) => new Set(prev).add(targetSender));
@@ -3699,20 +4046,16 @@ export default function InboxPanel({
   }, [sender, setInboxArchived]);
 
   const headerSubtitle = useMemo(() => {
-    if (historySyncUnavailable) {
-      return waStatus === 'connecting' || waStatus === 'pairing'
-        ? 'WhatsApp menyambung ulang · data dapat terlambat'
-        : 'WhatsApp offline · riwayat mungkin belum lengkap';
-    }
+    if (customerTyping) return typingLabel;
+    if (historySyncUnavailable) return selectedName && !senderIsGroup && !senderIsReadOnly ? displayNumber(sender) : '';
+    if (presence) return presence;
     if (historySyncQ.data?.state === 'syncing' && (!historySyncQ.data.sender || historySyncQ.data.sender === sender)) {
       return 'menyinkronkan chat lama…';
     }
-    if (convoFetching) return 'memperbarui…';
     if (senderIsReadOnly) return 'Layanan resmi WhatsApp';
     if (senderIsGroup) return 'Grup WhatsApp · AI tidak membalas otomatis';
-    if (selectedName) return `+${sender}`;
-    return `+${sender}`;
-  }, [convoFetching, historySyncQ.data, historySyncUnavailable, selectedName, sender, senderIsGroup, senderIsReadOnly, waStatus]);
+    return selectedName || sourceAd ? `+${sender}` : '';
+  }, [customerTyping, typingLabel, presence, sourceAd, historySyncQ.data, historySyncUnavailable, selectedName, sender, senderIsGroup, senderIsReadOnly]);
 
   const syncStatusForChat = useMemo(() => {
     const status = historySyncQ.data;
@@ -3723,7 +4066,7 @@ export default function InboxPanel({
   const startHistorySync = useCallback(async () => {
     if (!sender) return;
     if (historySyncUnavailable) {
-      swalToast('WhatsApp belum online. Tautkan atau tunggu tersambung kembali sebelum menyinkronkan riwayat.', 'warning');
+      swalToast(connectionDescription(waStatus), 'warning');
       return;
     }
     try {
@@ -3732,7 +4075,7 @@ export default function InboxPanel({
         data?: HistorySyncStatus;
       };
       const st = res?.data;
-      const msg = st?.message || res?.message;
+      const msg = st?.error || st?.message || res?.message;
       if (st?.state === 'failed') {
         swalToast(msg || 'Sinkronisasi gagal.', 'error');
       } else if ((st?.imported || 0) > 0) {
@@ -3745,7 +4088,7 @@ export default function InboxPanel({
       const msg = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
       swalToast(msg || 'Sinkronisasi chat belum dapat dimulai.', 'error');
     }
-  }, [historySyncUnavailable, requestHistorySync, sender]);
+  }, [historySyncUnavailable, requestHistorySync, sender, waStatus]);
 
   const copyNumber = useCallback(async () => {
     if (!sender) return;
@@ -3759,33 +4102,29 @@ export default function InboxPanel({
     }
   }, [sender, senderIsGroup]);
 
-  // Event contact harus mempunyai identitas stabil. Jika callback berganti pada
-  // setiap perubahan sender/query, React.memo pada seluruh ContactRow menjadi
-  // tidak berguna dan satu perpindahan chat merender ulang hingga 80 baris.
-  const contactActionRuntimeRef = useRef({
-    sender,
-    contacts,
-    onActiveSenderChange,
-    markRead: markConversationReadNow,
-    deleteConversation: deleteConversationNow,
-  });
-  useLayoutEffect(() => {
-    contactActionRuntimeRef.current = {
-      sender,
-      contacts,
-      onActiveSenderChange,
-      markRead: markConversationReadNow,
-      deleteConversation: deleteConversationNow,
-    };
-  }, [
-    contacts,
-    deleteConversationNow,
-    markConversationReadNow,
-    onActiveSenderChange,
-    sender,
-  ]);
+  const resetHistoryWindow = useCallback(() => {
+    historyWindowRevision.current++;
+    setAnchor(undefined);
+    setOlderHistory({ sender: '', messages: [], hasMore: false });
+    olderScrollAnchor.current = null;
+  }, []);
+
+  const jumpToLatest = useCallback(() => {
+    cancelMessageJump();
+    const el = chatRef.current;
+    if (!el) return;
+    initialScrollCancelled.current = false;
+    stickToBottom.current = true;
+    setShowLatest(false);
+    autoScrollUntil.current = window.performance.now() + 250;
+    el.scrollTop = el.scrollHeight;
+    window.requestAnimationFrame(() => {
+      if (stickToBottom.current && el === chatRef.current) el.scrollTop = el.scrollHeight;
+    });
+  }, [cancelMessageJump]);
 
   const selectContact = useCallback((s: string) => {
+    resetHistoryWindow();
     const runtime = contactActionRuntimeRef.current;
     const debugDetails = {
       changed: s !== runtime.sender,
@@ -3795,46 +4134,69 @@ export default function InboxPanel({
     activateInboxDebugWindow('contact.select', debugDetails);
     inboxDebugLog('contact.select', debugDetails);
     if (s === runtime.sender && chatRef.current) {
-      initialScrollCancelled.current = false;
-      autoScrollUntil.current = window.performance.now() + 250;
-      stickToBottom.current = true;
-      chatRef.current.scrollTop = chatRef.current.scrollHeight;
-      window.setTimeout(() => { autoScrollUntil.current = 0; }, 250);
+      setContactSidePanel(null);
+      jumpToLatest();
       return;
     }
+    setShowLatest(false);
+    setPicked(null);
+    setForwarding(null);
+    setChangeRequest(null);
+    setInviteCode('');
+    setForget(null);
+    setChatTool(null);
+    setDetail(undefined);
+    setLeaveTarget('');
+    setRelaying(null);
+    setChatMenu(null);
+    setPeerAction(null);
+    setBriefOpen(false);
     // UI dulu — request menyusul; terasa instan.
     setSender(s);
     runtime.onActiveSenderChange?.(s);
-    setMobileShowChat(true);
     setReplyTo(null);
     setContactSidePanel(null);
     setPinnedDialogKey('');
-    const unread = runtime.contacts?.find((c) => c.sender === s)?.unread_count ?? 0;
-    // Skip mark-read bila sudah dibaca: hemat round-trip server + WA.
-    if (unread > 0) {
-      runtime.markRead(s);
+  }, [jumpToLatest, resetHistoryWindow]);
+
+  const openSearchHit = useCallback((chat: string, id: number) => {
+    if ((!anchor || anchor === id) && sender === chat && convo?.data.some(row => row.id === id)) {
+      setContactSidePanel(null);
+      window.requestAnimationFrame(() => handleNavigateReply('local:' + id));
+      return;
     }
-  }, []);
+    selectContact(chat);
+    setAnchor(id);
+  }, [anchor, sender, convo?.data, handleNavigateReply, selectContact]);
+
+  useEffect(() => {
+    if (!seed?.value) return;
+    const timer = window.setTimeout(() => selectContact(seed.value), 0);
+    return () => window.clearTimeout(timer);
+  }, [seed?.n, seed?.value, selectContact]);
 
   const deleteConversation = useCallback(async (target: string) => {
     const startRuntime = contactActionRuntimeRef.current;
     const label = startRuntime.contacts?.find((c) => c.sender === target)?.name || `+${target}`;
     const ok = await swalConfirm(
       `Hapus chat ${label}?`,
-      'Riwayat percakapan dihapus dari Inbox (termasuk media di server). Data kontak CRM tidak dihapus. Tindakan ini tidak bisa dibatalkan.',
+      'Riwayat, media, dan jadwal kirim di chat ini akan dihapus. Kontak CRM tetap tersimpan. Tindakan ini tidak bisa dibatalkan.',
     );
     if (!ok) return;
     setDeletingSender(target);
     try {
       await startRuntime.deleteConversation(target);
+      drafts.delete(target);
+      receipts.forget(target);
+      dismissedLinks.delete(target);
       setOlderHistory((previous) => previous.sender === target
         ? { sender: '', messages: [], hasMore: false }
         : previous);
       const latestRuntime = contactActionRuntimeRef.current;
       if (latestRuntime.sender === target) {
         setSender('');
+        setPicked(null);
         latestRuntime.onActiveSenderChange?.('');
-        setMobileShowChat(false);
         setContactSidePanel(null);
         setReplyTo(null);
       }
@@ -3845,7 +4207,7 @@ export default function InboxPanel({
     } finally {
       setDeletingSender(null);
     }
-  }, []);
+  }, [drafts, receipts, dismissedLinks]);
 
   const handleReply = useCallback((id: string, t: string) => {
     const quoted = resolveReplyPreview(id, t);
@@ -3896,25 +4258,35 @@ export default function InboxPanel({
   const handleComposerSend = useCallback(async (payload: {
     text: string;
     file: File | null;
+    contact?: ContactCard;
     voiceNote?: boolean;
+    sticker?: 'custom' | 'preset';
+    viewOnce?: boolean;
     audioSeconds?: number;
+    disableLinkPreview?: boolean;
+    mentions?: string[];
     replyTo: { id: string; text: string; author?: string } | null;
   }) => {
-    if (!sender) return;
-    if (payload.file) {
-      await sendMediaMessage({ to: sender, file: payload.file, caption: payload.text, reply_to: payload.replyTo?.id, voice_note: payload.voiceNote, audio_seconds: payload.audioSeconds });
-      setReplyTo(null);
-      return;
+    if (!sender || sendUnavailable || ownedByOtherCS || senderIsReadOnly || selectedContact?.read_only) {
+      throw new Error(sendUnavailable || 'Chat ini tidak dapat dibalas.');
     }
-    if (!payload.text) return;
-    await sendMessage({
-      to: sender,
-      message: payload.text,
-      reply_to: payload.replyTo?.id || '',
-      reply_text: payload.replyTo?.text || '',
-    });
-    setReplyTo(null);
-  }, [sender, sendMediaMessage, sendMessage]);
+    const reply = payload.replyTo;
+    if (stickToBottom.current && !olderScrollAnchor.current) {
+      // The textarea and draft card resize on submit, before the network reply.
+      // A wheel/touch gesture immediately cancels this guard.
+      autoScrollUntil.current = window.performance.now() + 200;
+    }
+    const result = payload.file
+      ? await sendMediaMessage({ to: sender, file: payload.file, caption: payload.text, sticker: !!payload.sticker, reply_to: reply?.id, view_once: payload.viewOnce, voice_note: payload.voiceNote, audio_seconds: payload.audioSeconds })
+      : await sendMessage({ to: sender, message: payload.contact ? undefined : payload.text, mentions: payload.mentions, contact: payload.contact, disable_link_preview: payload.disableLinkPreview || undefined, reply_to: reply?.id });
+    if (anchor && sender === contactActionRuntimeRef.current.sender) resetHistoryWindow();
+    const custom = payload.sticker === 'custom' && payload.file;
+    if (custom) rememberSticker(custom);
+    if (result.recorded === false || result.warning) {
+      swalToast(result.warning || 'WhatsApp menerima pesan. Riwayat Inbox belum berhasil diperbarui.', 'warning');
+    }
+    if (reply) setReplyTo(current => current?.id === reply.id ? null : current);
+  }, [sender, sendUnavailable, ownedByOtherCS, senderIsReadOnly, selectedContact?.read_only, sendMediaMessage, sendMessage, rememberSticker, anchor, resetHistoryWindow]);
 
   const runReanalysis = async () => {
     if (!visionTarget) return;
@@ -3929,19 +4301,83 @@ export default function InboxPanel({
     }
   };
 
-  const showList = !isMobile || !mobileShowChat;
+  const resetFilters = () => {
+    setInboxFilter('all');
+    setLabelFilter('');
+    setWorkFilter('all');
+    closeSearch();
+  };
+  const openNewChat = (number: string, name?: string) => {
+    setNewChat(null);
+    setNewContact({ number, name });
+    resetFilters();
+    setArchivedView(Boolean(contacts?.find(contact => contact.sender === number)?.archived));
+    selectContact(number);
+  };
+  const workLabels = { all: 'Semua chat', unassigned: 'Belum ditangani', mine: 'Chat saya', overdue: 'Terlambat', resolved: 'Selesai' };
+  const advancedFilter = inboxFilter === 'read' || inboxFilter === 'handoff' || !!labelFilter || workFilter !== 'all';
+  const showList = !sender || (!isMobile && (!contactSidePanel || wideInbox));
   const showChat = chatVisible;
+  const canWork = !senderIsGroup && !senderIsReadOnly && !selectedContact?.read_only;
+  const handleWork = (action: 'claim' | 'resolve') => {
+    setChatMenu(null);
+    if (!sender || changeWork.isPending) return;
+    changeWork.mutate({ sender, action, version: selectedWork?.version ?? 0 }, {
+      onError: error => swalToast(followUpError(error), 'error'),
+      onSuccess: () => swalToast(action === 'claim' ? 'Anda menangani chat ini' : 'Chat selesai'),
+    });
+  };
+  const closeChat = useCallback(() => {
+    resetHistoryWindow();
+    setPicked(null);
+    setForwarding(null);
+    setChangeRequest(null);
+    setRelaying(null);
+    setSender('');
+    onActiveSenderChange?.('');
+    setContactSidePanel(null);
+    setChatMenu(null);
+    setPinnedDialogKey('');
+    setReplyTo(null);
+    setBriefOpen(false);
+    setShowLatest(false);
+  }, [onActiveSenderChange, resetHistoryWindow]);
 
-  if (isLoading && !contacts) {
-    return (
-      <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', bgcolor: WA.panelHeader }}>
-        <Stack spacing={1.25} sx={{ alignItems: 'center' }}>
-          <CircularProgress size={28} sx={{ color: WA.green }} />
-          <Typography sx={{ color: WA.meta, fontSize: 13.5 }}>Memuat inbox…</Typography>
-        </Stack>
-      </Box>
-    );
-  }
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector('.MuiModal-root, .swal2-container, [role="listbox"]')) return;
+      if (!sender && chatVisible && event.key === '/' && !event.ctrlKey && !event.altKey && !event.metaKey &&
+          !(event.target instanceof Element && event.target.closest('input,textarea,[contenteditable="true"],[role="textbox"]'))) {
+        event.preventDefault();
+        searchInput.current?.focus();
+      }
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'f' && sender && chatVisible) {
+        event.preventDefault();
+        setContactSidePanel('search');
+      }
+      if (event.key === 'Escape' && showSearchTabs && !contactSidePanel && !selection && !replyTo && (!isMobile || !sender)) {
+        closeSearch();
+        return;
+      }
+      if (event.key !== 'Escape' || !sender || !chatVisible) return;
+      if (contactSidePanel) {
+        setContactSidePanel(null);
+        composerInputRef.current?.focus({ preventScroll: true });
+      } else if (selection) {
+        setPicked(null);
+      } else if (replyTo) {
+        setReplyTo(null);
+      } else if (!document.querySelector('[aria-label="Batalkan lampiran"]')) {
+        closeChat();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sender, chatVisible, contactSidePanel, selection, replyTo, closeChat, showSearchTabs, isMobile, closeSearch]);
+
+  const syncTarget = historySyncQ.data?.sender;
+  const syncingList = historySyncQ.data?.state === 'syncing' && (!syncTarget || syncTarget !== sender);
+  const loadingList = (!contacts && (isLoading || contactsPaused)) || (syncingList && !contacts?.length && !contactsError);
 
   return (
     <Box
@@ -3959,7 +4395,7 @@ export default function InboxPanel({
       {showList && (
         <Box
           sx={{
-            width: { xs: '100%', sm: 340, md: 360, lg: 380 },
+            width: { xs: '100%', md: 360, lg: 'clamp(390px, 30vw, 470px)' },
             flexShrink: 0,
             display: 'flex',
             flexDirection: 'column',
@@ -3968,164 +4404,146 @@ export default function InboxPanel({
             minHeight: 0,
           }}
         >
-          <Stack
-            direction="row"
-            sx={{
-              px: 2,
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              bgcolor: WA.panel,
-              minHeight: 56,
-              borderBottom: `1px solid ${WA.border}`,
-            }}
-          >
-            <Typography sx={{ fontWeight: 600, fontSize: 20, letterSpacing: '-0.01em', color: WA.text }}>Chat</Typography>
-            <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-              <InboxPrivacySettings privacy={inboxPrivacy.privacy} toggle={inboxPrivacy.toggle} />
-              <Tooltip title={notificationSoundEnabled ? 'Suara notifikasi aktif' : 'Suara notifikasi nonaktif'}>
-                <IconButton
-                  size="small"
-                  onClick={onToggleNotificationSound}
-                  aria-label={notificationSoundEnabled ? 'Nonaktifkan suara notifikasi' : 'Aktifkan suara notifikasi'}
-                  sx={{
-                    width: 32,
-                    height: 32,
-                    color: notificationSoundEnabled ? WA.greenDark : WA.meta,
-                    bgcolor: notificationSoundEnabled ? alpha(WA.green, 0.08) : 'transparent',
+          <Stack direction="row" sx={{ pl: { xs: 1, md: 2.25 }, pr: 1.25, gap: .5, alignItems: 'center', minHeight: 62, flexShrink: 0,
+            '& .MuiIconButton-root:not(.MuiAutocomplete-popupIndicator)': { width: 36, height: 36, color: WA.text },
+            '@media (max-width: 359px)': { px: .5, gap: 0, '& .MuiIconButton-root': { minWidth: '38px !important' } } }}>
+            {archivedView ? <IconButton aria-label="Kembali ke daftar chat"
+              onClick={() => { setArchivedView(false); resetFilters(); }}><ArrowBackIcon /></IconButton> :
+              <IconButton sx={{ [SIDEBAR_DESKTOP_MEDIA]: { display: 'none' } }} aria-label="Buka menu" onClick={onOpenMenu}>
+                <MenuRoundedIcon />
+              </IconButton>}
+            <Typography component="h2" sx={{ fontWeight: 650, fontSize: 23, letterSpacing: '-.55px', color: WA.text }}>
+              {archivedView ? 'Arsip' : 'Chat'}
+            </Typography>
+            <Box sx={{ flex: 1, minWidth: 0, ml: .5, display: 'flex', justifyContent: 'flex-start' }}>{agentSwitcher}</Box>
+            <Tooltip title="Chat baru"><IconButton aria-label="Chat baru" onClick={() => setNewChat('chat')}>
+              <AddCommentOutlinedIcon sx={{ fontSize: 22 }} />
+            </IconButton></Tooltip>
+            <InboxPrivacySettings privacy={inboxPrivacy.privacy} toggle={inboxPrivacy.toggle} onBlocked={showBlocklist} onCalls={showCalls} />
+            <Tooltip title="Menu Inbox"><IconButton aria-label="Menu Inbox" aria-haspopup="menu" onClick={e => setInboxMenu(e.currentTarget)}>
+              <MoreVertRoundedIcon />
+            </IconButton></Tooltip>
+            <Menu anchorEl={inboxMenu} open={!!inboxMenu} onClose={() => setInboxMenu(null)}
+              slotProps={{ paper: { sx: { borderRadius: '18px', minWidth: 220, px: .75, '& .MuiMenuItem-root': { borderRadius: '12px', minHeight: 43 } } } }}>
+              <MenuItem onClick={() => { setInboxMenu(null); setAccountTool('calls'); }}>
+                <ListItemIcon><PhoneOutlinedIcon fontSize="small" /></ListItemIcon>Riwayat panggilan
+              </MenuItem>
+              <MenuItem onClick={() => { setInboxMenu(null); setAccountTool('notifications'); }}>
+                <ListItemIcon><NotificationsNoneRounded fontSize="small" /></ListItemIcon>Notifikasi desktop
+              </MenuItem>
+              {canManageInbox && <MenuItem onClick={() => { setInboxMenu(null); setAccountTool('profile'); }}>
+                <ListItemIcon><PersonOutlineIcon fontSize="small" /></ListItemIcon>Profil WhatsApp
+              </MenuItem>}
+              {canManageInbox && <MenuItem onClick={() => { setInboxMenu(null); setAccountTool('channels'); }}>
+                <ListItemIcon><ChannelIcon fontSize="small" /></ListItemIcon>Saluran WhatsApp
+              </MenuItem>}
+            </Menu>
+          </Stack>
+
+          <WhatsAppConnectionNotice status={waStatus} retry={() => { void statusQuery.refetch(); }} />
+
+          {historySyncQ.data && historySyncQ.data.state !== 'idle' && !syncTarget &&
+            <HistorySyncNotice status={historySyncQ.data} />}
+          {syncingList && syncTarget && historySyncQ.data && <SyncProgress status={historySyncQ.data}
+            name={contacts?.find(row => row.sender === syncTarget)?.name || 'Riwayat chat'} open={() => selectContact(syncTarget)} />}
+
+          <Box sx={{ px: { xs: 1.5, sm: 2 }, pb: 1, flexShrink: 0 }}>
+            <TextField fullWidth size="small" inputRef={searchInput}
+              placeholder={searchingMessages ? 'Cari di riwayat tersimpan' : archivedView ? 'Cari di arsip' : 'Cari atau mulai chat baru'}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={event => {
+                if (!event.relatedTarget?.closest('[aria-label="Jenis pencarian"]')) setSearchFocused(false);
+              }}
+              value={search} onChange={event => setSearch(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Escape') { event.stopPropagation(); closeSearch(); }
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && !searchingMessages && search.trim()) setSearchKind('message');
+              }}
+              slotProps={{
+                htmlInput: { 'aria-label': 'Cari chat, nama, atau nomor', maxLength: 250 },
+                input: {
+                  startAdornment: <InputAdornment position="start"><SearchIcon sx={{ fontSize: 21, color: WA.meta }} /></InputAdornment>,
+                  endAdornment: showSearchTabs && <>
+                  {searchingMessages && <DateButton active={searchDate !== null} toggle={() => setSearchDate(prev => prev === null ? '' : null)} />}
+                  <IconButton size="small" aria-label="Hapus pencarian" onClick={closeSearch}>
+                    <CloseIcon fontSize="small" />
+                  </IconButton></>,
+                },
+              }}
+              sx={{ '& .MuiInputBase-input': { px: .5, fontSize: 14.5, '&::placeholder': { color: WA.meta, opacity: 1 } },
+                '& .MuiOutlinedInput-root': {
+                  bgcolor: WA.searchBg, borderRadius: '24px', height: 40,
+                  '& fieldset': { borderColor: 'transparent' },
+                  '&:hover fieldset': { borderColor: WA.border },
+                  '&.Mui-focused': { bgcolor: WA.panel },
+                  '&.Mui-focused fieldset': { borderColor: WA.green, borderWidth: 1.5 },
+                } }}
+            />
+            {searchingMessages && searchDate !== null &&
+              <DateFilter value={searchDate} change={setSearchDate} close={() => setSearchDate(null)} />}
+            {showSearchTabs ? <InboxSearchTabs kind={searchKind} change={value => {
+              if (value === 'chat') setSearchDate(null);
+              setSearchKind(value);
+              searchInput.current?.focus();
+            }} /> : <>
+            <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', mt: 1.25 }}>
+              {([['all', 'Semua'], ['unread', 'Belum dibaca'], ['favorites', 'Favorit'], ['groups', 'Grup']] as const).map(([value, label]) => {
+                const active = inboxFilter === value && (value !== 'all' || !advancedFilter);
+                return <Chip key={value} label={label} aria-pressed={active} variant="outlined"
+                  onClick={() => {
+                    setInboxFilter(value === inboxFilter ? 'all' : value);
+                    if (value === 'all') { setLabelFilter(''); setWorkFilter('all'); }
                   }}
-                >
-                  {notificationSoundEnabled
-                    ? <VolumeUpOutlinedIcon sx={{ fontSize: 19 }} />
-                    : <VolumeOffOutlinedIcon sx={{ fontSize: 19 }} />}
+                  sx={{ height: 31, borderRadius: '20px', fontSize: 13, fontWeight: 500,
+                    color: active ? WA.greenDark : WA.meta, bgcolor: active ? WA.chipActive : WA.panel,
+                    borderColor: active ? WA.chipActive : WA.border, '& .MuiChip-label': { px: 1.25 },
+                    '@media (max-width: 389px), (min-width: 900px) and (max-width: 1199px)': {
+                      fontSize: 12, '& .MuiChip-label': { px: .85 } } }} />;
+              })}
+              <Tooltip title="Filter lainnya">
+                <IconButton size="small" aria-label="Filter lainnya" aria-haspopup="dialog" aria-expanded={Boolean(filterMenu)}
+                  onClick={event => setFilterMenu(event.currentTarget)}
+                  sx={{ ml: 'auto !important', width: 32, height: 32, color: advancedFilter ? WA.greenDark : WA.meta, bgcolor: advancedFilter ? WA.chipActive : 'transparent' }}>
+                  <Badge color="warning" variant="dot" invisible={!filterCounts.handoff}><FilterListOutlinedIcon fontSize="small" /></Badge>
                 </IconButton>
               </Tooltip>
             </Stack>
-          </Stack>
-
-          {agentSwitcher}
-          <WhatsAppConnectionNotice status={waStatus} />
-
-          {historySyncQ.data && historySyncQ.data.state !== 'idle' && !historySyncQ.data.sender && (
-            <HistorySyncNotice status={historySyncQ.data} />
-          )}
-
-          <Box sx={{ px: 2, pt: 1.5, pb: 1.25, bgcolor: WA.panel, borderBottom: `1px solid ${WA.border}` }}>
-            <TextField
-              fullWidth
-              size="small"
-              placeholder="Cari chat, nama, atau nomor"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              slotProps={{
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <SearchIcon sx={{ fontSize: 18, color: WA.meta }} />
-                    </InputAdornment>
-                  ),
-                },
-              }}
-              sx={{
-                '& .MuiOutlinedInput-root': {
-                  bgcolor: WA.searchBg,
-                  borderRadius: '8px',
-                  fontSize: 14,
-                  minHeight: 36,
-                  '& fieldset': { borderColor: WA.border },
-                  '&:hover fieldset': { borderColor: WA.border },
-                  '&.Mui-focused': { bgcolor: WA.panel, boxShadow: `0 0 0 2px ${alpha(WA.green, 0.22)}` },
-                  '&.Mui-focused fieldset': { borderColor: WA.green, borderWidth: 1 },
-                },
-              }}
-            />
-            <ConversationWorkFilter agentId={agentId} value={workFilter} onChange={setWorkFilter} data={workQuery.data} />
-            {workFilter === 'mine' && (
-              <Typography sx={{ mt: 0.75, fontSize: 12, color: WA.meta, overflowWrap: 'anywhere' }}>
-                Chat yang ditugaskan kepada Anda di {agentName}.
-              </Typography>
-            )}
-            <Box
-              sx={{
-                display: 'flex',
-                gap: 0.75,
-                mt: 1.25,
-                pb: 0.25,
-                overflowX: 'auto',
-                scrollbarWidth: 'none',
-                '&::-webkit-scrollbar': { display: 'none' },
-              }}
-            >
-              {([
-                ['all', 'Semua', contacts?.length || 0],
-                ['unread', 'Belum dibaca', filterCounts.unread],
-                ['read', 'Sudah dibaca', filterCounts.read],
-                ['handoff', 'Butuh CS', filterCounts.handoff],
-                ['groups', 'Grup', filterCounts.groups],
-              ] as Array<[InboxFilter, string, number]>).map(([value, label, count]) => (
-                <Chip
-                  key={value}
-                  size="small"
-                  label={`${label}${count ? ` ${count}` : ''}`}
-                  onClick={() => {
-                    setInboxFilter(value);
-                    if (value === 'all') setLabelFilter('');
-                  }}
-                  variant={inboxFilter === value && (!labelFilter || value !== 'all') ? 'filled' : 'outlined'}
-                  sx={{
-                    height: 28,
-                    borderRadius: '6px',
-                    px: 0.25,
-                    flexShrink: 0,
-                    fontSize: 12,
-                    fontWeight: inboxFilter === value ? 600 : 500,
-                    bgcolor: inboxFilter === value ? alpha(WA.green, 0.14) : WA.panelAlt,
-                    color: inboxFilter === value ? WA.greenDark : WA.meta,
-                    borderColor: inboxFilter === value ? alpha(WA.green, 0.4) : WA.border,
-                    '&:hover': { bgcolor: inboxFilter === value ? alpha(WA.green, 0.18) : WA.listHover },
-                  }}
-                />
-              ))}
-              {availableLabels.map((label) => {
-                const active = labelFilter === label.label_id;
-                const color = waLabelColor(label.color);
-                return (
-                  <Chip
-                    key={label.label_id}
-                    size="small"
-                    icon={<LabelOutlinedIcon sx={{ fontSize: '14px !important', color: `${color} !important` }} />}
-                    label={`${label.name} ${label.count}`}
-                    onClick={() => setLabelFilter(active ? '' : label.label_id)}
-                    variant={active ? 'filled' : 'outlined'}
-                    sx={{
-                      height: 28,
-                      borderRadius: '6px',
-                      flexShrink: 0,
-                      maxWidth: 150,
-                      fontSize: 12,
-                      fontWeight: active ? 600 : 500,
-                      bgcolor: active ? alpha(color, 0.12) : WA.panelAlt,
-                      color: active ? color : WA.meta,
-                      borderColor: active ? alpha(color, 0.4) : WA.border,
-                    }}
-                  />
-                );
-              })}
-              <Chip
-                size="small"
-                icon={syncLabels.isPending
-                  ? <CircularProgress size={12} sx={{ color: WA.meta }} />
-                  : <SyncIcon sx={{ fontSize: '14px !important' }} />}
-                label="Sinkron label"
-                disabled={syncLabels.isPending}
-                onClick={() => {
-                  void syncLabels.mutateAsync()
-                    .then(() => refetchContacts())
-                    .catch(() => swalToast('Label WhatsApp belum dapat disinkronkan.', 'warning'));
-                }}
-                variant="outlined"
-                sx={{ height: 28, borderRadius: '6px', flexShrink: 0, fontSize: 12, color: WA.meta, borderColor: WA.border, bgcolor: WA.panelAlt }}
-              />
-            </Box>
+            {advancedFilter && <Stack direction="row" sx={{ gap: .5, mt: 1, flexWrap: 'wrap' }}>
+              {workFilter !== 'all' && <Chip size="small" label={workLabels[workFilter]} onDelete={() => setWorkFilter('all')} />}
+              {labelFilter && <Chip size="small" label={availableLabels.find(label => label.label_id === labelFilter)?.name || 'Label'} onDelete={() => setLabelFilter('')} />}
+              {(inboxFilter === 'handoff' || inboxFilter === 'read') &&
+                <Chip size="small" label={inboxFilter === 'handoff' ? 'Butuh CS' : 'Sudah dibaca'} onDelete={() => setInboxFilter('all')} />}
+            </Stack>}
+            <Popover anchorEl={filterMenu} open={Boolean(filterMenu)} onClose={() => setFilterMenu(null)}
+              anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+              slotProps={{ paper: { role: 'dialog', 'aria-label': 'Filter chat', sx: { mt: .75, p: 1, width: 296,
+                bgcolor: WA.panel, borderRadius: '16px', '& .MuiMenuItem-root': { borderRadius: '10px' } } } }}>
+              <Stack direction="row" sx={{ px: 1, alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography sx={{ fontWeight: 600 }}>Filter chat</Typography>
+                <IconButton aria-label="Tutup filter" size="small" onClick={() => setFilterMenu(null)}><CloseIcon fontSize="small" /></IconButton>
+              </Stack>
+              <Box sx={{ p: 1, pt: 2 }}>
+                <ConversationWorkFilter agentId={agentId} value={workFilter} onChange={filter => { setWorkFilter(filter); setFilterMenu(null); }} data={workQuery.data} />
+              </Box>
+              <MenuList dense disablePadding>
+              {([['handoff', 'Butuh CS', filterCounts.handoff], ['read', 'Sudah dibaca', filterCounts.read]] as const).map(([value, label, count]) =>
+                <MenuItem key={value} selected={inboxFilter === value} onClick={() => { setInboxFilter(inboxFilter === value ? 'all' : value); setFilterMenu(null); }}>
+                  <ListItemIcon>{value === 'handoff' ? <SupportAgentOutlinedIcon fontSize="small" /> : <DoneAllIcon fontSize="small" />}</ListItemIcon>
+                  {label}{count ? ` (${count})` : ''}
+                </MenuItem>)}
+              {availableLabels.map(label => <MenuItem key={label.label_id} selected={labelFilter === label.label_id}
+                onClick={() => { setLabelFilter(labelFilter === label.label_id ? '' : label.label_id); setFilterMenu(null); }}>
+                <ListItemIcon><LabelOutlinedIcon fontSize="small" sx={{ color: waLabelColor(label.color) }} /></ListItemIcon>
+                <Typography noWrap>{label.name} ({label.count})</Typography>
+              </MenuItem>)}
+              <MenuItem disabled={!whatsappConnected || syncLabels.isPending} onClick={() => {
+                setFilterMenu(null);
+                void syncLabels.mutateAsync().then(() => refetchContacts())
+                  .catch(() => swalToast('Label WhatsApp belum dapat disinkronkan.', 'warning'));
+              }}><ListItemIcon><SyncIcon fontSize="small" /></ListItemIcon>Sinkron label</MenuItem>
+              </MenuList>
+            </Popover>
+            </>}
             {whatsappConnected && ['recovering', 'waiting', 'failed'].includes(agentStatus?.inbox_sync?.state || '') && (
               <Tooltip title={agentStatus?.inbox_sync?.error || 'Meminta pemulihan status sematan dari WhatsApp.'}>
                 <Stack role="status" direction="row" spacing={0.75} sx={{ mt: 1, alignItems: 'center', color: WA.meta }}>
@@ -4138,44 +4556,34 @@ export default function InboxPanel({
             )}
           </Box>
 
-          {archivedView ? (
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', px: 1.5, minHeight: 48, borderBottom: `1px solid ${WA.border}`, bgcolor: WA.panel, flexShrink: 0 }}>
-              <IconButton size="small" aria-label="Kembali ke daftar chat" onClick={() => setArchivedView(false)}>
-                <ArrowBackIcon fontSize="small" />
-              </IconButton>
-              <ArchiveOutlinedIcon sx={{ fontSize: 19, color: WA.meta }} />
-              <Typography sx={{ fontSize: 15, fontWeight: 600, color: WA.text, flex: 1 }}>Diarsipkan</Typography>
-              <Typography sx={{ fontSize: 12, color: WA.meta }}>{archivedChats.length} chat</Typography>
-            </Stack>
-          ) : (
-            <Box
-              role="button" aria-label="Buka chat diarsipkan" tabIndex={0}
-              onClick={() => setArchivedView(true)}
-              onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setArchivedView(true); } }}
-              sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 2, minHeight: 48, cursor: 'pointer', bgcolor: WA.panel, borderBottom: `1px solid ${WA.border}`, flexShrink: 0, '&:hover': { bgcolor: WA.listHover }, '&:focus-visible': { outline: `2px solid ${WA.green}`, outlineOffset: -2 } }}
-            >
-              <ArchiveOutlinedIcon sx={{ fontSize: 20, color: WA.meta }} />
-              <Typography sx={{ fontSize: 14, fontWeight: 500, color: WA.text, flex: 1 }}>Diarsipkan</Typography>
-              {archivedUnreadChats > 0 && (
-                <Box sx={{ minWidth: 20, height: 20, px: 0.6, borderRadius: 10, bgcolor: WA.green, color: '#fff', fontSize: 11, fontWeight: 700, display: 'grid', placeItems: 'center' }}>
-                  {archivedUnreadChats > 99 ? '99+' : archivedUnreadChats}
-                </Box>
-              )}
-            </Box>
-          )}
-
+          {!searchingMessages && !archivedView && (archivedChats.length > 0 || !!contactPage.archive_count) && !hasAdditionalFilters && workFilter === 'all' &&
+            <Button aria-label="Buka chat diarsipkan" onClick={() => setArchivedView(true)}
+              sx={{ mx: { xs: .5, sm: 1 }, px: 3, mb: .5, borderRadius: '14px', fontSize: 15, fontWeight: 500, color: WA.meta, justifyContent: 'flex-start', gap: 3, minHeight: 42 }}>
+              <ArchiveOutlinedIcon sx={{ fontSize: 21, color: WA.meta }} />Diarsipkan
+              {archivedUnreadChats > 0 && <Box component="span" sx={{ ml: 'auto', color: WA.greenDark }}>{archivedUnreadChats}</Box>}
+            </Button>}
+          {contactsError && contacts && <Alert severity="warning" sx={{ py: 0 }} action={<Button size="small" onClick={() => void refetchContacts()}>Coba lagi</Button>}>Daftar chat belum terbarui. Menampilkan data terakhir.</Alert>}
+          {contacts && !syncingList && !contactsPaused && <ChatRefresh agentId={agentId} />}
+          {browserOnline && contacts && contactsPaused && <Typography role="status" sx={{ px: 2, py: .5, fontSize: 13, color: WA.meta }}>Menunggu koneksi internet…</Typography>}
           <Box
+            aria-busy={loadingList}
             ref={contactListRef}
-            onScroll={handleContactListScroll}
+            data-inbox-chat-list
+            onScroll={event => {
+              const el = event.currentTarget;
+              if (!searchingMessages && contactPage.has_more && !contactsError && el.scrollHeight - el.scrollTop - el.clientHeight < 480) expandContacts();
+            }}
             sx={{
-              flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain',
+              flex: 1, px: { xs: .5, sm: 1 }, pb: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain',
               scrollbarWidth: 'thin', scrollbarColor: `${WA.border} transparent`,
               '&::-webkit-scrollbar': { width: 6 },
               '&::-webkit-scrollbar-thumb': { bgcolor: WA.border, borderRadius: 3 },
               '&::-webkit-scrollbar-track': { bgcolor: 'transparent' },
             }}
           >
-            {contactsError && !contacts ? (
+            {searchingMessages ? <InboxSearchResults agentId={agentId} kind={searchKind} query={search} date={searchDate || undefined} archived={archivedView}
+              contacts={contacts} onOpen={openSearchHit} formatDate={time => fmtDayChip(time) + ' · ' + fmtTime(time)} />
+            : loadingList ? <ChatListLoading syncing={syncingList} paused={contactsPaused} /> : contactsError && !contacts ? (
               <Stack spacing={1} sx={{ alignItems: 'center', px: 2, py: 3, textAlign: 'center' }}>
                 <Typography sx={{ color: WA.meta, fontSize: 13.5 }}>
                   Inbox belum dapat dimuat. Tampilan tetap aktif dan bisa dicoba kembali.
@@ -4193,8 +4601,11 @@ export default function InboxPanel({
                 <Typography sx={{ color: WA.meta, fontSize: 13.5 }}>Penugasan chat belum dapat dimuat.</Typography>
                 <Button size="small" variant="outlined" onClick={() => void workQuery.refetch()}>Coba lagi</Button>
               </Stack>
+            ) : filteredContacts.length === 0 && contactPage.has_more && !contactsError ? (
+              <ChatListLoading syncing={syncingList} paused={contactsPaused} />
             ) : filteredContacts.length === 0 ? (
               <Stack role="status" spacing={1} sx={{ p: 3, alignItems: 'center', textAlign: 'center', overflowWrap: 'anywhere' }}>
+                <WorkspaceIllustration kind={hasAdditionalFilters ? 'search' : 'people'} size={132} />
                 <Typography sx={{ color: WA.meta, fontSize: 14 }}>
                   {archivedView && !hasAdditionalFilters
                     ? 'Belum ada chat yang diarsipkan.'
@@ -4206,29 +4617,33 @@ export default function InboxPanel({
                         ? 'Belum ada chat dengan status penanganan ini.'
                         : 'Belum ada percakapan.'}
                 </Typography>
-                {hasAdditionalFilters ? (
+                {debouncedSearch.trim() && <Button onClick={() => setNewChat('chat')} sx={{ color: WA.greenDark }}>Chat baru</Button>}
+                {hasAdditionalFilters && (
                   <Button size="small" variant="outlined" onClick={() => {
                     setSearch('');
                     setInboxFilter('all');
                     setLabelFilter('');
                   }}>
-                    Hapus filter tambahan
+                    Hapus filter
                   </Button>
-                ) : workFilter === 'mine' && (
-                  <Typography sx={{ color: WA.meta, fontSize: 12.5 }}>
-                    Untuk chat hasil transfer, pilih nomor WhatsApp asal chat di atas.
-                  </Typography>
                 )}
               </Stack>
             ) : virtualContacts ? (
               <VirtualContactList
+                typing={typing}
                 contacts={filteredContacts}
+                hidePreview={inboxPrivacy.privacy.previews}
+                drafts={drafts}
+                favorites={favorites}
+                onFavorite={toggleFavorite}
                 parentRef={contactListRef}
-                selectedSender={sender}
+                selectedSender={chatVisible ? sender : ''}
                 onSelect={selectContact}
                 onLabels={openLabelsFor}
                 onDelete={canManageInbox ? deleteConversation : undefined}
                 onArchive={canManageInbox ? handleArchiveContact : undefined}
+                onPin={canManageInbox && whatsappConnected ? handlePinContact : undefined}
+                onRead={canManageInbox && whatsappConnected && !savingRead ? handleReadContact : undefined}
                 deletingSender={deletingSender}
                 leavingSenders={leavingArchiveSenders}
                 agentId={agentId}
@@ -4237,15 +4652,22 @@ export default function InboxPanel({
               />
             ) : (
               <>
-                {visibleContacts.map((ct) => (
+                {filteredContacts.map((ct) => (
                   <ContactRow
+                    typing={typing}
                     key={ct.sender}
                     ct={ct}
-                    selected={ct.sender === sender && (!isMobile || mobileShowChat)}
+                    hidePreview={inboxPrivacy.privacy.previews}
+                    favorite={favorites.has(ct.sender)}
+                    onFavorite={toggleFavorite}
+                    draft={ct.sender === sender && chatVisible ? undefined : drafts.get(ct.sender)}
+                    selected={ct.sender === sender}
                     onSelect={selectContact}
                     onLabels={openLabelsFor}
                     onDelete={canManageInbox ? deleteConversation : undefined}
                     onArchive={canManageInbox ? handleArchiveContact : undefined}
+                    onPin={canManageInbox && whatsappConnected ? handlePinContact : undefined}
+                    onRead={canManageInbox && whatsappConnected && !savingRead ? handleReadContact : undefined}
                     leaving={leavingArchiveSenders.has(ct.sender)}
                     deleting={deletingSender === ct.sender}
                     agentId={agentId}
@@ -4253,21 +4675,12 @@ export default function InboxPanel({
                     aiEnabled={aiEnabled}
                   />
                 ))}
-                {visibleContacts.length < filteredContacts.length && (
-                  <Typography
-                    sx={{
-                      py: 1,
-                      textAlign: 'center',
-                      color: WA.meta,
-                      fontSize: 11.5,
-                      borderBottom: `1px solid ${WA.border}`,
-                    }}
-                  >
-                    Scroll ke bawah untuk memuat chat berikutnya
-                  </Typography>
-                )}
               </>
             )}
+            {!searchingMessages && contactPage.has_more && !needDirectory && <Button fullWidth disabled={contactsFetching}
+              onClick={() => expandContacts()} sx={{ color: WA.greenDark, textTransform: 'none' }}>
+              {contactsFetching ? 'Memuat chat…' : 'Muat chat lainnya'}
+            </Button>}
           </Box>
         </Box>
       )}
@@ -4283,62 +4696,42 @@ export default function InboxPanel({
             display: 'flex',
             flexDirection: 'column',
             position: 'relative',
-            bgcolor: WA.chatBg,
-            backgroundImage: 'none',
+            bgcolor: sender ? WA.chatBg : WA.panelAlt,
+            ...(anchor && !selection && {
+              [`& [data-local-message-id="${anchor}"]`]: {
+                bgcolor: alpha(WA.green, .12), boxShadow: `inset 3px 0 ${WA.green}`,
+              },
+            }),
+            isolation: 'isolate',
+            '&::before': sender ? {
+              content: '""', position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: -1,
+              backgroundImage: `url("${chatPattern}")`, backgroundSize: '226px auto',
+              opacity: theme.palette.mode === 'dark' ? .065 : .14,
+              filter: theme.palette.mode === 'dark' ? 'grayscale(1)' : 'none',
+            } : undefined,
           }}
         >
           {!sender ? (
-            <Box
-              sx={{
-                flex: 1,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                bgcolor: WA.chatBg,
-                px: 3,
-                textAlign: 'center',
-              }}
-            >
-              <Box
-                sx={{
-                  width: 64,
-                  height: 64,
-                  borderRadius: '8px',
-                  bgcolor: alpha(WA.green, 0.12),
-                  border: '1px solid',
-                  borderColor: alpha(WA.green, 0.22),
-                  display: 'grid',
-                  placeItems: 'center',
-                  mb: 2,
-                }}
-              >
-                <SmartToyIcon sx={{ fontSize: 32, color: WA.greenDark }} />
-              </Box>
-              <Typography sx={{ fontWeight: 600, fontSize: 24, letterSpacing: '-0.01em', color: WA.text, mb: 1 }}>
-                ChatLoop Inbox
-              </Typography>
-              <Typography sx={{ maxWidth: 420, color: WA.meta, fontSize: 14, lineHeight: 1.6 }}>
-                Pilih percakapan di kiri untuk membalas pelanggan. Chat AI, CS, dan pelanggan digabung dalam satu thread.
-              </Typography>
-            </Box>
+            <InboxWelcome onNewChat={() => setNewChat('chat')} onSearch={() => searchInput.current?.focus()} />
           ) : (
             <>
               {/* Header — area nama/avatar bisa dibuka untuk info kontak */}
               <Stack
                 direction="row"
                 sx={{
-                  px: { xs: 1.5, sm: 2 },
+                  px: { xs: .75, sm: 2 },
                   alignItems: 'center',
-                  gap: 0.75,
+                  gap: { xs: .25, sm: .75 },
                   bgcolor: WA.panelHeader,
                   borderBottom: `1px solid ${WA.border}`,
-                  minHeight: 56,
+                  minHeight: { xs: 58, sm: 62 },
                   flexShrink: 0,
+                  '& > .MuiIconButton-root': { width: 38, height: 38, color: WA.text, borderRadius: '50%' },
+                  '@media (max-width: 359px)': { gap: 0, px: .25, '& > .MuiIconButton-root': { width: 34, height: 36 } },
                 }}
               >
                 {isMobile && (
-                  <IconButton size="small" onClick={() => setMobileShowChat(false)} aria-label="Kembali">
+                  <IconButton size="small" onClick={closeChat} aria-label="Kembali">
                     <ArrowBackIcon />
                   </IconButton>
                 )}
@@ -4366,121 +4759,154 @@ export default function InboxPanel({
                   }}
                 >
                   <Avatar
-                    src={profilePictureURL(agentId, sender, convo?.media_token || '')}
+                    src={profilePictureURL(agentId, sender, convo?.media_token || '', photoVersion)}
                     sx={{
-                      width: 36,
-                      height: 36,
-                      fontSize: 15,
+                      width: 40,
+                      height: 40,
+                      fontSize: 16,
                       fontWeight: 600,
-                      bgcolor: avatarColor(sender),
-                      color: '#fff',
+                      bgcolor: theme => alpha(avatarColor(sender), theme.palette.mode === 'dark' ? 0.2 : 0.25),
+                      color: theme => theme.palette.mode === 'dark' ? avatarColor(sender) : '#345464',
                       flexShrink: 0,
+                      '@media (max-width: 389px)': { width: 34, height: 34 },
                     }}
                   >
-                    {senderIsGroup ? <GroupsOutlinedIcon /> : selectedInitial || <PersonOutlineOutlinedIcon />}
+                    {senderIsGroup ? <GroupsOutlinedIcon /> : selectedInitial || <PersonIcon />}
                   </Avatar>
                   <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography noWrap sx={{ fontWeight: 600, fontSize: 15, color: WA.text, lineHeight: 1.3 }}>
-                      {selectedName || (senderIsGroup ? 'Grup WhatsApp' : `+${sender}`)}
+                    <Typography noWrap sx={{ fontWeight: 600, fontSize: 16, color: WA.text, lineHeight: 1.4 }}>
+                      {selectedName || (senderIsGroup ? 'Grup WhatsApp' : selectedContact ? displayNumber(sender) : `+${sender}`)}
                     </Typography>
-                    <Typography noWrap sx={{ fontSize: 12, color: WA.meta, lineHeight: 1.3 }}>
-                      {headerSubtitle}
+                    <Typography data-chat-subtitle noWrap aria-live="polite"
+                      sx={{ fontSize: 12.5, color: customerTyping ? WA.greenDark : WA.meta, lineHeight: 1.4,
+                        ...(presence && !customerTyping && { whiteSpace: 'normal', textWrap: 'pretty',
+                          '@media (max-width: 420px)': { fontSize: 12, lineHeight: 1.25 } }) }}>
+                      {sourceAd && headerSubtitle === '+' + sender ? <>
+                        <Box component="span" sx={{ fontWeight: 600, color: WA.greenDark, '@media (max-width: 349px)': { fontSize: 11 } }}>{adPlatform(sourceAd)}</Box>
+                        <Box component="span" sx={{ '@media (max-width: 450px)': { display: 'none' } }}> · {headerSubtitle}</Box>
+                      </> : headerSubtitle}
                     </Typography>
                   </Box>
                 </Box>
-                {isMobile && <InboxPrivacySettings privacy={inboxPrivacy.privacy} toggle={inboxPrivacy.toggle} />}
-                <Tooltip
-                  title={historySyncUnavailable
-                    ? 'WhatsApp harus online sebelum riwayat dapat disinkronkan'
-                    : senderIsGroup
-                      ? 'Sinkronkan hingga 100 pesan grup terbaru dari HP'
-                      : 'Sinkronkan riwayat lengkap dari HP (semua pesan yang tersedia, bukan cuma 50)'}
-                >
-                  <span>
-                    <IconButton
-                      size="small"
-                      onClick={() => { void startHistorySync(); }}
-                      disabled={historySyncUnavailable || requestHistorySync.isPending || historySyncQ.data?.state === 'syncing'}
-                      aria-label={senderIsGroup ? 'Sinkronkan pesan grup terbaru' : 'Sinkronkan riwayat lengkap'}
-                      sx={{ color: WA.meta }}
-                    >
-                      {requestHistorySync.isPending || (historySyncQ.data?.state === 'syncing' && historySyncQ.data.sender === sender)
-                        ? <CircularProgress size={18} sx={{ color: WA.green }} />
-                        : <SyncIcon fontSize="small" />}
-                    </IconButton>
-                  </span>
-                </Tooltip>
-                <Tooltip title="Pesan tersemat">
-                  <IconButton
-                    size="small"
-                    aria-label="Pesan tersemat"
-                    onClick={() => setPinnedDialogKey(`${agentId}:${sender}`)}
-                    sx={{ color: WA.meta }}
-                  >
-                    <PushPinOutlinedIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-                <Tooltip title="Label">
-                  <IconButton size="small" onClick={() => setLabelsTarget({ sender, name: selectedName || `+${sender}` })} aria-label="Label chat" sx={{ color: WA.meta }}>
-                    <LabelOutlinedIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-                <Tooltip title="Info kontak">
-                  <IconButton size="small" onClick={() => setContactSidePanel('details')} aria-label="Info kontak" sx={{ color: WA.meta }}>
-                    <InfoOutlinedIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-                <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', flexShrink: 0 }}>
-                {senderIsReadOnly ? <Chip size="small" label="Hanya baca" sx={{ height: 24, fontSize: 11 }} /> : senderIsGroup ? (
-                  <Chip
-                    size="small"
-                    icon={<GroupsOutlinedIcon sx={{ fontSize: '15px !important' }} />}
-                    label="Grup · balasan manual"
-                    sx={{ height: 24, fontSize: 11, fontWeight: 600, bgcolor: alpha(WA.green, 0.1), color: WA.greenDark }}
-                  />
-                ) : convo?.internal_notification_recipient ? (
-                  <Chip size="small" label="Nomor internal CS" sx={{ height: 24, fontSize: 11 }} />
-                ) : convo?.needs_human ? (
-                  <Button
-                    size="small"
-                    variant="contained"
-                    startIcon={<TaskAltIcon />}
-                    onClick={() => resumeBot.mutate(sender)}
-                    disabled={resumeBot.isPending}
-                    sx={{ bgcolor: WA.green, '&:hover': { bgcolor: WA.greenDark }, textTransform: 'none', boxShadow: 'none' }}
-                  >
-                    Kembalikan ke AI
-                  </Button>
-                ) : workPausesAI ? (
-                  <Chip size="small" label="Ditangani CS" sx={{ height: 24, fontSize: 11 }} />
-                ) : aiEnabled && convo?.manual_pause_until ? (
-                  <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                    <Chip
-                      size="small"
-                      label={`AI off · ${fmtTime(convo.manual_pause_until)}`}
-                      sx={{ height: 24, fontSize: 11, bgcolor: alpha('#53bdeb', 0.12) }}
-                    />
-                    <Button size="small" onClick={() => resumeBot.mutate(sender)} disabled={resumeBot.isPending} sx={{ textTransform: 'none' }}>
-                      Aktifkan AI
-                    </Button>
-                  </Stack>
-                ) : (
-                  <Chip
-                    size="small"
-                    label={aiEnabled ? 'AI aktif' : 'AI nonaktif'}
-                    sx={{
-                      height: 24,
-                      fontSize: 11,
-                      fontWeight: 600,
-                      bgcolor: aiEnabled ? alpha(WA.green, 0.12) : alpha('#000', 0.06),
-                      color: aiEnabled ? WA.greenDark : WA.meta,
-                    }}
-                  />
+                {canWork && !convo?.internal_notification_recipient && (
+                  <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', gap: .75, flexShrink: 0 }}>
+                    {convo?.needs_human ? (
+                      <Button size="small" onClick={() => resumeBot.mutate(sender)} disabled={resumeBot.isPending}
+                        sx={{ color: WA.greenDark }}>Kembalikan ke AI</Button>
+                    ) : workPausesAI ? (
+                      <Typography sx={{ fontSize: 12.5, color: WA.meta }}>Ditangani CS</Typography>
+                    ) : aiEnabled && convo?.manual_pause_until ? (
+                      <Button size="small" onClick={() => resumeBot.mutate(sender)} disabled={resumeBot.isPending}
+                        sx={{ color: WA.greenDark }}>Aktifkan AI</Button>
+                    ) : aiEnabled && (
+                      <Typography sx={{ fontSize: 12.5, color: WA.greenDark, fontWeight: 500, mr: .5 }}>AI aktif</Typography>
+                    )}
+                  </Box>
                 )}
-                </Box>
+                <Tooltip title="Cari di chat">
+                  <IconButton aria-label="Cari di chat" aria-pressed={panelTab === 'search'}
+                    onClick={() => setContactSidePanel(panelTab === 'search' ? null : 'search')}>
+                    <SearchIcon />
+                  </IconButton>
+                </Tooltip>
+                <IconButton aria-label="Menu chat" aria-haspopup="menu" aria-expanded={Boolean(chatMenu)}
+                  onClick={event => setChatMenu(event.currentTarget)}><MoreVertRoundedIcon /></IconButton>
+                <Menu anchorEl={chatMenu} open={Boolean(chatMenu)} onClose={() => setChatMenu(null)}
+                  transformOrigin={{ vertical: 'top', horizontal: 'right' }} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                  slotProps={{ paper: { sx: { width: 256, bgcolor: WA.panel, borderRadius: '16px', p: .75,
+                    '& .MuiMenuItem-root': { borderRadius: '10px', minHeight: 42 } } } }}>
+                  <MenuItem onClick={() => { setChatMenu(null); setContactSidePanel('details'); }}>
+                    <ListItemIcon><InfoOutlinedIcon fontSize="small" /></ListItemIcon>{senderIsGroup ? 'Info grup' : 'Info kontak'}
+                  </MenuItem>
+                  {canWork && !workQuery.isError && !selectedWork?.assigned_user_id &&
+                    <MenuItem disabled={!workQuery.data || changeWork.isPending} onClick={() => handleWork('claim')}>
+                      <ListItemIcon><SupportAgentOutlinedIcon fontSize="small" /></ListItemIcon>
+                      {selectedWork?.status === 'resolved' ? 'Buka kembali' : 'Ambil chat'}
+                    </MenuItem>}
+                  {canWork && !workQuery.isError && selectedWork?.status === 'open' && (!ownedByOtherCS || workQuery.data?.can_manage) &&
+                    <MenuItem disabled={changeWork.isPending} onClick={() => handleWork('resolve')}>
+                      <ListItemIcon><DoneAllIcon fontSize="small" /></ListItemIcon>Tandai selesai
+                    </MenuItem>}
+                  {canWork && workQuery.isError &&
+                    <MenuItem onClick={() => { setChatMenu(null); void workQuery.refetch(); }}>Muat ulang status CS</MenuItem>}
+                  {canWork &&
+                    <MenuItem onClick={() => { setChatMenu(null); setBriefOpen(!briefOpen); }}>
+                      <ListItemIcon><SubjectRoundedIcon fontSize="small" /></ListItemIcon>{briefOpen ? 'Tutup ringkasan' : 'Ringkasan chat'}
+                    </MenuItem>}
+                  {directChat && <MenuItem onClick={() => {
+                    setChatMenu(null);
+                    if (openSchedule.current && !replyTo && !sendUnavailable && !ownedByOtherCS) openSchedule.current();
+                    else setChatTool({ sender, kind: 'schedule' });
+                  }}>
+                    <ListItemIcon><ScheduleRounded fontSize="small" /></ListItemIcon>Kirim nanti
+                  </MenuItem>}
+                  {manage && (directChat || (senderIsGroup && group?.admin === true)) && <MenuItem disabled={!!sendUnavailable}
+                    onClick={() => { setChatMenu(null); setChatTool({ sender, kind: 'expiry' }); }}>
+                    <ListItemIcon><TimerOutlined fontSize="small" /></ListItemIcon>Pesan sementara
+                  </MenuItem>}
+                  {manage && senderIsGroup && !group?.left && group?.admin === true && <MenuItem disabled={!whatsappConnected}
+                    onClick={() => { setChatMenu(null); setChatTool({ sender, kind: 'group' }); }}>
+                    <ListItemIcon><GroupsOutlined fontSize="small" /></ListItemIcon>Kelola grup
+                  </MenuItem>}
+                  {manage && senderIsGroup && !group?.left && <MenuItem disabled={!whatsappConnected || !group}
+                    onClick={() => { setChatMenu(null); setLeaveTarget(sender); }} sx={{ color: 'error.main' }}>
+                    <ListItemIcon><ExitGroupIcon color="error" fontSize="small" /></ListItemIcon>Keluar dari grup
+                  </MenuItem>}
+                  <MenuItem onClick={() => { setChatMenu(null); setContactSidePanel('media'); }}>
+                    <ListItemIcon><CollectionsOutlinedIcon fontSize="small" /></ListItemIcon>Media, tautan, dan dokumen
+                  </MenuItem>
+                  <MenuItem onClick={() => { setChatMenu(null); setPinnedDialogKey(`${agentId}:${sender}`); }}>
+                    <ListItemIcon><PushPinOutlinedIcon fontSize="small" /></ListItemIcon>Pesan tersemat
+                  </MenuItem>
+                  <MenuItem disabled={!convo?.data.length} onClick={() => { setChatMenu(null); setContactSidePanel(null); setPicked(new Map()); }}>
+                    <ListItemIcon><CheckBoxOutlinedIcon fontSize="small" /></ListItemIcon>Pilih pesan
+                  </MenuItem>
+                  <MenuItem aria-label="Label chat" onClick={() => { setChatMenu(null); setLabelsTarget({ sender, name: selectedName || `+${sender}` }); }}>
+                    <ListItemIcon><LabelOutlinedIcon fontSize="small" /></ListItemIcon>Label chat
+                  </MenuItem>
+                  <MenuItem onClick={() => { setChatMenu(null); toggleFavorite(sender); }}>
+                    <ListItemIcon>{favorites.has(sender) ? <FavoriteIcon fontSize="small" /> : <FavoriteBorderIcon fontSize="small" />}</ListItemIcon>
+                    {favorites.has(sender) ? 'Hapus dari favorit' : 'Tambah ke favorit'}
+                  </MenuItem>
+                  {canManageInbox && selectedContact?.last_at && !selectedContact.read_only &&
+                    <MenuItem disabled={!whatsappConnected || savingRead} onClick={() => { setChatMenu(null); handleReadContact(selectedContact); }}>
+                      <ListItemIcon>{selectedContact.unread_count ? <ReadIcon fontSize="small" /> : <UnreadIcon fontSize="small" />}</ListItemIcon>
+                      {selectedContact.unread_count ? 'Tandai sudah dibaca' : 'Tandai belum dibaca'}
+                    </MenuItem>}
+                  {canManageInbox && selectedContact && !selectedContact.archived && !selectedContact.read_only &&
+                    <MenuItem disabled={!whatsappConnected || savingPin} onClick={() => { setChatMenu(null); handlePinContact(sender, !selectedContact.pinned); }}>
+                      <ListItemIcon><PushPinOutlinedIcon fontSize="small" /></ListItemIcon>
+                      {selectedContact.pinned ? 'Lepas sematan chat' : 'Sematkan chat'}
+                    </MenuItem>}
+                  {canManageInbox && selectedContact && <MenuItem onClick={() => { setChatMenu(null); handleArchiveContact(sender, !selectedContact.archived); }}>
+                    <ListItemIcon>{selectedContact.archived ? <UnarchiveOutlinedIcon fontSize="small" /> : <ArchiveOutlinedIcon fontSize="small" />}</ListItemIcon>
+                    {selectedContact.archived ? 'Keluarkan dari arsip' : 'Arsipkan chat'}
+                  </MenuItem>}
+                  <MenuItem disabled={historySyncUnavailable || requestHistorySync.isPending || historySyncQ.data?.state === 'syncing'}
+                    onClick={() => { setChatMenu(null); void startHistorySync(); }}>
+                    <ListItemIcon><SyncIcon fontSize="small" /></ListItemIcon>
+                    {senderIsGroup ? 'Sinkronkan pesan grup terbaru' : 'Sinkronkan riwayat dari HP'}
+                  </MenuItem>
+                  {isMobile && canWork && !convo?.internal_notification_recipient && (convo?.needs_human || (!workPausesAI && aiEnabled && convo?.manual_pause_until)) &&
+                    <MenuItem disabled={resumeBot.isPending} onClick={() => { setChatMenu(null); resumeBot.mutate(sender); }}>
+                      <ListItemIcon><SmartToyIcon fontSize="small" /></ListItemIcon>{convo.needs_human ? 'Kembalikan ke AI' : 'Aktifkan AI'}
+                    </MenuItem>}
+                  {peer && !peer.saved && !blocked && !selectedContact?.name && (
+                    <MenuItem onClick={openContactForm}>
+                      <ListItemIcon><PersonAddIcon fontSize="small" /></ListItemIcon>Tambah kontak
+                    </MenuItem>
+                  )}
+                  {peer && canManageInbox && (
+                    <MenuItem onClick={changeBlock} disabled={!changeBlock} sx={{ color: blocked ? WA.greenDark : 'error.main' }}>
+                      <ListItemIcon sx={{ color: 'inherit' }}><BlockIcon fontSize="small" /></ListItemIcon>
+                      {blocked ? 'Buka blokir' : 'Blokir nomor'}
+                    </MenuItem>
+                  )}
+                  <MenuItem onClick={closeChat}><ListItemIcon><CloseIcon fontSize="small" /></ListItemIcon>Tutup chat</MenuItem>
+                </Menu>
               </Stack>
 
-              {!showList && <WhatsAppConnectionNotice status={waStatus} />}
+              {!showList && <WhatsAppConnectionNotice status={waStatus} retry={() => { void statusQuery.refetch(); }} />}
               {!senderIsGroup && convo?.internal_notification_recipient && (
                 <Alert severity="info" sx={{ borderRadius: 0, py: 0.5, '& .MuiAlert-message': { minWidth: 0 } }}>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>Nomor penerima notifikasi CS</Typography>
@@ -4502,16 +4928,12 @@ export default function InboxPanel({
                 syncStatus={syncStatusForChat}
                 canNavigate={(messageID) => replyIndex.has(messageID)}
                 onNavigate={handleNavigateReply}
-                renderMedia={(message, token) => message.media_downloadable
-                  ? <MediaView agentId={agentId} m={message} token={token} />
-                  : <MissingMediaNotice m={message} />}
+                renderMedia={(message, token) => <InboxAttachment agentId={agentId} m={message} token={token} />}
               />
-              {!senderIsGroup && !senderIsReadOnly && <ConversationWorkBar key={`${agentId}:${sender}`} agentId={agentId} agentName={agentName} sender={sender} row={selectedWork} data={workQuery.data} loading={workQuery.isPending} error={workQuery.isError} onReload={() => { void workQuery.refetch(); }} />}
-
               {/* Satu area status di bawah header — jangan tumpuk banner penuh. */}
               <Collapse
                 in={Boolean(
-                  syncStatusForChat
+                  syncStatusForChat && (syncTarget || !showList)
                   && (syncStatusForChat.state === 'syncing'
                     || syncStatusForChat.state === 'failed'
                     || syncStatusForChat.state === 'completed'),
@@ -4520,13 +4942,15 @@ export default function InboxPanel({
               >
                 <HistorySyncNotice
                   status={syncStatusForChat}
+                  retry={syncTarget === sender && !historySyncUnavailable && !requestHistorySync.isPending ? () => void startHistorySync() : undefined}
                 />
               </Collapse>
 
 
-              {!senderIsGroup && !senderIsReadOnly && secondaryReady && (
+              {canWork && briefOpen && secondaryReady && (
                 <ConversationBriefBar
                   key={`brief:${agentId}:${sender}`}
+                  onClose={() => setBriefOpen(false)}
                   brief={briefQ.data}
                   work={selectedWork}
                   onReload={() => { void briefQ.refetch(); }}
@@ -4552,6 +4976,8 @@ export default function InboxPanel({
                 />
               )}
 
+              {convoError && convo && <Alert severity="warning" sx={{ py: 0 }} action={<Button size="small" onClick={() => void refetchConversation()}>Coba lagi</Button>}>Riwayat belum terbarui. Menampilkan pesan tersimpan.</Alert>}
+              {historySyncQ.isError && <Alert severity="warning" sx={{ py: 0 }} action={<Button size="small" onClick={() => void historySyncQ.refetch()}>Coba lagi</Button>}>Status sinkronisasi terakhir belum dapat diperiksa.</Alert>}
               {convoLoading && !convo ? (
                 <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', minHeight: 0 }}>
                   <Stack spacing={1} sx={{ alignItems: 'center' }}>
@@ -4571,15 +4997,10 @@ export default function InboxPanel({
                   </Stack>
                 </Box>
               ) : senderIsGroup && (convo?.data.length || 0) === 0 ? (
-                <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', minHeight: 0, px: 3 }}>
-                  <Stack spacing={1.25} sx={{ alignItems: 'center', textAlign: 'center', maxWidth: 390 }}>
-                    <GroupsOutlinedIcon sx={{ fontSize: 42, color: alpha(WA.greenDark, 0.72) }} />
-                    <Typography sx={{ fontSize: 15, fontWeight: 700, color: WA.text }}>
-                      Belum ada pesan grup yang tersimpan
-                    </Typography>
-                    <Typography sx={{ fontSize: 13, color: WA.meta, lineHeight: 1.5 }}>
-                      Nama grup sudah tersedia dari daftar WhatsApp. Ambil pesan terbaru dari HP; setelah itu pesan baru akan masuk otomatis.
-                    </Typography>
+                <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', py: 2 }}>
+                  <Stack spacing={1} sx={{ my: 'auto', alignItems: 'center', textAlign: 'center', flexShrink: 0 }}>
+                    {groupIntro && <GroupIntroCard key={sender} {...groupIntro} />}
+                    <Typography sx={{ fontSize: 13, color: WA.meta }}>Belum ada pesan grup yang tersimpan</Typography>
                     <Button
                       size="small"
                       variant="contained"
@@ -4595,7 +5016,10 @@ export default function InboxPanel({
                   </Stack>
                 </Box>
               ) : (
+                <MessageTools.Provider value={messageTools}>
                 <MessageThread
+                  groupIntro={groupIntro}
+                  selecting={!!selection}
                   messages={convo?.data || []}
                   agentId={agentId}
                   mediaToken={convo?.media_token || ''}
@@ -4611,11 +5035,27 @@ export default function InboxPanel({
                   onScrollPosition={handleChatScroll}
                   onUserScrollStart={handleUserScrollStart}
                   hasOlder={Boolean(convo?.has_more)}
+                  onLoadOlder={loadOlderMessages}
                   loadingOlder={loadOlderConversation.isPending}
                   revealMessageRef={revealMessageRef}
                 />
+                </MessageTools.Provider>
               )}
 
+              {anchor && <Stack direction="row" sx={{ bgcolor: WA.panel, px: 1.75, py: .5, alignItems: 'center', gap: 1, borderTop: '1px solid', borderColor: WA.border }}>
+                <Typography sx={{ color: WA.meta, flex: 1, fontSize: 13 }}>
+                  {convoError ? 'Pesan tidak tersedia' : convo?.has_newer ? 'Ada pesan lebih baru' : 'Hasil pencarian'}
+                </Typography>
+                <Button startIcon={<KeyboardDoubleArrowDownIcon />} onClick={resetHistoryWindow}
+                  sx={{ color: WA.greenDark, fontSize: 13, borderRadius: '22px' }}>Ke pesan terbaru</Button>
+              </Stack>}
+              {!anchor && showLatest && <Box sx={{ position: 'relative', flexShrink: 0, zIndex: 2 }}>
+                <IconButton aria-label="Ke pesan terbaru" onClick={jumpToLatest}
+                  sx={{ position: 'absolute', right: 18, bottom: 12, width: 42, height: 42, borderRadius: '50% !important',
+                    bgcolor: WA.panel, color: WA.meta, boxShadow: '0 2px 6px #0003', '&:hover': { bgcolor: WA.listHover } }}>
+                  <KeyboardDoubleArrowDownIcon />
+                </IconButton>
+              </Box>}
               {convo?.needs_human && <Box sx={{ px: 2, py: 1.25, bgcolor: alpha('#ed6c02', 0.1), borderTop: `1px solid ${WA.border}`, color: WA.text }}>
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
                   <Box><Typography sx={{ fontSize: 13, fontWeight: 700 }}>{convo.handoff?.status === 'handling' ? 'Sedang ditangani CS' : 'Menunggu penanganan CS'}</Typography><Typography sx={{ fontSize: 12 }}>AI dijeda sampai percakapan dikembalikan oleh CS.</Typography></Box>
@@ -4624,13 +5064,34 @@ export default function InboxPanel({
                 {convo.handoff?.summary && <Box component="details" sx={{ mt: .75 }}><Typography component="summary" sx={{ fontSize: 12, cursor: 'pointer' }}>Lihat ringkasan pengalihan</Typography><Typography sx={{ fontSize: 12, whiteSpace: 'pre-wrap', mt: .75 }}>{convo.handoff.summary}</Typography></Box>}
               </Box>}
 
-              {ownedByOtherCS && <Typography variant="body2" sx={{ px: 2, py: 1, bgcolor: alpha('#ed6c02', 0.1) }}>Percakapan ditangani {selectedWork?.assigned_name || 'CS lain'}. Transfer penugasan sebelum membalas.</Typography>}
-              {selectedContact?.read_only || sender === '0' ? <Typography sx={{ px: 2, py: 2, bgcolor: WA.panelHeader, color: WA.meta, fontSize: 13 }}>Chat layanan WhatsApp hanya dapat dibaca.</Typography> : <Box component="fieldset" disabled={ownedByOtherCS} sx={{ m: 0, p: 0, border: 0, minWidth: 0, opacity: ownedByOtherCS ? 0.6 : 1 }}>
+              {ownedByOtherCS && <Typography variant="body2" sx={{ px: 2, py: 1, bgcolor: alpha('#ed6c02', 0.1) }}>Percakapan ditangani {selectedWork?.assigned_name || 'CS lain'}.</Typography>}
+              {selection && <MessageSelectionBar selected={selection} stars={stars} saving={savingStars} onMark={markStars}
+                agentId={agentId} token={convo?.media_token || ''} files={downloadSelection}
+                onDownload={failed => setPicked(failed.length ? new Map([...selection].filter(([, item]) => failed.includes(item.id))) : null)}
+                onRelay={relaySelection.length ? () => setRelaying(relaySelection) : undefined}
+                onClose={() => setPicked(null)} onForward={() => setForwarding([...selection.values()])} />}
+              {!selection && conversationReady && !blocked && peer?.ask && !peer.saved && !selectedContact?.name &&
+                whatsappConnected && !convo?.internal_notification_recipient && !ignoredNumbers.has(sender) &&
+                <UnknownNumber add={openContactForm} block={changeBlock} ignore={() => ignoreNumbers([sender], true)} />}
+              <Box sx={{ display: selection ? 'none' : 'contents' }}>
+              {groupBlocked ? <Typography role="status" sx={{ p: 2, bgcolor: WA.panelHeader, color: WA.meta, textAlign: 'center', fontSize: 14 }}>{groupBlocked}</Typography> :
+              blocked ? <BlockedNotice unblock={changeBlock} /> : selectedContact?.read_only || senderIsReadOnly ? <Typography sx={{ px: 2, py: 2, bgcolor: WA.panelHeader, color: WA.meta, fontSize: 13 }}>Chat layanan WhatsApp hanya dapat dibaca.</Typography> : <Box component="fieldset" disabled={ownedByOtherCS} sx={{ m: 0, p: 0, border: 0, minWidth: 0, opacity: ownedByOtherCS ? 0.6 : 1 }}>
               <ChatComposer
+                canManageInbox={canManageInbox}
+                openSchedule={openSchedule}
+                canSchedule={directChat && !ownedByOtherCS}
+                allowAI={!!aiEnabled}
                 key={`${agentId}:${sender}`}
                 agentId={agentId}
                 sender={sender}
                 selectedName={selectedName}
+                drafts={drafts}
+                receipts={receipts}
+                mentionDrafts={mentionDrafts}
+                dismissedLinks={dismissedLinks}
+                recentStickers={recentStickers}
+                sendUnavailable={sendUnavailable}
+                onRetryConnection={() => { void statusQuery.refetch(); }}
                 replyTo={replyTo}
                 onClearReply={clearReply}
                 onSend={handleComposerSend}
@@ -4638,6 +5099,7 @@ export default function InboxPanel({
                 onInputNode={setComposerInputNode}
               />
               </Box>}
+              </Box>
             </>
           )}
         </Box>
@@ -4645,7 +5107,20 @@ export default function InboxPanel({
 
       {/* Panel sekunder on-demand. Saat ditutup subtree benar-benar di-unmount. */}
       {(() => {
-        const panel = (
+        const panel = panelTab === 'media' ? (
+          <MediaGallery key={agentId + ':' + sender} agentId={agentId} sender={sender}
+            revoked={revokedMessageIDSet} hidden={hiddenMessageIDs}
+            formatDate={time => fmtDayChip(time) + ' · ' + fmtTime(time)}
+            onClose={() => setContactSidePanel(null)}
+            onNavigate={id => openSearchHit(sender, id)} />
+        ) : panelTab === 'search' ? (
+          <ChatSearchPanel key={sender} agentId={agentId} sender={sender} onOpen={openSearchHit} stars={stars} messages={convo?.data || []}
+            before={convo?.next_before_at && convo.next_before_id && !anchor ? { before_at: convo.next_before_at, before_id: String(convo.next_before_id) } : undefined}
+            hasOlder={Boolean(convo?.has_more)} hasNewer={!!convo?.has_newer}
+            loading={loadOlderConversation.isPending} onLoadOlder={() => void loadOlderMessages()}
+            formatDate={time => fmtDayChip(time) + ' · ' + fmtTime(time)}
+            onClose={() => setContactSidePanel(null)} />
+        ) : (
           <>
         <Stack
           direction="row"
@@ -4659,7 +5134,8 @@ export default function InboxPanel({
             borderBottom: `1px solid ${WA.border}`,
           }}
         >
-          <Typography sx={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 600, color: WA.text }}>Detail kontak</Typography>
+          <Typography sx={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 600, color: WA.text }}>{senderIsGroup ? 'Info grup' : 'Detail kontak'}</Typography>
+          {isMobile && <InboxPrivacySettings privacy={inboxPrivacy.privacy} toggle={inboxPrivacy.toggle} onBlocked={showBlocklist} onCalls={showCalls} />}
           <IconButton
             size="small"
             onClick={() => setContactSidePanel(null)}
@@ -4674,19 +5150,19 @@ export default function InboxPanel({
           <>
             <Box data-inbox-private="contact" sx={{ bgcolor: WA.panel, pt: 3, pb: 2.5, px: 2, textAlign: 'center', borderBottom: `1px solid ${WA.border}` }}>
               <Avatar
-                src={profilePictureURL(agentId, sender, convo?.media_token || '')}
+                src={profilePictureURL(agentId, sender, convo?.media_token || '', photoVersion)}
                 sx={{
                   width: 120,
                   height: 120,
                   fontSize: 48,
                   fontWeight: 600,
-                  bgcolor: avatarColor(sender),
-                  color: '#fff',
+                  bgcolor: theme => alpha(avatarColor(sender), theme.palette.mode === 'dark' ? 0.2 : 0.25),
+                  color: theme => theme.palette.mode === 'dark' ? avatarColor(sender) : '#345464',
                   mx: 'auto',
                   mb: 1.5,
                 }}
               >
-                {senderIsGroup ? <GroupsOutlinedIcon sx={{ fontSize: 54 }} /> : selectedInitial || <PersonOutlineOutlinedIcon sx={{ fontSize: 54 }} />}
+                {senderIsGroup ? <GroupsOutlinedIcon sx={{ fontSize: 54 }} /> : selectedInitial || <PersonIcon sx={{ fontSize: 54 }} />}
               </Avatar>
               <Typography sx={{ fontWeight: 500, fontSize: 22, color: WA.text, lineHeight: 1.25 }}>
                 {selectedName || (senderIsGroup ? 'Grup WhatsApp' : `+${sender}`)}
@@ -4696,6 +5172,12 @@ export default function InboxPanel({
               </Typography>
             </Box>
 
+            <Button onClick={() => setContactSidePanel('media')} endIcon={<ChevronRightIcon />}
+              sx={{ mx: 1.5, mt: 1.5, px: 2, py: 1.5, minHeight: 52, justifyContent: 'space-between', color: WA.text, bgcolor: WA.panel,
+                textTransform: 'none', border: '1px solid', borderColor: WA.border, borderRadius: '8px', '&:hover': { bgcolor: WA.listHover } }}>
+              Media, tautan, dan dokumen
+            </Button>
+            {sourceAd && <Box sx={{ mx: 1.5, mt: 1.5 }}><AdSourceDetails ad={sourceAd} /></Box>}
             <Box sx={{ bgcolor: WA.panel, mx: 1.5, mt: 1.5, px: 2, py: 1.5, border: '1px solid', borderColor: WA.border, borderRadius: '8px' }}>
               <Typography sx={{ fontSize: 13, fontWeight: 600, color: WA.greenDark, mb: 1 }}>Tentang</Typography>
               <Stack spacing={1.25}>
@@ -4723,7 +5205,8 @@ export default function InboxPanel({
               </Stack>
             </Box>
 
-            {senderIsGroup && <GroupDetailsPanel key={`${agentId}:${sender}`} agentId={agentId} jid={sender} onChat={selectContact} />}
+            {directChat && <CustomerInfo key={sender} agentId={agentId} sender={sender} crmName={peer?.crm_name}
+              customer={customer} connected={whatsappConnected && !blocked} />}
             <Box sx={{ bgcolor: WA.panel, mx: 1.5, mt: 1.5, px: 2, py: 1.5, border: '1px solid', borderColor: WA.border, borderRadius: '8px' }}>
               <Typography sx={{ fontSize: 13, fontWeight: 600, color: WA.greenDark, mb: 1 }}>Label WhatsApp</Typography>
               {(selectedContact?.labels || []).length === 0 ? (
@@ -4750,7 +5233,7 @@ export default function InboxPanel({
                 Atur label
               </Button>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>
-                Sama persis dengan label di aplikasi WhatsApp. Centang untuk memasang, hilangkan centang untuk mencabut dari label.
+                Perubahan label terhubung ke WhatsApp.
               </Typography>
             </Box>
 
@@ -4760,7 +5243,7 @@ export default function InboxPanel({
                 <InfoRow
                   label="Asisten AI"
                   value={
-                    senderIsGroup ? 'Nonaktif di grup' : convo?.internal_notification_recipient ? 'Nonaktif untuk nomor notifikasi CS' : convo?.needs_human || workPausesAI ? 'Dijeda · menunggu penanganan CS' : aiEnabled && convo?.manual_pause_until
+                    convo?.internal_notification_recipient ? 'Nonaktif untuk nomor notifikasi CS' : convo?.needs_human || workPausesAI ? 'Dijeda · menunggu penanganan CS' : aiEnabled && convo?.manual_pause_until
                       ? `Off sampai ${fmtTime(convo.manual_pause_until)}`
                       : aiEnabled
                         ? 'Aktif'
@@ -4866,10 +5349,9 @@ export default function InboxPanel({
           <Box
             data-chatloop-role="inbox-desktop-side-panel"
             sx={{
-              width: { md: 320, lg: 340, xl: 360 },
-              position: { md: 'absolute', xl: 'relative' },
-              right: 0, top: 0, bottom: 0, zIndex: 12,
-              boxShadow: '-8px 0 24px rgba(0, 0, 0, 0.08)',
+              width: { md: 370, lg: 'clamp(340px, 27vw, 410px)' },
+              position: 'relative',
+              zIndex: 12,
               flexShrink: 0,
               display: 'flex',
               flexDirection: 'column',
@@ -4884,7 +5366,80 @@ export default function InboxPanel({
         ) : null;
       })()}
 
+      {relaying && sender && relaying.every(m => m.sender === sender) && <RelayDialog key={agentId + ':' + sender} agentId={agentId} sender={sender}
+        messages={relaying} contacts={contacts || []} unavailable={sendUnavailable}
+        close={sent => { setRelaying(null); if (sent) setPicked(null); }} />}
+      <Suspense fallback={<LoadingInboxTool />}>
+        {inviteCode && manage && <GroupInviteDialog key={preferenceScope + inviteCode} agentId={agentId}
+          code={inviteCode} close={() => setInviteCode('')} open={openNewChat} />}
+        {newChat === 'group' && canManageInbox && <GroupAdminDialog key={preferenceScope} scope={preferenceScope} group="" agentId={agentId}
+          close={() => setNewChat('chat')} onCreated={openNewChat} />}
+        {accountTool === 'profile' && canManageInbox && <WhatsAppAccount key={preferenceScope} agentId={agentId}
+          close={() => setAccountTool(undefined)} />}
+        {accountTool === 'channels' && canManageInbox && <WhatsAppChannels key={preferenceScope} agentId={agentId} close={() => setAccountTool(undefined)} />}
+        {accountTool === 'notifications' && <DesktopNotifications scope={preferenceScope} name={agentName} close={() => setAccountTool(undefined)} />}
+        {accountTool === 'calls' && <CallHistory key={preferenceScope} agentId={agentId} open={selectContact} close={() => setAccountTool(undefined)}
+          settings={showCalls && (() => { setAccountTool(undefined); showCalls(); })} />}
+        {leaveTarget && leaveTarget === sender && manage && <LeaveGroup key={preferenceScope + sender} agentId={agentId} group={sender}
+          name={selectedName || 'Grup WhatsApp'} close={() => setLeaveTarget('')} />}
+        {detail && detail.sender === sender && <MessageInfo key={preferenceScope + detail.id} agentId={agentId} message={detail} close={() => setDetail(undefined)} />}
+        {callsOpen && canManageInbox && <CallRulesDialog agentId={agentId} close={() => setCallsOpen(false)} />}
+        {chatTool?.sender === sender && chatTool.kind === 'group' && manage && <GroupAdminDialog key={preferenceScope + sender} scope={preferenceScope} agentId={agentId}
+          onPhotoUpdated={() => {
+            const version = Date.now();
+            setPhotoVersions(prev => ({ ...prev, [preferenceScope + ':' + sender]: version }));
+          }}
+          groupName={selectedName} shortcut={chatTool.shortcut} group={sender} close={() => setChatTool(null)} />}
+        {chatTool?.sender === sender && chatTool.kind === 'expiry' && manage && <ExpiryDialog agentId={agentId}
+          name={selectedName || sender} sender={sender} close={() => setChatTool(null)} />}
+        {chatTool?.sender === sender && chatTool.kind === 'schedule' && directChat && <InboxScheduleDialog agentId={agentId}
+          name={selectedName || sender} sender={sender} close={() => setChatTool(null)} initial="" onScheduled={() => {}}
+          allowAI={!!aiEnabled} canSchedule={!blocked && !ownedByOtherCS} />}
+        {forget && forget.sender === sender && manage && <ForgetDialog agentId={agentId} message={forget} close={() => setForget(null)}
+          onForgotten={() => {
+            setOlderHistory(prev => prev.sender === sender ? { ...prev, messages: prev.messages.filter(m => m.id !== forget.id) } : prev);
+            setReplyTo(prev => prev?.id === forget.wa_msg_id ? null : prev);
+          }} />}
+      </Suspense>
+      {changeRequest && changeRequest.message.sender === sender && manage && <ChangeMessageDialog key={agentId + ':' + sender}
+        agentId={agentId} sender={sender} request={changeRequest} disabled={sendUnavailable}
+        close={() => setChangeRequest(null)} onEdited={(reply, edited_at) => {
+          setOlderHistory(previous => previous.sender === sender ? { ...previous,
+            messages: previous.messages.map(m => m.id === changeRequest.message.id ? {
+              ...m, reply, edited_at,
+              link_preview_disabled: m.link_preview_disabled && firstInboxLink(m.reply || '') === firstInboxLink(reply),
+            } : m),
+          } : previous);
+        }} />}
+      {forwarding && <ForwardTextDialog contacts={contacts || []} sender={sender} drafts={drafts}
+        onClose={() => setForwarding(null)}
+        onSelect={target => {
+          const available = new Set(convo?.data.filter(item => !item.revoked && item.media_type !== 'view_once').map(item => item.id));
+          setForwarding(null);
+          if (!forwarding.every(part => available.has(part.id)) || drafts.has(target.sender)) {
+            swalToast('Pesan tidak tersedia atau chat tujuan sudah punya draf.', 'warning');
+            return;
+          }
+          const text = forwarding.map(part => part.text).join('\n');
+          if (text.length > MAX_COMPOSER_TEXT_LENGTH) {
+            swalToast('Teks terlalu panjang. Pilih lebih sedikit pesan.', 'warning');
+            return;
+          }
+          setPicked(null);
+          mentionDrafts.delete(target.sender);
+          drafts.set(target.sender, text);
+          openNewChat(target.sender, target.name);
+        }} />}
+
+      {peerAction && (peerAction.kind === 'list' || peerAction.sender === sender) &&
+        <InboxPeerDialog action={peerAction} agentId={agentId} close={() => setPeerAction(null)} />}
+      {newChat === 'chat' && <NewChatDialog agentId={agentId} agentName={agentName} scope={preferenceScope} inbox={contacts}
+        allowWhatsApp={canManageInbox && whatsappConnected} inboxError={contactsError} refreshInbox={() => void refetchContacts()}
+        onCreateGroup={canManageInbox ? () => setNewChat('group') : undefined}
+        initialSearch={search} onClose={() => setNewChat(null)} onOpen={openNewChat} />}
+
       <ChatLabelsDialog
+        key={labelsTarget?.sender || ''}
         open={labelsTarget !== null}
         onClose={() => setLabelsTarget(null)}
         agentId={agentId}

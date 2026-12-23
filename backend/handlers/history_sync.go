@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -138,12 +139,19 @@ func OnWAHistoryChatState(agentID uint, states []services.HistoryChatState) {
 		if err := ensureInboxReadState(agentID, state.Sender); err != nil {
 			continue
 		}
+		if state.ExpiryChangedAt > 0 {
+			logIfErr(services.RecordInboxExpiry(agentID, state.Sender, state.ExpirySeconds, state.ExpiryChangedAt), "riwayat pesan sementara")
+		}
 		// Snapshot riwayat adalah seed dua arah: penjaga di OnWAChatArchive
 		// hanya mengizinkannya mengoreksi seed lama, tidak pernah status live.
 		_ = OnWAChatArchive(agentID, services.ChatArchiveUpdate{Sender: state.Sender, Archived: state.Archived, FromHistory: true})
 		// Metadata survives an empty/offline group cache and does not mark chats read.
 		if (services.IsGroupJID(state.Sender) || services.IsWhatsAppServiceSender(state.Sender)) && strings.TrimSpace(state.Name) != "" {
 			database.DB.Model(&models.InboxReadState{}).Where("agent_id = ? AND sender = ?", agentID, state.Sender).Update("chat_name", strings.TrimSpace(state.Name))
+		}
+		if state.GroupAddedBy != nil && services.IsGroupJID(state.Sender) {
+			logIfErr(database.DB.Model(&models.InboxReadState{}).Where("agent_id = ? AND sender = ?", agentID, state.Sender).
+				Update("group_added_by", *state.GroupAddedBy).Error, "sumber penambahan grup")
 		}
 		if state.MetadataOnly {
 			// Payload riwayat membuktikan percakapan masih ada di HP.
@@ -478,7 +486,9 @@ func repairLegacyOutgoingMessage(agentID uint, msg services.HistoricalMessage) b
 	}
 	updates := map[string]interface{}{
 		"wa_msg_id": msg.WAMsgID, "created_at": msg.Timestamp,
-		"delivery_status": "sent",
+	}
+	if previous := supersededDeliveryStatuses(msg.DeliveryStatus); slices.Contains(previous, legacy.DeliveryStatus) {
+		updates["delivery_status"] = gorm.Expr("CASE WHEN COALESCE(delivery_status, '') IN ? THEN ? ELSE delivery_status END", previous, msg.DeliveryStatus)
 	}
 	if strings.TrimSpace(msg.ReplyTo) != "" {
 		updates["reply_to"] = strings.TrimSpace(msg.ReplyTo)
@@ -542,15 +552,44 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 		}
 	}()
 
+	// A later duplicate may be an unwrapped copy. Keep only the marker for
+	// every copy of that stanza, including duplicates in this same batch.
+	once := make(map[string]string)
+	for _, msg := range messages {
+		if msg.MediaType == services.MediaViewOnce && msg.WAMsgID != "" {
+			label := msg.Text
+			if label != services.ViewOnceLabel("image") && label != services.ViewOnceLabel("video") && label != services.ViewOnceLabel("audio") {
+				label = services.ViewOnceLabel("")
+			}
+			once[msg.WAMsgID] = label
+		}
+	}
+	if len(once) > 0 {
+		messages = slices.Clone(messages)
+		for i := range messages {
+			msg := &messages[i]
+			if label, found := once[msg.WAMsgID]; found {
+				msg.MediaType, msg.Text = services.MediaViewOnce, label
+				msg.FileName, msg.Mimetype, msg.ReplyTo, msg.ReplyText = "", "", "", ""
+				msg.MediaMetadata, msg.AdReferral, msg.Starred = nil, nil, nil
+			}
+		}
+	}
+	private, err := syncGatewayHistory(agentID, messages)
+	if err != nil {
+		return 0, 0, err
+	}
 	ids := make([]string, 0, len(messages))
 	seenIDs := make(map[string]struct{}, len(messages))
 	for _, msg := range messages {
-		if msg.WAMsgID == "" {
-			continue
-		}
-		if _, seen := seenIDs[msg.WAMsgID]; !seen {
-			seenIDs[msg.WAMsgID] = struct{}{}
-			ids = append(ids, msg.WAMsgID)
+		for _, key := range []string{msg.WAMsgID, msg.ReplyTo} {
+			if key == "" {
+				continue
+			}
+			if _, seen := seenIDs[key]; !seen {
+				seenIDs[key] = struct{}{}
+				ids = append(ids, key)
+			}
 		}
 	}
 	var existingRows []models.ChatHistory
@@ -559,7 +598,7 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 			Select(
 				"id", "wa_msg_id", "sender", "message", "reply", "created_at",
 				"reply_to", "reply_text", "media_type", "file_name", "mimetype",
-				"media_metadata", "participant_j_id", "participant_name", "delivery_status",
+				"media_metadata", "participant_j_id", "participant_name", "delivery_status", "starred", "edited_at", "poll_json", "revoked",
 			).
 			Where("agent_id = ? AND wa_msg_id IN ?", agentID, ids).
 			Find(&existingRows).Error; err != nil {
@@ -573,27 +612,58 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 
 	contactsByNumber := make(map[string]models.Contact)
 	rows := make([]models.ChatHistory, 0, len(messages))
+	var adMessages []adMessage
+	pendingRows := make(map[string]int)
 	skipped := 0
 	for _, msg := range messages {
+		if existing[msg.WAMsgID].MediaType == hiddenForMe {
+			skipped++
+			continue
+		}
+		if existing[msg.ReplyTo].MediaType == hiddenForMe {
+			msg.ReplyText = "Pesan dihapus"
+		}
+		if msg.FromMe && private[msg.WAMsgID] {
+			skipped++
+			continue
+		}
+		if private[msg.ReplyTo] {
+			msg.ReplyText = otpPlaceholder
+		}
 		msg.Sender = services.NormalizeInboxSender(msg.Sender)
 		msg.Text = strings.TrimSpace(msg.Text)
 		if msg.Sender == "" || msg.WAMsgID == "" || msg.Text == "" {
 			skipped++
 			continue
 		}
+		if old, ok := existing[msg.WAMsgID]; ok && old.MediaType == services.MediaViewOnce && msg.MediaType != services.MediaViewOnce {
+			skipped++
+			continue
+		}
+		if !msg.FromMe && msg.AdReferral != nil && msg.MediaType != "system" {
+			adMessages = append(adMessages, adMessage{msg.Sender, msg.WAMsgID, msg.AdReferral})
+		}
 		if old, found := existing[msg.WAMsgID]; found {
 			// ID yang baru ditemukan dua kali dalam chunk yang sama belum memiliki
 			// row database. Baris pertamanya sudah berada di batch insert.
 			if old.ID == 0 {
+				if index, pending := pendingRows[msg.WAMsgID]; pending && msg.FromMe && rows[index].Sender == msg.Sender &&
+					slices.Contains(supersededDeliveryStatuses(msg.DeliveryStatus), rows[index].DeliveryStatus) {
+					rows[index].DeliveryStatus = msg.DeliveryStatus
+				}
 				skipped++
 				continue
 			}
 			updates := map[string]interface{}{}
+			// Only seed unknown stars. A history page has no reliable change time.
+			if msg.Starred != nil && old.Starred == nil && msg.MediaType != services.MediaViewOnce {
+				updates["starred"] = gorm.Expr("COALESCE(starred, ?)", *msg.Starred)
+			}
 			// Status pengiriman dari payload riwayat menaikkan status lokal
 			// yang membeku di "sent" (receipt live tidak pernah diputar ulang
 			// untuk pesan lama). Tidak pernah turun kelas.
-			if msg.FromMe && receiptRank(msg.DeliveryStatus) > receiptRank(old.DeliveryStatus) {
-				updates["delivery_status"] = msg.DeliveryStatus
+			if previous := supersededDeliveryStatuses(msg.DeliveryStatus); msg.FromMe && slices.Contains(previous, old.DeliveryStatus) {
+				updates["delivery_status"] = gorm.Expr("CASE WHEN COALESCE(delivery_status, '') IN ? THEN ? ELSE delivery_status END", previous, msg.DeliveryStatus)
 			}
 			if msg.ParticipantJID != "" && old.ParticipantJID != msg.ParticipantJID {
 				updates["participant_j_id"] = msg.ParticipantJID
@@ -615,58 +685,83 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 					)
 				}
 			}
-			// Isi body bila stub masih placeholder.
-			if !msg.FromMe && strings.TrimSpace(msg.Text) != "" {
-				cur := strings.TrimSpace(old.Message)
-				if cur == "" || strings.Contains(cur, "Pesan dikutip") || strings.Contains(cur, "mengambil dari HP") {
-					updates["message"] = msg.Text
-					updates["from_human"] = false
-					updates["reply"] = ""
+			if msg.MediaType == services.MediaViewOnce {
+				if old.MediaType != services.MediaViewOnce || len(old.MediaMetadata) > 0 {
+					updates["media_type"] = services.MediaViewOnce
+					updates["poll_json"], updates["poll_votes"] = "", ""
+					updates["media_path"], updates["mimetype"], updates["file_name"], updates["media_metadata"], updates["media_fetch_status"] = "", "", "", nil, ""
+					updates["message"], updates["reply"], updates["from_human"] = "", "", msg.FromMe
+					if msg.FromMe {
+						updates["reply"] = msg.Text
+					} else {
+						updates["message"] = msg.Text
+					}
+					for _, field := range []string{"media_read_summary", "media_read_note", "media_read_status", "image_analysis", "image_analysis_status", "image_analysis_answer"} {
+						updates[field] = ""
+					}
 				}
-			} else if msg.FromMe && strings.TrimSpace(msg.Text) != "" {
-				cur := strings.TrimSpace(old.Reply)
-				if cur == "" || strings.Contains(cur, "Pesan dikutip") || strings.Contains(cur, "mengambil dari HP") {
-					updates["reply"] = msg.Text
-					updates["from_human"] = true
-					updates["message"] = ""
+			} else {
+				if msg.MediaType == "poll" && msg.PollJSON != "" && old.PollJSON == "" && !old.Revoked {
+					updates["poll_json"] = gorm.Expr("COALESCE(NULLIF(poll_json, ''), ?)", msg.PollJSON)
 				}
-			}
-			// Bila baris lama hasil merge debounce ("msg1\nmsg2"), baris ini (pemilik wa_msg_id)
-			// di-set ke teks tunggal; sisa baris dilepas sebagai pesan customer terpisah.
-			if !msg.FromMe {
-				if remaining, ok := extractMergedLine(old.Message, msg.Text); ok {
-					updates["message"] = msg.Text
-					splitMergedRemainder(agentID, old, remaining)
+				// A history snapshot may predate a correction or a revoke.
+				if old.EditedAt == nil && !old.Revoked {
+					// Isi body bila stub masih placeholder.
+					if !msg.FromMe && strings.TrimSpace(msg.Text) != "" {
+						cur := strings.TrimSpace(old.Message)
+						if cur == "" || strings.Contains(cur, "Pesan dikutip") || strings.Contains(cur, "mengambil dari HP") {
+							updates["message"] = msg.Text
+							updates["from_human"] = false
+							updates["reply"] = ""
+						}
+					} else if msg.FromMe && strings.TrimSpace(msg.Text) != "" {
+						cur := strings.TrimSpace(old.Reply)
+						if cur == "" || strings.Contains(cur, "Pesan dikutip") || strings.Contains(cur, "mengambil dari HP") {
+							updates["reply"] = msg.Text
+							updates["from_human"] = true
+							updates["message"] = ""
+						}
+					}
+					// Bila baris lama hasil merge debounce ("msg1\nmsg2"), baris ini (pemilik wa_msg_id)
+					// di-set ke teks tunggal; sisa baris dilepas sebagai pesan customer terpisah.
+					if !msg.FromMe {
+						if remaining, ok := extractMergedLine(old.Message, msg.Text); ok {
+							updates["message"] = msg.Text
+							splitMergedRemainder(agentID, old, remaining)
+						}
+					}
 				}
-			}
-			// Lengkapi quote reply (stub teks-only / data lama tanpa ContextInfo).
-			if replyTo := strings.TrimSpace(msg.ReplyTo); replyTo != "" && old.ReplyTo != replyTo {
-				updates["reply_to"] = replyTo
-			}
-			if replyText := strings.TrimSpace(msg.ReplyText); replyText != "" && old.ReplyText != replyText {
-				updates["reply_text"] = replyText
-			}
-			if mediaType := strings.TrimSpace(msg.MediaType); mediaType != "" && old.MediaType != mediaType {
-				updates["media_type"] = mediaType
-			}
-			if fileName := strings.TrimSpace(msg.FileName); fileName != "" && old.FileName != fileName {
-				updates["file_name"] = fileName
-			}
-			if mimetype := strings.TrimSpace(msg.Mimetype); mimetype != "" && old.Mimetype != mimetype {
-				updates["mimetype"] = mimetype
-			}
-			if len(msg.MediaMetadata) > 0 && len(old.MediaMetadata) == 0 {
-				updates["media_metadata"] = msg.MediaMetadata
-				updates["media_fetch_status"] = gorm.Expr(
-					"CASE WHEN TRIM(COALESCE(media_path, '')) = '' THEN 'pending' ELSE media_fetch_status END",
-				)
+				// Lengkapi quote reply (stub teks-only / data lama tanpa ContextInfo).
+				if replyTo := strings.TrimSpace(msg.ReplyTo); replyTo != "" && old.ReplyTo != replyTo {
+					updates["reply_to"] = replyTo
+				}
+				if replyText := strings.TrimSpace(msg.ReplyText); replyText != "" && old.ReplyText != replyText {
+					updates["reply_text"] = replyText
+				}
+				if mediaType := strings.TrimSpace(msg.MediaType); mediaType != "" && old.MediaType != mediaType {
+					updates["media_type"] = mediaType
+				}
+				if fileName := strings.TrimSpace(msg.FileName); fileName != "" && old.FileName != fileName {
+					updates["file_name"] = fileName
+				}
+				if mimetype := strings.TrimSpace(msg.Mimetype); mimetype != "" && old.Mimetype != mimetype {
+					updates["mimetype"] = mimetype
+				}
+				if len(msg.MediaMetadata) > 0 && len(old.MediaMetadata) == 0 {
+					updates["media_metadata"] = msg.MediaMetadata
+					updates["media_fetch_status"] = gorm.Expr(
+						"CASE WHEN TRIM(COALESCE(media_path, '')) = '' THEN 'pending' ELSE media_fetch_status END",
+					)
+				}
 			}
 			if len(updates) > 0 {
-				if err := database.DB.Model(&models.ChatHistory{}).
-					Where("agent_id = ? AND wa_msg_id = ?", agentID, msg.WAMsgID).
-					Updates(updates).Error; err == nil {
-					if value, ok := updates["delivery_status"].(string); ok {
-						old.DeliveryStatus = value
+				query := database.DB.Model(&models.ChatHistory{}).Where("agent_id=? AND id=? AND wa_msg_id=?", agentID, old.ID, msg.WAMsgID)
+				if _, changesText := updates["message"]; changesText && msg.MediaType != services.MediaViewOnce {
+					query = query.Where("edited_at IS NULL AND COALESCE(revoked,false)=false")
+				}
+				if err := query.Updates(updates).Error; err == nil {
+					if _, ok := updates["delivery_status"]; ok {
+						old.DeliveryStatus = msg.DeliveryStatus
 					}
 					if value, ok := updates["message"].(string); ok {
 						old.Message = value
@@ -697,6 +792,8 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 					}
 					existing[msg.WAMsgID] = old
 					markChanged(msg.Sender, msg.Timestamp)
+				} else {
+					return 0, skipped, err
 				}
 			}
 			skipped++
@@ -705,7 +802,7 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 		// Adopsi row legacy tanpa ID dalam jendela waktu sempit. Ini mencegah
 		// history sync menggandakan balasan bot/CS yang sudah ada secara lokal.
 		if msg.FromMe {
-			if repaired := repairLegacyOutgoingMessage(agentID, msg); repaired {
+			if msg.MediaType != services.MediaViewOnce && msg.MediaType != "poll" && repairLegacyOutgoingMessage(agentID, msg) {
 				existing[msg.WAMsgID] = models.ChatHistory{WAMsgID: msg.WAMsgID}
 				markChanged(msg.Sender, msg.Timestamp)
 				skipped++
@@ -714,15 +811,13 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 		} else {
 			// Pesan customer yang kehilangan wa_msg_id karena merge debounce:
 			// lepas dari baris gabungan.
-			if repaired := repairMergedCustomerLine(agentID, msg); repaired {
+			if msg.MediaType != services.MediaViewOnce && msg.MediaType != "poll" && repairMergedCustomerLine(agentID, msg) {
 				existing[msg.WAMsgID] = models.ChatHistory{WAMsgID: msg.WAMsgID}
 				markChanged(msg.Sender, msg.Timestamp)
 				skipped++
 				continue
 			}
 		}
-		// Lindungi juga dari ID ganda di batch HistorySync yang sama.
-		existing[msg.WAMsgID] = models.ChatHistory{WAMsgID: msg.WAMsgID}
 		// Tanpa timestamp resmi, menaruh pesan history di "hari ini" akan membuat
 		// timeline tampak sinkron padahal tanggalnya rekaan. Tunggu salinan WA yang
 		// lengkap daripada menyajikan waktu yang menipu.
@@ -730,17 +825,21 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 			skipped++
 			continue
 		}
+		existing[msg.WAMsgID] = models.ChatHistory{WAMsgID: msg.WAMsgID}
 		createdAt := msg.Timestamp
 		deliveryStatus := "sent"
-		if msg.FromMe && msg.DeliveryStatus != "" {
+		if msg.FromMe {
 			deliveryStatus = msg.DeliveryStatus
+			if deliveryStatus == "" {
+				deliveryStatus = "unknown"
+			}
 		}
 		row := models.ChatHistory{
 			AgentID: agentID, Sender: msg.Sender, FromHuman: msg.FromMe,
 			MediaType: msg.MediaType, FileName: msg.FileName, Mimetype: msg.Mimetype,
 			WAMsgID: msg.WAMsgID, ReplyTo: msg.ReplyTo, ReplyText: msg.ReplyText,
 			ParticipantJID: msg.ParticipantJID,
-			DeliveryStatus: deliveryStatus, CreatedAt: createdAt,
+			DeliveryStatus: deliveryStatus, CreatedAt: createdAt, Starred: msg.Starred, PollJSON: msg.PollJSON,
 		}
 		if services.IsGroupJID(msg.Sender) {
 			row.ParticipantName = services.GroupParticipantName(msg.PushName, "")
@@ -754,6 +853,7 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 		} else {
 			row.Message = msg.Text
 		}
+		pendingRows[msg.WAMsgID] = len(rows)
 		rows = append(rows, row)
 		if !services.IsGroupJID(msg.Sender) && !services.IsWhatsAppServiceSender(msg.Sender) && msg.MediaType != "system" {
 			contact := models.Contact{
@@ -765,7 +865,7 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 			}
 		}
 	}
-	if len(rows) == 0 {
+	if len(rows) == 0 && len(adMessages) == 0 {
 		return 0, skipped, nil
 	}
 
@@ -786,21 +886,35 @@ func storeWAHistoryMessages(agentID uint, messages []services.HistoricalMessage)
 			return 0, skipped, err
 		}
 	}
-	createResult := tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, 250)
-	if createResult.Error != nil {
+	inserted := 0
+	if len(rows) > 0 {
+		createResult := tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&rows, 250)
+		if createResult.Error != nil {
+			tx.Rollback()
+			return 0, skipped, createResult.Error
+		}
+		inserted = int(createResult.RowsAffected)
+	}
+	adSenders, err := storeAdReferrals(tx, agentID, adMessages)
+	if err != nil {
 		tx.Rollback()
-		return 0, skipped, createResult.Error
+		return 0, skipped, err
 	}
 	if err := tx.Commit().Error; err != nil {
 		return 0, skipped, err
 	}
-	inserted := int(createResult.RowsAffected)
+	for _, sender := range adSenders {
+		markChanged(sender, time.Time{})
+	}
 	if inserted < len(rows) {
 		skipped += len(rows) - inserted
 	}
 	// Majukan last_msg_at per sender dari timestamp WA agar daftar chat ikut terurut.
 	latestBySender := make(map[string]time.Time, len(contactsByNumber))
 	for _, row := range rows {
+		if row.FromHuman {
+			reconcileBufferedReceipt(agentID, row.WAMsgID)
+		}
 		if t, ok := latestBySender[row.Sender]; !ok || row.CreatedAt.After(t) {
 			latestBySender[row.Sender] = row.CreatedAt
 		}
@@ -847,6 +961,7 @@ func RequestHistorySync(c *gin.Context) {
 		}
 		agentID := id
 		sender := req.Sender
+		publishInboxEvent(id, sender, "history_sync")
 		services.Go("group-history-sync", func() {
 			if err := wa.RunReservedRecentHistorySync(sender); err != nil {
 				log.Printf("WA agent %d: sinkronisasi grup %s: %v", agentID, sender, err)
@@ -879,6 +994,7 @@ func RequestHistorySync(c *gin.Context) {
 			c.JSON(409, payload)
 			return
 		}
+		publishInboxEvent(id, sender, "history_sync")
 		services.Go("deep-history-sync", func() {
 			if err := wa.RunReservedDeepHistorySync(sender); err != nil {
 				log.Printf("WA agent %d: deep history %s: %v", agentID, sender, err)
@@ -911,7 +1027,7 @@ func RequestHistorySync(c *gin.Context) {
 		var anchor models.ChatHistory
 		var missingMediaRows []models.ChatHistory
 		database.DB.Where(
-			"agent_id = ? AND sender = ? AND media_type <> '' AND media_type <> 'call' AND (media_metadata IS NULL OR length(media_metadata) = 0) AND wa_msg_id <> ''",
+			"agent_id = ? AND sender = ? AND media_type <> '' AND media_type NOT IN ('call','view_once','poll','location') AND (media_metadata IS NULL OR length(media_metadata) = 0) AND wa_msg_id <> ''",
 			id, req.Sender,
 		).Order("created_at DESC, id DESC").Limit(100).Find(&missingMediaRows)
 		for _, missingMedia := range missingMediaRows {

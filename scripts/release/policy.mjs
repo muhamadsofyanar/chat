@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -11,7 +11,7 @@ export const REQUIRED_FILES = ['package.json', 'package-lock.json', '.env.exampl
 REQUIRED_FILES.push('scripts/start-member.mjs', 'scripts/lib/member-runtime.mjs', 'docs/INSTALL-WINDOWS-SOURCE.md', 'MULAI-DI-WINDOWS.txt');
 const roots = new Set(['.air.toml', '.air.windows.toml', '.env.example', '.gitignore', 'README.md', 'NOTICE', 'SOURCE-LICENSE.template.md', 'go.mod', 'go.sum', 'package.json', 'package-lock.json']);
 roots.add('MULAI-DI-WINDOWS.txt');
-const docs = new Set(['EULA.md', 'INSTALL-LOCAL.md', 'INSTALL-WINDOWS-MEMBER.md', 'INSTALL-WINDOWS-SOURCE.md', 'UPDATE-v1.9.0.md', 'UPDATE-v1.10.0.md', 'UPDATE-v1.10.1.md', 'UPDATE-v1.11.0.md', 'AI-KNOWLEDGE.md']);
+const docs = new Set(['EULA.md', 'INSTALL-LOCAL.md', 'INSTALL-WINDOWS-MEMBER.md', 'INSTALL-WINDOWS-SOURCE.md', 'UPDATE-v1.9.0.md', 'UPDATE-v1.10.0.md', 'UPDATE-v1.10.1.md', 'UPDATE-v1.11.0.md', 'UPDATE-v1.12.0.md', 'AI-KNOWLEDGE.md', 'GATEWAY-RELIABILITY.md']);
 const scripts = new Set(['dev.mjs', 'dev.sh', 'dev.ps1', 'dev.bat', 'reclaim-dev-port.mjs', 'lib/dev-ports.mjs', 'setup-env.mjs', 'start-member.mjs', 'lib/member-runtime.mjs', 'build-member-windows.mjs', 'verify-windows-preview.mjs', 'pack-master.mjs', 'verify-member.mjs', 'eval-agent.mjs', 'test-backend.mjs']);
 
 export function validPath(name) {
@@ -31,7 +31,8 @@ export function forbiddenPath(name) {
 
 export function allowedSource(name) {
   if (forbiddenPath(name)) return false;
-  if (name === 'backend/license/trust.json' || name === 'scripts/lib/license-build.mjs' || name === 'scripts/build-member-linux.mjs' || name === 'docs/UPDATE-v1.10.2.md' || name === 'docs/LICENSE-SECURITY.md') return true;
+  if (name === 'docs/INSTALL-DESKTOP.md' || /^scripts\/desktop\/(?:build\.mjs|mac-database\.mjs|Windows\.nsi|(?:Brand|Installer|ChatLoop)\.swift)$/.test(name)) return true;
+  if (name === 'backend/license/trust.json' || name === 'backend/handlers/openapi_v1.json' || name === 'scripts/lib/license-build.mjs' || name === 'scripts/build-member-linux.mjs' || name === 'docs/UPDATE-v1.10.2.md' || name === 'docs/LICENSE-SECURITY.md') return true;
   if (roots.has(name) || name === 'data/.gitkeep') return true;
   if (/^backend\/.+\.go$/.test(name) || /^backend\/migrations\/[\w.-]+\.sql$/.test(name)) return true;
   if (/^backend\/embeddingruntime\/assets\/(?:package(?:-lock)?\.json|worker\.mjs)$/.test(name)) return true;

@@ -1,13 +1,15 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
+import PhoneIcon from '@mui/icons-material/PhoneOutlined';
 import { useState } from 'react';
-import { Box, FormControlLabel, IconButton, Popover, Stack, Switch, Tooltip, Typography } from '@mui/material';
+import BlockIcon from '@mui/icons-material/BlockRounded';
+import { Box, Button, Divider, FormControlLabel, IconButton, Popover, Stack, Switch, Tooltip, Typography } from '@mui/material';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 
 import { inboxPrivacyOptions, type Privacy, type PrivacyKey } from './useInboxPrivacy';
 
-export default function InboxPrivacySettings({ privacy, toggle }: { privacy: Privacy; toggle: (key: PrivacyKey) => void }) {
+export default function InboxPrivacySettings({ privacy, toggle, onBlocked, onCalls }: { onCalls?: () => void; onBlocked?: () => void; privacy: Privacy; toggle: (key: PrivacyKey) => void }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const active = Object.values(privacy).some(Boolean);
   return <>
@@ -25,6 +27,13 @@ export default function InboxPrivacySettings({ privacy, toggle }: { privacy: Pri
       <Box sx={{ display: 'grid' }}>
         {inboxPrivacyOptions.map(([key, label]) => <FormControlLabel key={key} label={label} labelPlacement="start" control={<Switch checked={privacy[key]} onChange={() => toggle(key)} slotProps={{ input: { 'aria-label': label } }} />} sx={{ m: 0, py: .5, justifyContent: 'space-between', gap: 2, '& .MuiFormControlLabel-label': { fontSize: 14 } }} />)}
       </Box>
+      {onBlocked && <>
+        <Divider sx={{ my: 1 }} />
+        <Button fullWidth startIcon={<BlockIcon />} onClick={() => { setAnchor(null); onBlocked(); }}
+          sx={{ justifyContent: 'flex-start', color: 'text.primary' }}>Nomor diblokir</Button>
+      </>}
+      {onCalls && <Button fullWidth startIcon={<PhoneIcon />} sx={{ justifyContent: 'flex-start' }}
+        onClick={() => { setAnchor(null); onCalls(); }}>Panggilan WhatsApp</Button>}
     </Popover>
   </>;
 }

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -81,7 +81,7 @@ function SettingsEditor({ agentId, data }: { agentId: number; data: Payload }) {
           <Typography variant="body2" color="text.secondary">Menyimpan pengaturan berlaku untuk pengalihan berikutnya. Uji di Simulasi AI tidak mengirim WhatsApp ke CS.</Typography>
           {save.isError && <Alert severity="error">{error || 'Pengaturan belum tersimpan. Coba lagi.'}</Alert>}
           {saved && <Alert severity="success">Pengaturan tersimpan. {draft.enabled ? 'Pengalihan baru akan diberitahukan ke nomor CS ini.' : 'Notifikasi WhatsApp dinonaktifkan.'}</Alert>}
-          <Button type="submit" variant="contained" disabled={save.isPending} sx={{ alignSelf: { xs: 'stretch', sm: 'flex-start' } }}>{save.isPending ? 'Menyimpan...' : 'Simpan notifikasi'}</Button>
+          <Button type="submit" variant="contained" disabled={save.isPending} sx={{ minHeight: 44, alignSelf: { xs: 'stretch', sm: 'flex-start' } }}>{save.isPending ? 'Menyimpan...' : 'Simpan notifikasi'}</Button>
         </Stack>
       </Collapse>
     </Paper>

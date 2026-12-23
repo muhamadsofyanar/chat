@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -13,10 +13,10 @@ import (
 
 // LinkPreview — GET /agents/:id/link-preview?url=...
 // Mengambil OpenGraph/title dari satu URL publik untuk preview otomatis di
-// Inbox. Aman SSRF (reuse assertPublicHTTPURL); 400/404 bila URL tidak valid
+// Inbox. Aman SSRF (PublicHTTPTransport); 400/404 bila URL tidak valid
 // atau tidak ada data preview — frontend cukup menyembunyikan kartu.
 func LinkPreview(c *gin.Context) {
-	_, ok := resolveAgent(c)
+	id, ok := resolveAgent(c)
 	if !ok {
 		return
 	}
@@ -29,12 +29,13 @@ func LinkPreview(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "url terlalu panjang"})
 		return
 	}
-	preview, err := services.FetchLinkPreview(raw)
+	preview, err := services.InboxLinkPreview(c.Request.Context(), id, raw)
 	if err != nil {
 		// URL tidak aman (SSRF), gagal fetch, atau tanpa data og — bukan error
 		// fatal untuk UX; frontend hanya tidak menampilkan kartu.
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
+	c.Header("Cache-Control", "private, no-store")
 	c.JSON(http.StatusOK, gin.H{"data": preview})
 }

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import { Box, Chip, MenuItem, Stack, TextField, Typography } from '@mui/material';
@@ -21,7 +21,7 @@ export default function ApiReferenceFallback() {
       <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{endpoint.title}</Typography>
       <Typography variant="body2" color="text.secondary">{endpoint.description}</Typography>
     </Box>
-    <Typography variant="body2">Sertakan header <code>Authorization: Bearer &lt;API_KEY&gt;</code>. Gunakan Base URL pada halaman ini.</Typography>
+    <Typography variant="body2" sx={{ '& code': { display: 'inline', overflowWrap: 'anywhere' } }}>Gunakan Base URL di tab Akses dan header <code>Authorization: Bearer &lt;API_KEY&gt;</code>.</Typography>
     {endpoint.query?.length ? <Typography variant="body2">Parameter query: {endpoint.query.join(', ')}.</Typography> : null}
     {endpoint.notes?.map(note => <Typography key={note} variant="body2" color="text.secondary">{note}</Typography>)}
     {endpoint.body && example('Contoh body JSON', endpoint.body)}

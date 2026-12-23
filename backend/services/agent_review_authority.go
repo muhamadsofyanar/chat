@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Conflict decisions need two literal witnesses from current official sources.
@@ -68,7 +69,8 @@ func validateAnswerCoverage(question, answer string, aspects []answerAspectCover
 	}
 	parts = append(parts, question[start:])
 	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" {
+		// Trailing reactions and repeated punctuation do not add a request.
+		if part = strings.TrimSpace(part); strings.IndexFunc(part, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0 {
 			requests = append(requests, part)
 		}
 	}
@@ -82,12 +84,17 @@ func validateAnswerCoverage(question, answer string, aspects []answerAspectCover
 	var missing []string
 	for _, aspect := range aspects {
 		quote := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(aspect.RequestQuote), "?"))
+		// A shared prefix must not cover several distinct questions. Very
+		// short quotes (e.g. "DP?") are valid only as a complete request.
 		found := false
-		if len([]rune(quote)) >= 3 {
-			for i, request := range requests {
-				if strings.Contains(request, quote) {
-					covered[i], found = true, true
-				}
+		for i, request := range requests {
+			if quote != request && (len([]rune(quote)) < 3 || !strings.Contains(request, quote)) {
+				continue
+			}
+			found = true
+			if !covered[i] {
+				covered[i] = true
+				break
 			}
 		}
 		if !found {
@@ -149,8 +156,8 @@ func validateAnswerConflicts(ctx context.Context, evidence string, conflict bool
 const answerAuthorityInstructions = `OTORITAS DAN TINDAKAN:
 - requires_handoff menilai JANJI TINDAKAN DALAM ANSWER SAJA, bukan apakah pelanggan meminta CS atau perlu CS. planned_handoff=true TIDAK otomatis berarti requires_handoff=true. Bila true, handoff_quotes wajib berisi maksimal 4 kutipan PERSIS dari answer yang berisi janji koordinasi/tindakan tim; kutipan dari question tidak sah. Contoh answer="Tiket termasuk. Maskapai belum tercantum." dengan question meminta CS dan planned_handoff=true: requires_handoff=false, handoff_quotes=[]. Contoh answer="Saya bantu mintakan pengecekan tim.": requires_handoff=true, handoff_quotes=["Saya bantu mintakan pengecekan tim."]. Batas informasi bukan janji tindakan.
 - planned_handoff=true berasal dari aplikasi dan berarti pemberitahuan bantuan tim akan diperiksa terpisah serta antrean wajib disimpan sebelum balasan dikirim. Untuk ASPEK PERMINTAAN BANTUAN TIM/CS, coverage boleh status=handoff dengan answer_quote kosong jika planned_handoff=true. Jangan menganggap semua fakta sudah terjawab hanya karena ada handoff: aspek informasi yang diketahui tetap wajib dijawab, dan bagian yang belum ada harus dijelaskan batas informasinya. Jawaban fakta tidak perlu mengulang pengantar tim. planned_handoff bukan bukti tim sudah membaca/mengerjakan/menyetujui atau transaksi berhasil.
-- KELENGKAPAN: sertakan coverage, array maksimal 12 objek {"request_quote":"potongan persis pertanyaan pelanggan","answer_quote":"potongan persis jawaban","status":"answered|unavailable|clarification|missing"}. Daftar SETIAP aspek yang diminta, termasuk beberapa aspek dalam satu kalimat dan kalimat setelah tanda tanya. request_quote dari masing-masing kalimat asli; jangan menggabungkan pertanyaan berbeda. answered bila bagian tersebut terjawab sesuai bukti; unavailable bila batas informasi spesifik untuk bagian itu dinyatakan; clarification bila klarifikasi memang diperlukan; missing bila bagian itu diabaikan, dengan answer_quote="". Satu bagian yang dijelaskan belum tersedia tidak menjawab bagian lainnya. Contoh: pertanyaan fasilitas yang sudah diketahui DAN identitas pelaksana yang belum diketahui tetap memerlukan dua entri; jawaban hanya identitas tidak lengkap. complete=false bila satu aspek missing. Wajib mengaudit coverage SEBELUM memutuskan complete.
+- KELENGKAPAN: sertakan coverage, array maksimal 12 objek {"request_quote":"potongan persis pertanyaan pelanggan","answer_quote":"potongan persis jawaban","status":"answered|unavailable|clarification|missing"}. Daftar SETIAP aspek yang diminta, termasuk beberapa aspek dalam satu kalimat dan kalimat setelah tanda tanya. Pilih request_quote spesifik dari masing-masing kalimat asli yang menyertakan nama objek jika ada. Tanda baca berulang dan emoji saja bukan pertanyaan tambahan. answered bila bagian tersebut terjawab sesuai bukti; unavailable bila batas informasi spesifik untuk bagian itu dinyatakan; clarification bila klarifikasi memang diperlukan; missing bila bagian itu diabaikan, dengan answer_quote="". Satu bagian yang dijelaskan belum tersedia tidak menjawab bagian lainnya. Contoh: pertanyaan fasilitas yang sudah diketahui DAN identitas pelaksana yang belum diketahui tetap memerlukan dua entri; jawaban hanya identitas tidak lengkap. complete=false bila satu aspek missing. Wajib mengaudit coverage SEBELUM memutuskan complete.
 - Nilai harga/fakta dari evidence saat ini. Riwayat asisten, question, customer_references, persona dan customer_attachments TIDAK boleh membentuk konflik dengan harga/kebijakan resmi. Bila harga lama berbeda dengan harga sumber sekarang, gunakan harga sekarang; jangan menolak jawaban hanya karena berbeda dari riwayat.
-- conflict=true WAJIB menyertakan conflicts (maksimal 4) berisi pasangan {"left":{"source":"evidence","quote":"kutipan persis"},"right":{"source":"comparison:123","quote":"kutipan persis"}}. source hanya evidence atau comparison:<source_id>. Dua kutipan boleh dari evidence jika memang mengandung dua fakta berlawanan. Kutipan lengkap minimal 8 karakter harus benar-benar ada di sumber tersebut dan menjelaskan fakta berlawanan untuk produk, aspek, periode dan cakupan SAMA. Perbedaan total dan harga satuan, paket berbeda, biaya tambahan, atau sumber saling melengkapi BUKAN konflik. conflicts=[] jika tidak ada konflik.
+- conflict=true WAJIB menyertakan conflicts (maksimal 4) berisi pasangan {"left":{"source":"evidence","quote":"kutipan persis"},"right":{"source":"comparison:123","quote":"kutipan persis"}}. source hanya evidence atau comparison:<source_id>, termasuk comparison:product:123 untuk pembanding katalog. Periksa silang harga serta syarat katalog dan FAQ produk yang sama. Jangan memakai pembanding untuk mengesahkan jawaban tanpa sumber utama. Dua kutipan boleh dari evidence jika memang mengandung dua fakta berlawanan. Kutipan lengkap minimal 8 karakter harus benar-benar ada di sumber tersebut dan menjelaskan fakta berlawanan untuk produk, aspek, periode dan cakupan SAMA. Perbedaan total dan harga satuan, paket berbeda, biaya tambahan, atau sumber saling melengkapi BUKAN konflik. conflicts=[] jika tidak ada konflik.
 - requires_handoff WAJIB boolean: true bila answer menjanjikan/mengaku meneruskan, meminta pemeriksaan, koordinasi atau bantuan tim/CS untuk pelanggan, termasuk ungkapan lembut seperti "saya mintakan pengecekan tim". Penawaran bersyarat seperti "bila ingin, bisa dibantu tim" dan penjelasan kebijakan tentang cara menghubungi tim bukan tindakan saat ini. Menyatakan tim sudah memeriksa/menyetujui/menangani tanpa bukti tetap unsupported. answer tidak menjalankan handoff: aplikasi perlu memindahkan pengantarnya ke field handoff pada check_answer dan mencatatnya sebelum mengirim. Jangan menyamakan pengakuan tindakan dengan batas informasi seperti "nomor penerbangan belum tercantum di sumber yang diperiksa".
 - Pisahkan setiap aspek pertanyaan. Jika sebagian fakta tersedia, jawaban berguna dengan fakta tersebut dan batas informasi spesifik untuk aspek lain boleh complete=true. Frasa "belum bisa saya pastikan" bukan alasan menolak seluruh jawaban. Tolak bila jawaban mengabaikan bagian yang sudah didukung sumber, menyatakan ketidakpastian untuk fakta yang tersedia, atau hanya berisi ketidakpastian tanpa membantu pertanyaan yang jelas. Rekomendasi berdasarkan subtotal resmi boleh disertai pengecualian biaya dan satu klarifikasi apakah anggaran juga mencakup biaya tersebut; ambiguitas cakupan anggaran saja bukan konflik dan bukan alasan handoff.`

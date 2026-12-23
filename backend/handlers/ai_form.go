@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const aiFormSessionTTL = 24 * time.Hour
@@ -80,7 +81,7 @@ func validateAIFormConfig(stepsJSON, hintsJSON string) error {
 	}
 	seen := map[string]bool{}
 	for _, step := range steps {
-		if !validConfigKey(step.Key) || seen[step.Key] || strings.TrimSpace(step.Label) == "" || len([]rune(step.Label)) > 500 {
+		if !services.ValidConfigKey(step.Key) || strings.HasPrefix(step.Key, "_") || seen[step.Key] || strings.TrimSpace(step.Label) == "" || len([]rune(step.Label)) > 500 {
 			return fmt.Errorf("Pertanyaan Form AI tidak valid")
 		}
 		if len([]rune(step.SummaryLabel)) > 80 || strings.ContainsAny(step.SummaryLabel, "\r\n") {
@@ -89,8 +90,18 @@ func validateAIFormConfig(stepsJSON, hintsJSON string) error {
 		if step.Type != "text" && step.Type != "number" && step.Type != "select" {
 			return fmt.Errorf("Jenis jawaban Form AI tidak valid")
 		}
-		if step.Type == "select" && (len(step.Options) < 2 || len(step.Options) > 10) {
-			return fmt.Errorf("Pertanyaan pilihan membutuhkan 2-10 opsi")
+		if step.Type == "select" {
+			if len(step.Options) < 2 || len(step.Options) > 10 {
+				return fmt.Errorf("Pertanyaan pilihan membutuhkan 2-10 opsi")
+			}
+			options := make(map[string]bool)
+			for _, option := range step.Options {
+				value := strings.ToLower(strings.TrimSpace(option))
+				if value == "" || options[value] {
+					return fmt.Errorf("Isi semua opsi dengan pilihan yang berbeda")
+				}
+				options[value] = true
+			}
 		}
 		seen[step.Key] = true
 	}
@@ -110,7 +121,10 @@ func ListAIForms(c *gin.Context) {
 		return
 	}
 	var rows []models.AIForm
-	database.DB.Where("agent_id = ?", agentID).Order("id desc").Find(&rows)
+	if err := database.DB.Where("agent_id = ?", agentID).Order("id desc").Find(&rows).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Daftar layanan belum bisa dimuat."})
+		return
+	}
 	for i := range rows {
 		// Present legacy labels consistently in the editor without mutating stored forms.
 		encoded, _ := json.Marshal(parseAIFormSteps(rows[i]))
@@ -155,7 +169,7 @@ func CreateAIForm(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	enabled, handoff := true, true
+	enabled, handoff := false, true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
@@ -190,9 +204,9 @@ func UpdateAIForm(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var form models.AIForm
-	if database.DB.Where("agent_id = ?", agentID).First(&form, c.Param("fid")).Error != nil {
-		c.JSON(404, gin.H{"error": "Form AI tidak ditemukan"})
+	fid, err := strconv.ParseUint(c.Param("fid"), 10, 64)
+	if err != nil || fid == 0 {
+		c.JSON(400, gin.H{"error": "ID layanan tidak valid."})
 		return
 	}
 	var req struct {
@@ -216,18 +230,40 @@ func UpdateAIForm(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	form.Name = strings.TrimSpace(req.Name)
-	form.Goal = strings.TrimSpace(req.Goal)
-	form.IntentHintsJSON = strings.TrimSpace(req.IntentHintsJSON)
-	form.StepsJSON = strings.TrimSpace(req.StepsJSON)
-	form.SuccessMessage = strings.TrimSpace(req.SuccessMessage)
-	if req.Enabled != nil {
-		form.Enabled = *req.Enabled
+	var form models.AIForm
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		// Read the current switches inside the lock. An update without one of
+		// them must not undo a newer choice or re-create a deleted service.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("agent_id = ? AND id = ?", agentID, fid).First(&form).Error; err != nil {
+			return err
+		}
+		schema := draftFingerprint(form.Name, form.Goal, parseAIFormSteps(form))
+		form.Name = strings.TrimSpace(req.Name)
+		form.Goal = strings.TrimSpace(req.Goal)
+		form.IntentHintsJSON = strings.TrimSpace(req.IntentHintsJSON)
+		form.StepsJSON = strings.TrimSpace(req.StepsJSON)
+		form.SuccessMessage = strings.TrimSpace(req.SuccessMessage)
+		if req.Enabled != nil {
+			form.Enabled = *req.Enabled
+		}
+		if req.Handoff != nil {
+			form.Handoff = *req.Handoff
+		}
+		update := tx.Model(&form).Where("agent_id = ?", agentID).
+			Select("Name", "Goal", "IntentHintsJSON", "StepsJSON", "SuccessMessage", "Enabled", "Handoff").Updates(&form)
+		if update.Error != nil {
+			return update.Error
+		}
+		if !form.Enabled || schema != draftFingerprint(form.Name, form.Goal, parseAIFormSteps(form)) {
+			return cancelAIFormSessions(tx, agentID, form.ID)
+		}
+		return nil
+	})
+	if err == gorm.ErrRecordNotFound {
+		c.JSON(404, gin.H{"error": "Layanan tidak ditemukan"})
+		return
 	}
-	if req.Handoff != nil {
-		form.Handoff = *req.Handoff
-	}
-	if err := database.DB.Save(&form).Error; err != nil {
+	if err != nil {
 		c.JSON(500, gin.H{"error": "Form AI belum bisa diperbarui"})
 		return
 	}
@@ -239,13 +275,28 @@ func DeleteAIForm(c *gin.Context) {
 	if !ok {
 		return
 	}
-	result := database.DB.Where("agent_id = ?", agentID).Delete(&models.AIForm{}, c.Param("fid"))
-	if result.Error != nil {
-		c.JSON(500, gin.H{"error": "Form AI belum bisa dihapus"})
+	fid, err := strconv.ParseUint(c.Param("fid"), 10, 64)
+	if err != nil || fid == 0 {
+		c.JSON(400, gin.H{"error": "ID layanan tidak valid."})
 		return
 	}
-	if result.RowsAffected == 0 {
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&models.AIForm{}).Where("agent_id = ? AND id = ?", agentID, fid).
+			Updates(map[string]any{"enabled": false, "deleted_at": time.Now()})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return cancelAIFormSessions(tx, agentID, uint(fid))
+	})
+	if err == gorm.ErrRecordNotFound {
 		c.JSON(404, gin.H{"error": "Form AI tidak ditemukan"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Form AI belum bisa dihapus"})
 		return
 	}
 	c.JSON(200, gin.H{"message": "Form AI dihapus"})
@@ -257,8 +308,25 @@ func ListAIFormSubmissions(c *gin.Context) {
 		return
 	}
 	var rows []models.AIFormSubmission
-	database.DB.Preload("Form").Where("agent_id = ?", agentID).Order("id desc").Limit(100).Find(&rows)
+	if err := database.DB.Preload("Form", func(tx *gorm.DB) *gorm.DB {
+		// Keep the name on confirmed requests even after service removal.
+		return tx.Unscoped().Where("agent_id = ?", agentID)
+	}).Where("agent_id = ?", agentID).Order("id desc").Limit(100).Find(&rows).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Permintaan layanan belum bisa dimuat."})
+		return
+	}
 	c.JSON(200, gin.H{"data": rows})
+}
+
+// A disabled service must not resume a stale collection after reactivation.
+// Keep confirmed submissions and other services on the same number intact.
+func cancelAIFormSessions(tx *gorm.DB, agentID, formID uint) error {
+	sessions := tx.Model(&models.AIFormSession{}).
+		Where("agent_id = ? AND status IN ?", agentID, []string{"collecting", "confirming"})
+	if formID != 0 {
+		sessions = sessions.Where("form_id = ?", formID)
+	}
+	return sessions.Update("status", "cancelled").Error
 }
 
 func inAIFormContext(agentID uint, sender, actionID string) bool {
@@ -282,7 +350,7 @@ func handleAIFormMessage(agentID uint, sender, text, actionID string) aiFormRunt
 	var session models.AIFormSession
 	if database.DB.Where("agent_id = ? AND sender = ? AND status IN ?", agentID, sender, []string{"collecting", "confirming"}).First(&session).Error == nil {
 		if time.Now().After(session.ExpiresAt) {
-			database.DB.Model(&session).Update("status", "expired")
+			serviceDraftSnapshot(session).Where("expires_at <= ?", time.Now()).Update("status", "expired")
 			return aiFormRuntimeResult{handled: true, reply: "Sesi form sebelumnya sudah berakhir. Silakan kirim ulang kebutuhanmu untuk memulai lagi."}
 		}
 		return handleAIFormAnswer(session, text, actionID)
@@ -297,7 +365,7 @@ func handleAIFormMessage(agentID uint, sender, text, actionID string) aiFormRunt
 
 func handleAIFormAction(agentID uint, sender, actionID string) aiFormRuntimeResult {
 	parts := strings.Split(actionID, ":")
-	if len(parts) < 3 {
+	if len(parts) != 3 {
 		return aiFormRuntimeResult{}
 	}
 	if parts[1] == "start" {
@@ -306,7 +374,7 @@ func handleAIFormAction(agentID uint, sender, actionID string) aiFormRuntimeResu
 			return aiFormRuntimeResult{}
 		}
 		var form models.AIForm
-		if database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).First(&form, uint(formID)).Error != nil {
+		if formID == 0 || database.DB.Where("agent_id = ? AND enabled = ? AND id = ?", agentID, true, formID).First(&form).Error != nil {
 			return aiFormRuntimeResult{handled: true, reply: "Form ini sudah tidak tersedia."}
 		}
 		return startAIForm(form, sender)
@@ -314,65 +382,66 @@ func handleAIFormAction(agentID uint, sender, actionID string) aiFormRuntimeResu
 	return aiFormRuntimeResult{handled: true, reply: "Sesi layanan ini sudah berakhir. Silakan sampaikan kebutuhan baru jika ingin melanjutkan."}
 }
 
+// Lock the number and service before opening a live session. A reply produced
+// before the admin disabled the service cannot reopen it. A fresh session ID
+// also prevents an old button from confirming a later request.
+func openAIFormSession(form *models.AIForm, session *models.AIFormSession) error {
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		var agent models.Agent
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("id = ? AND ai_enabled = ?", form.AgentID, true).First(&agent).Error; err != nil {
+			return err
+		}
+		var current models.AIForm
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("agent_id = ? AND id = ? AND enabled = ?", form.AgentID, form.ID, true).First(&current).Error; err != nil {
+			return err
+		}
+		if !current.UpdatedAt.Equal(form.UpdatedAt) {
+			return gorm.ErrRecordNotFound
+		}
+		*form = current
+		session.AgentID, session.TenantID, session.FormID = form.AgentID, form.TenantID, form.ID
+		session.ExpiresAt = time.Now().Add(aiFormSessionTTL)
+		// Only the ephemeral session is replaced. Confirmed submissions live separately.
+		if err := tx.Where("agent_id = ? AND sender = ?", form.AgentID, session.Sender).Delete(&models.AIFormSession{}).Error; err != nil {
+			return err
+		}
+		return tx.Create(session).Error
+	})
+}
+
 func startAIForm(form models.AIForm, sender string, initialMessage ...string) aiFormRuntimeResult {
+	session := models.AIFormSession{Sender: sender, DataJSON: "{}", Status: "collecting"}
+	if err := openAIFormSession(&form, &session); err != nil {
+		return aiFormRuntimeResult{handled: true, reply: "Layanan belum bisa dimulai. Silakan periksa kembali layanan yang diinginkan."}
+	}
 	clearFlowSession(form.AgentID, sender)
 	clearProductCheckoutSession(form.AgentID, sender)
 	markProductLead(form.AgentID, sender, "hot")
-	now := time.Now()
-	session := models.AIFormSession{
-		TenantID: form.TenantID, AgentID: form.AgentID, Sender: sender, FormID: form.ID,
-		StepIndex: 0, DataJSON: "{}", Status: "collecting", ExpiresAt: now.Add(aiFormSessionTTL),
+	if len(initialMessage) > 0 && strings.TrimSpace(initialMessage[0]) != "" {
+		return collectAIFormConversation(session, form, initialMessage[0], true)
 	}
-	var existing models.AIFormSession
-	if database.DB.Where("agent_id = ? AND sender = ?", form.AgentID, sender).First(&existing).Error == nil {
-		session.ID = existing.ID
-		if err := database.DB.Model(&existing).Updates(map[string]any{
-			"tenant_id": form.TenantID, "form_id": form.ID, "step_index": 0,
-			"data_json": "{}", "status": "collecting", "expires_at": session.ExpiresAt,
-		}).Error; err != nil {
-			return aiFormRuntimeResult{handled: true, reply: "Data sementara belum dapat dicatat. Boleh coba lagi sebentar?"}
-		}
-	} else {
-		if err := database.DB.Create(&session).Error; err != nil {
-			return aiFormRuntimeResult{handled: true, reply: "Data sementara belum dapat dicatat. Boleh coba lagi sebentar?"}
-		}
-	}
-	steps := parseAIFormSteps(form)
-	if conversationalAIFormEnabled(form.AgentID) {
-		if len(initialMessage) > 0 && strings.TrimSpace(initialMessage[0]) != "" {
-			return collectAIFormConversation(session, form, initialMessage[0], true)
-		}
-		return aiFormConversationResult(session, form, steps, false)
-	}
-	result := aiFormQuestion(session, form, steps[0], 0, len(steps))
-	result.reply = fmt.Sprintf("Baik kak, saya bantu untuk %s.\n\n%s", form.Name, result.reply)
-	return result
+	return aiFormConversationResult(session, form, parseAIFormSteps(form), false)
 }
 
 func startAIFormEdit(form models.AIForm, submission models.AIFormSubmission, sender string) aiFormRuntimeResult {
-	clearFlowSession(form.AgentID, sender)
-	clearProductCheckoutSession(form.AgentID, sender)
 	data := map[string]string{}
-	_ = json.Unmarshal([]byte(submission.DataJSON), &data)
+	if submission.ID == 0 || submission.Status != "submitted" || submission.AgentID != form.AgentID || submission.TenantID != form.TenantID || submission.Sender != sender || submission.FormID != form.ID || json.Unmarshal([]byte(submission.DataJSON), &data) != nil || data == nil {
+		return aiFormRuntimeResult{handled: true, reply: serviceMissingSubmission}
+	}
+	data["_edit_submission_version"] = serviceSubmissionVersion(submission)
 	data["_edit_submission_id"] = strconv.FormatUint(uint64(submission.ID), 10)
 	encoded, _ := json.Marshal(data)
 	steps := parseAIFormSteps(form)
-	session := models.AIFormSession{
-		TenantID: form.TenantID, AgentID: form.AgentID, Sender: sender, FormID: form.ID,
-		StepIndex: len(steps), DataJSON: string(encoded), Status: "confirming", ExpiresAt: time.Now().Add(aiFormSessionTTL),
+	session := models.AIFormSession{Sender: sender, StepIndex: len(steps), DataJSON: string(encoded), Status: "confirming"}
+	if err := openAIFormSession(&form, &session); err != nil {
+		return aiFormRuntimeResult{handled: true, reply: "Data layanan belum bisa dibuka. Silakan periksa kembali layanan yang diinginkan."}
 	}
-	var existing models.AIFormSession
-	if database.DB.Where("agent_id = ? AND sender = ?", form.AgentID, sender).First(&existing).Error == nil {
-		session.ID = existing.ID
-		database.DB.Model(&existing).Updates(map[string]any{
-			"tenant_id": form.TenantID, "form_id": form.ID, "step_index": len(steps),
-			"data_json": session.DataJSON, "status": "confirming", "expires_at": session.ExpiresAt,
-		})
-	} else {
-		database.DB.Create(&session)
-	}
-	result := aiFormConfirmation(session, form, steps, conversationalAIFormEnabled(session.AgentID))
-	result.reply = "Tentu kak, data yang sebelumnya tersimpan bisa diperbarui. Saya tampilkan ringkasannya dulu supaya kakak dapat memilih bagian yang ingin diubah.\n\n" + result.reply
+	clearFlowSession(form.AgentID, sender)
+	clearProductCheckoutSession(form.AgentID, sender)
+	result := aiFormConfirmation(session, form, steps, true)
+	result.reply = "Bagian mana dari permintaan *" + submission.Code + "* yang ingin diubah?\n\n" + result.reply
 	return result
 }
 
@@ -381,7 +450,7 @@ func aiFormQuestion(session models.AIFormSession, form models.AIForm, step aiFor
 	buttons := []services.ReplyButton{}
 	if step.Type == "select" && len(step.Options) <= 3 {
 		for optionIndex, option := range step.Options {
-			buttons = append(buttons, services.ReplyButton{ID: fmt.Sprintf("ai_form:%d:option:%d", session.ID, optionIndex), Text: option})
+			buttons = append(buttons, services.ReplyButton{ID: serviceOption(session, step, index, optionIndex), Text: option})
 		}
 	} else if step.Type == "select" {
 		lines := []string{}
@@ -394,32 +463,44 @@ func aiFormQuestion(session models.AIFormSession, form models.AIForm, step aiFor
 }
 
 func handleAIFormAnswer(session models.AIFormSession, text, actionID string) aiFormRuntimeResult {
+	prior := session
 	var form models.AIForm
 	if database.DB.Where("agent_id = ? AND enabled = ?", session.AgentID, true).First(&form, session.FormID).Error != nil {
-		database.DB.Model(&session).Update("status", "cancelled")
-		return aiFormRuntimeResult{handled: true, reply: "Form sudah tidak tersedia."}
+		pendingAIFormSession(prior).Update("status", "cancelled")
+		if actionID == "" {
+			return aiFormRuntimeResult{}
+		}
+		return aiFormRuntimeResult{handled: true, reply: "Layanan ini sudah tidak tersedia."}
 	}
 	steps := parseAIFormSteps(form)
 	normalized := strings.ToLower(strings.TrimSpace(text))
-	if actionID != "" && !aiFormActionMatchesSession(actionID, session.ID) {
-		return aiFormRuntimeResult{handled: true, reply: "Tombol ini berasal dari sesi sebelumnya. Silakan lanjutkan dari pesan terbaru."}
+	action := ""
+	if actionID != "" {
+		var ok bool
+		action, text, ok = resolveServiceAction(session, form, steps, actionID)
+		if !ok {
+			return staleServiceAction()
+		}
+		normalized = ""
 	}
 	if session.StepIndex < 0 || session.StepIndex > len(steps) || (session.Status != "confirming" && session.StepIndex == len(steps) && !conversationalAIFormEnabled(session.AgentID)) {
 		session.StepIndex = 0
 	}
-	if strings.HasSuffix(actionID, ":cancel") || normalized == "batal" || normalized == "cancel" {
-		database.DB.Model(&session).Update("status", "cancelled")
+	if action == "cancel" || normalized == "batal" || normalized == "cancel" {
+		if result := pendingAIFormSession(prior).Updates(map[string]any{"status": "cancelled", "data_json": "{}"}); result.Error != nil || result.RowsAffected != 1 {
+			return staleServiceAction()
+		}
 		data := map[string]string{}
 		_ = json.Unmarshal([]byte(session.DataJSON), &data)
 		if data["_edit_submission_id"] != "" {
-			return aiFormRuntimeResult{handled: true, reply: "Baik kak, perubahan dibatalkan. Data sebelumnya tetap tersimpan dan tidak berubah."}
+			return aiFormRuntimeResult{handled: true, reply: "Perubahan dibatalkan. Data sebelumnya tetap tersimpan."}
 		}
 		return aiFormRuntimeResult{handled: true, reply: "Pengisian *" + form.Name + "* dibatalkan. Permintaan belum diteruskan."}
 	}
-	if strings.HasSuffix(actionID, ":confirm") || (session.Status == "confirming" && isAIFormConfirmationMessage(text)) {
+	if action == "confirm" || (action == "" && session.Status == "confirming" && isAIFormConfirmationMessage(text)) {
 		return confirmAIForm(session, form, steps)
 	}
-	if strings.HasSuffix(actionID, ":edit") || normalized == "ubah data" {
+	if action == "edit" || normalized == "ubah data" {
 		session.StepIndex = 0
 		session.Status = "collecting"
 		natural := conversationalAIFormEnabled(session.AgentID)
@@ -427,7 +508,7 @@ func handleAIFormAnswer(session models.AIFormSession, text, actionID string) aiF
 			session.StepIndex = len(steps)
 			session.DataJSON = beginConversationEdit(session.DataJSON)
 		}
-		if err := database.DB.Model(&session).Updates(map[string]any{"step_index": session.StepIndex, "data_json": session.DataJSON, "status": "collecting", "expires_at": time.Now().Add(aiFormSessionTTL)}).Error; err != nil {
+		if result := pendingAIFormSession(prior).Updates(map[string]any{"step_index": session.StepIndex, "data_json": session.DataJSON, "status": "collecting", "expires_at": time.Now().Add(aiFormSessionTTL)}); result.Error != nil || result.RowsAffected == 0 {
 			return aiFormRuntimeResult{handled: true, reply: "Perubahan belum bisa disiapkan. Boleh coba lagi sebentar?"}
 		}
 		if natural {
@@ -439,7 +520,9 @@ func handleAIFormAnswer(session models.AIFormSession, text, actionID string) aiF
 		if session.StepIndex > 0 {
 			session.StepIndex--
 			session.Status = "collecting"
-			database.DB.Model(&session).Updates(map[string]any{"step_index": session.StepIndex, "status": "collecting", "expires_at": time.Now().Add(aiFormSessionTTL)})
+			if result := pendingAIFormSession(prior).Updates(map[string]any{"step_index": session.StepIndex, "status": "collecting", "expires_at": time.Now().Add(aiFormSessionTTL)}); result.Error != nil || result.RowsAffected == 0 {
+				return aiFormRuntimeResult{handled: true, reply: serviceClarification}
+			}
 		}
 		if conversationalAIFormEnabled(session.AgentID) {
 			return aiFormConversationResult(session, form, steps, false)
@@ -449,12 +532,12 @@ func handleAIFormAnswer(session models.AIFormSession, text, actionID string) aiF
 	if actionID == "" && conversationalAIFormEnabled(session.AgentID) {
 		return collectAIFormConversation(session, form, text, false)
 	}
-	if isGenericGreetingMessage(text) {
+	if action == "" && isGenericGreetingMessage(text) {
 		if session.Status == "confirming" {
 			return aiFormConfirmation(session, form, steps)
 		}
 		result := aiFormQuestion(session, form, steps[session.StepIndex], session.StepIndex, len(steps))
-		result.reply = "Halo kak, kita bisa lanjutkan datanya ya. " + result.reply
+		result.reply = "Halo, kita lanjutkan ya. " + result.reply
 		return result
 	}
 	if session.Status == "confirming" {
@@ -464,7 +547,7 @@ func handleAIFormAnswer(session models.AIFormSession, text, actionID string) aiF
 		return aiFormConfirmation(session, form, steps)
 	}
 	step := steps[session.StepIndex]
-	answer, valid := aiFormAnswerValue(step, text, actionID, session.ID)
+	answer, valid := aiFormAnswerValue(step, text)
 	if !valid {
 		result := aiFormQuestion(session, form, step, session.StepIndex, len(steps))
 		result.reply = "Jawaban belum sesuai. " + result.reply
@@ -474,7 +557,9 @@ func handleAIFormAnswer(session models.AIFormSession, text, actionID string) aiF
 		return applyAIFormExtraction(session, form, "", services.ServiceExtraction{Fields: map[string]services.ServiceFieldValue{step.Key: {Value: answer, Evidence: text}}})
 	}
 	data := map[string]string{}
-	_ = json.Unmarshal([]byte(session.DataJSON), &data)
+	if json.Unmarshal([]byte(session.DataJSON), &data) != nil || data == nil {
+		return staleServiceAction()
+	}
 	data[step.Key] = answer
 	encoded, _ := json.Marshal(data)
 	session.StepIndex++
@@ -482,10 +567,13 @@ func handleAIFormAnswer(session models.AIFormSession, text, actionID string) aiF
 	session.ExpiresAt = time.Now().Add(aiFormSessionTTL)
 	if session.StepIndex >= len(steps) {
 		session.Status = "confirming"
-		database.DB.Model(&session).Updates(map[string]any{"step_index": session.StepIndex, "data_json": session.DataJSON, "status": session.Status, "expires_at": session.ExpiresAt})
+	}
+	if result := pendingAIFormSession(prior).Updates(map[string]any{"step_index": session.StepIndex, "data_json": session.DataJSON, "status": session.Status, "expires_at": session.ExpiresAt}); result.Error != nil || result.RowsAffected == 0 {
+		return aiFormRuntimeResult{handled: true, reply: serviceClarification}
+	}
+	if session.Status == "confirming" {
 		return aiFormConfirmation(session, form, steps)
 	}
-	database.DB.Model(&session).Updates(map[string]any{"step_index": session.StepIndex, "data_json": session.DataJSON, "expires_at": session.ExpiresAt})
 	return aiFormQuestion(session, form, steps[session.StepIndex], session.StepIndex, len(steps))
 }
 
@@ -495,7 +583,7 @@ func handleAIFormImageAnswer(agentID uint, sender, answer, messageID string, nee
 		return aiFormRuntimeResult{}, false, false
 	}
 	var form models.AIForm
-	if database.DB.Where("agent_id = ?", agentID).First(&form, session.FormID).Error != nil {
+	if database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).First(&form, session.FormID).Error != nil {
 		return aiFormRuntimeResult{}, false, false
 	}
 	steps := parseAIFormSteps(form)
@@ -503,13 +591,16 @@ func handleAIFormImageAnswer(agentID uint, sender, answer, messageID string, nee
 		return aiFormConfirmation(session, form, steps), true, false
 	}
 	step := steps[session.StepIndex]
-	if _, valid := aiFormAnswerValue(step, answer, "", session.ID); !valid {
+	if _, valid := aiFormAnswerValue(step, answer); !valid {
 		result := aiFormQuestion(session, form, step, session.StepIndex, len(steps))
 		result.reply = "Isi foto belum dapat dijadikan jawaban yang sesuai. " + result.reply
 		return result, true, false
 	}
+	prior := session
 	data := map[string]string{}
-	_ = json.Unmarshal([]byte(session.DataJSON), &data)
+	if json.Unmarshal([]byte(session.DataJSON), &data) != nil || data == nil {
+		return staleServiceAction(), true, false
+	}
 	if messageID != "" {
 		data["_media_"+step.Key] = messageID
 	}
@@ -518,22 +609,18 @@ func handleAIFormImageAnswer(agentID uint, sender, answer, messageID string, nee
 	}
 	encoded, _ := json.Marshal(data)
 	session.DataJSON = string(encoded)
-	database.DB.Model(&session).Update("data_json", session.DataJSON)
+	if result := pendingAIFormSession(prior).Update("data_json", session.DataJSON); result.Error != nil || result.RowsAffected == 0 {
+		return aiFormRuntimeResult{}, false, false
+	}
 	return handleAIFormAnswer(session, answer, ""), true, true
 }
 
-func aiFormAnswerValue(step aiFormStepConfig, text, actionID string, sessionID uint) (string, bool) {
+func aiFormAnswerValue(step aiFormStepConfig, text string) (string, bool) {
 	value := strings.TrimSpace(text)
 	if !step.Required && strings.EqualFold(value, "lewati") {
 		return "", true
 	}
-	if strings.HasPrefix(actionID, fmt.Sprintf("ai_form:%d:option:", sessionID)) {
-		raw := strings.TrimPrefix(actionID, fmt.Sprintf("ai_form:%d:option:", sessionID))
-		index, err := strconv.Atoi(raw)
-		if err == nil && index >= 0 && index < len(step.Options) {
-			return step.Options[index], true
-		}
-	}
+
 	if value == "" {
 		return "", !step.Required
 	}
@@ -577,11 +664,11 @@ func aiFormSummary(form models.AIForm, steps []aiFormStepConfig, dataJSON string
 func aiFormConfirmation(session models.AIFormSession, form models.AIForm, steps []aiFormStepConfig, natural ...bool) aiFormRuntimeResult {
 	result := aiFormRuntimeResult{
 		handled: true,
-		reply:   aiFormSummary(form, steps, session.DataJSON) + "\n\nSudah benar, kak? Silakan konfirmasikan kalau sudah sesuai supaya permintaannya saya catat. Kalau ada yang keliru, sampaikan koreksinya; kalau belum siap, boleh ditunda.",
+		reply:   aiFormSummary(form, steps, session.DataJSON) + "\n\nSudah benar? Balas *konfirmasi* agar permintaannya saya catat. Jika perlu, sampaikan koreksinya atau lanjutkan nanti.",
 		buttons: []services.ReplyButton{
-			{ID: fmt.Sprintf("ai_form:%d:confirm", session.ID), Text: "Data sudah benar"},
-			{ID: fmt.Sprintf("ai_form:%d:edit", session.ID), Text: "Ubah data"},
-			{ID: fmt.Sprintf("ai_form:%d:cancel", session.ID), Text: "Batalkan"},
+			{ID: serviceAction(session, form, "confirm"), Text: "Data sudah benar"},
+			{ID: serviceAction(session, form, "edit"), Text: "Ubah data"},
+			{ID: serviceAction(session, form, "cancel"), Text: "Batalkan"},
 		},
 	}
 	if len(natural) > 0 && natural[0] {
@@ -602,79 +689,26 @@ func isAIFormConfirmationMessage(message string) bool {
 	return aiFormConfirmText.MatchString(strings.TrimSpace(message))
 }
 
-// aiFormRoutingPrompt memberi AI daftar form resmi. AI hanya memilih rute; AI menyusun
-// pertanyaan sesuai konteks; validasi dan pencatatan final tetap dijalankan server.
-func aiFormRoutingPrompt(agentID uint, sender string) string {
-	var forms []models.AIForm
-	database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).Order("id desc").Limit(20).Find(&forms)
-	if len(forms) == 0 {
-		return ""
+// Free-text recovery needs an identifiable request from the customer. Never
+// use the assistant's own questions or an unrelated older reply as intent.
+func matchFreeAIForm(agentID uint, latestUser, reply string) (models.AIForm, bool) {
+	if workflowDirectiveWords.MatchString(reply) || !replyRequestsStructuredData(reply) || !canStartAIForm(latestUser) {
+		return models.AIForm{}, false
 	}
-	var sb strings.Builder
-	sb.WriteString("FORM AI RESMI YANG TERSEDIA:\n")
-	sb.WriteString("ATURAN ROUTING NATURAL DAN WAJIB:\n")
-	sb.WriteString("- [[START_FORM:ID]] hanya jika niat pelanggan untuk benar-benar memproses layanan sudah cukup jelas dari konteks. Jika masih sekadar bertanya atau ragu, jawab natural dan ajukan maksimal satu klarifikasi halus; jangan tampilkan form.\n")
-	sb.WriteString("- [[EDIT_FORM:ID]] hanya jika pelanggan bermaksud mengoreksi, mengganti, atau melengkapi data layanan yang sebelumnya sudah tersimpan. Jangan membuat data baru untuk permintaan edit.\n")
-	sb.WriteString("- Sapaan, ucapan terima kasih, pertanyaan informasi, dan obrolan biasa tidak boleh memicu token apa pun.\n")
-	sb.WriteString("- Saat memilih token, balas HANYA satu token tanpa kalimat lain. Jangan membacakan daftar field; aplikasi menyiapkan draf, lalu AI menanyakan data yang kurang secara natural sesuai obrolan.\n")
-	for _, form := range forms {
-		sb.WriteString(fmt.Sprintf("- ID %d | %s", form.ID, strings.TrimSpace(form.Name)))
-		if goal := strings.TrimSpace(form.Goal); goal != "" {
-			sb.WriteString(" | tujuan: " + goal)
-		}
-		if hints := parseAIFormHints(form); len(hints) > 0 {
-			sb.WriteString(" | contoh: " + strings.Join(hints, "; "))
-		}
-		steps := parseAIFormSteps(form)
-		if len(steps) > 0 {
-			fields := make([]string, 0, len(steps))
-			for _, step := range steps {
-				fields = append(fields, strings.TrimSpace(step.Label))
-			}
-			sb.WriteString(" | panduan data internal (bukan naskah chat): " + strings.Join(fields, "; "))
-		}
-		sb.WriteString("\n")
+	form, ok := matchAIForm(agentID, latestUser)
+	if !ok || !replyOverlapsAIFormFields(form, reply) {
+		return models.AIForm{}, false
 	}
-	var submissions []models.AIFormSubmission
-	database.DB.Preload("Form").Where("agent_id = ? AND sender = ? AND status = ?", agentID, sender, "submitted").Order("id desc").Limit(8).Find(&submissions)
-	if len(submissions) > 0 {
-		sb.WriteString("DATA FORM PELANGGAN INI YANG SUDAH TERSIMPAN (hanya untuk memahami intent edit, jangan dibacakan seluruhnya tanpa diminta):\n")
-		for _, submission := range submissions {
-			summary := strings.Join(strings.Fields(submission.Summary), " ")
-			if len([]rune(summary)) > 320 {
-				summary = string([]rune(summary)[:320]) + "…"
-			}
-			sb.WriteString(fmt.Sprintf("- Form ID %d | kode %s | %s | data: %s\n", submission.FormID, submission.Code, submission.Form.Name, summary))
-		}
-	}
-	return sb.String()
+	return form, true
 }
 
-func startAIFormFromFreeCollection(agentID uint, sender, latestUser, conversationText, reply string) (aiFormRuntimeResult, bool) {
-	if isGenericGreetingMessage(latestUser) {
-		return aiFormRuntimeResult{}, false
-	}
-	if !replyRequestsStructuredData(reply) {
-		return aiFormRuntimeResult{}, false
-	}
-	form, matched := matchAIForm(agentID, conversationText+"\n"+reply)
-	// AI mengarang daftar field free-text: bila cuma satu form aktif, alihkan ke form itu
-	// (domain-agnostic; menghindari chat bebas tanpa pencatatan resmi).
+func startAIFormFromFreeCollection(agentID uint, sender, latestUser, reply string) (aiFormRuntimeResult, bool) {
+	form, matched := matchFreeAIForm(agentID, latestUser, reply)
 	if !matched {
-		var forms []models.AIForm
-		database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).Order("id desc").Limit(5).Find(&forms)
-		if len(forms) == 1 {
-			form, matched = forms[0], true
-		}
-	}
-	if !matched || !replyOverlapsAIFormFields(form, reply) {
 		return aiFormRuntimeResult{}, false
 	}
 	if messageHasEditIntent(latestUser) {
-		var submission models.AIFormSubmission
-		if database.DB.Where("agent_id = ? AND sender = ? AND form_id = ? AND status = ?", agentID, sender, form.ID, "submitted").Order("id desc").First(&submission).Error == nil {
-			return startAIFormEdit(form, submission, sender), true
-		}
+		return formEditResult(form, sender, latestUser), true
 	}
 	return startAIForm(form, sender, latestUser), true
 }
@@ -729,130 +763,222 @@ func replyRequestsStructuredData(reply string) bool {
 			return true
 		}
 	}
-	// Pola daftar field: beberapa baris "Label:" berturut-turut.
-	colonFields := 0
-	for _, ln := range strings.Split(reply, "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln == "" {
-			continue
-		}
-		if strings.HasSuffix(ln, ":") && len([]rune(ln)) <= 40 {
-			colonFields++
-		}
-	}
-	return colonFields >= 2
+	return hasBlankFormFields(reply)
 }
 
-func replyOverlapsAIFormFields(form models.AIForm, reply string) bool {
-	replyTokens := aiFormTokens(reply)
-	for _, step := range parseAIFormSteps(form) {
-		if aiFormOverlapScore(replyTokens, aiFormTokens(step.Label), 1) > 0 {
+// Filled sections such as "Harga:\nRp100.000\nAlamat:\n..." aren't a form.
+func hasBlankFormFields(reply string) bool {
+	previousEmpty := false
+	for _, line := range strings.Split(reply, "\n") {
+		line = strings.Trim(strings.TrimSpace(line), " *\t")
+		if line == "" {
+			continue
+		}
+		empty := strings.HasSuffix(line, ":") && len([]rune(line)) <= 40
+		if previousEmpty && empty {
 			return true
 		}
+		previousEmpty = empty
 	}
-	// AI sering menamai field generik (nama/alamat/jumlah) meski label form beda sedikit.
-	// Cukup bila reply meminta ≥2 field umum yang relevan form order/booking generik.
-	lower := strings.ToLower(reply)
-	generic := 0
-	for _, g := range []string{"nama", "alamat", "jumlah", "ukuran", "warna", "produk", "penerima", "jadwal", "paket"} {
-		if strings.Contains(lower, g) {
-			generic++
-		}
-	}
-	if generic >= 2 && (strings.Contains(strings.ToLower(form.Name+form.Goal), "order") ||
-		strings.Contains(strings.ToLower(form.Name+form.Goal), "pesan") ||
-		strings.Contains(strings.ToLower(form.Name+form.Goal), "booking") ||
-		strings.Contains(strings.ToLower(form.Name+form.Goal), "daftar") ||
-		strings.Contains(strings.ToLower(form.Name+form.Goal), "jemput") ||
-		strings.Contains(strings.ToLower(form.Name+form.Goal), "donasi") ||
-		len(parseAIFormSteps(form)) > 0) {
+	return false
+}
+
+// Ignore a model-invented blank form if no configured product or service
+// accepted it. A normal answer mentioning a field or giving a price is fine.
+func unconfiguredFormRequest(reply string) bool {
+	if hasBlankFormFields(reply) {
 		return true
+	}
+	text := serviceWords(reply)
+	return serviceDataPrompt.MatchString(text) && servicePersonalField.MatchString(text)
+}
+
+var serviceDataPrompt = regexp.MustCompile(`\b(?:(?:silakan|silahkan|mohon|tolong|boleh) (?:kirim|kirimkan|isi|tulis|lengkapi|sebutkan|berikan)|lengkapi data)\b`)
+var servicePersonalField = regexp.MustCompile(`\b(?:nama lengkap|alamat lengkap|nomor hp|nomor telepon|no hp|nomor identitas|data diri)\b`)
+
+func replyOverlapsAIFormFields(form models.AIForm, reply string) bool {
+	// Compare actual field names, not shared courtesies like "boleh dibantu".
+	fieldTokens := func(text string) []string {
+		words := aiFormTokens(text)
+		out := words[:0]
+		for _, word := range words {
+			switch word {
+			case "dibantu", "bantu", "silakan", "silahkan", "tolong", "mohon", "berapa",
+				"kapan", "berikut", "jawab", "isi", "lengkapi", "kirim", "kirimkan", "lengkap", "data":
+				continue
+			}
+			out = append(out, strings.TrimSuffix(word, "nya"))
+		}
+		return out
+	}
+	requested := fieldTokens(reply)
+	for _, step := range parseAIFormSteps(form) {
+		if aiFormOverlapScore(requested, fieldTokens(step.SummaryLabel+" "+step.Label), 1) > 0 {
+			return true
+		}
 	}
 	return false
 }
 
 var startFormDirectiveRe = regexp.MustCompile(`(?i)\[\[\s*START_FORM\s*:\s*([^\]]+?)\s*\]\]`)
 
-func handleAIFormDirective(agentID uint, sender, reply string, initialMessage ...string) (aiFormRuntimeResult, bool) {
-	if formID, found, valid := parseEditAIFormDirective(reply); found {
-		if !valid {
-			return aiFormRuntimeResult{handled: true, reply: "Maaf kak, data yang ingin diubah belum dapat dikenali. Boleh sebutkan layanan yang dimaksud?"}, true
-		}
-		var form models.AIForm
-		var submission models.AIFormSubmission
-		if database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).First(&form, formID).Error != nil ||
-			database.DB.Where("agent_id = ? AND sender = ? AND form_id = ? AND status = ?", agentID, sender, formID, "submitted").Order("id desc").First(&submission).Error != nil {
-			return aiFormRuntimeResult{handled: true, reply: "Saya belum menemukan data lama untuk layanan itu. Jika ingin membuat data baru, sampaikan kebutuhannya ya kak."}, true
-		}
-		return startAIFormEdit(form, submission, sender), true
+func formEditResult(form models.AIForm, sender, message string) aiFormRuntimeResult {
+	submission, notice := submissionForEdit(form, sender, message)
+	if notice != "" {
+		return aiFormRuntimeResult{handled: true, reply: notice}
 	}
-	// Deteksi intent START_FORM (termasuk format longgar / placeholder "ID").
-	if !startFormDirectiveRe.MatchString(reply) && !strings.Contains(strings.ToUpper(reply), "START_FORM") {
+	return startAIFormEdit(form, submission, sender)
+}
+
+func handleAIFormDirective(agentID uint, sender, reply string, initialMessage ...string) (aiFormRuntimeResult, bool) {
+	latest := ""
+	if len(initialMessage) > 0 {
+		latest = initialMessage[0]
+	}
+	if formID, found, valid := parseEditAIFormDirective(reply); found {
+		var form models.AIForm
+		if !valid || !canEditAIForm(latest) || database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).First(&form, formID).Error != nil {
+			return aiFormRuntimeResult{handled: true, reply: serviceClarification}, true
+		}
+		return formEditResult(form, sender, latest), true
+	}
+	if !strings.Contains(strings.ToUpper(reply), "START_FORM") {
 		return aiFormRuntimeResult{}, false
 	}
-	form, ok := resolveStartFormTarget(agentID, reply)
-	if !ok {
-		return aiFormRuntimeResult{handled: true, reply: "Maaf, form layanan belum bisa dimulai. Silakan tuliskan kebutuhanmu sekali lagi."}, true
+	if form, ok := resolveServiceStart(agentID, reply, latest); ok {
+		return startAIForm(form, sender, latest), true
 	}
-	return startAIForm(form, sender, initialMessage...), true
+	return aiFormRuntimeResult{handled: true, reply: serviceClarification}, true
 }
 
-// resolveStartFormTarget memilih form dari token [[START_FORM:…]] atau fallback
-// aman (satu form aktif / cocok nama) — domain-agnostic.
+// A question about a service or an explicit refusal is not permission to
+// start collecting customer information, even if the model suggests a form.
+const serviceClarification = "Boleh jelaskan layanan dan informasi yang Anda butuhkan?"
+
+const serviceMissingSubmission = "Data layanan itu belum ditemukan. Bisa cek kembali kode layanannya?"
+
+var serviceInformationOnly = regexp.MustCompile(`\b(?:(?:belum|tidak|nggak|gak|ga|ngga|tak|enggak) (?:mau|ingin|jadi|perlu|dulu|berminat|daftar|booking|pesan|lanjut)|(?:cuma|hanya|sekadar|sekedar) (?:mau |ingin )?(?:tanya|nanya|bertanya|cek|lihat|info)|jangan|batal|batalkan|berapa|berapakah|bagaimana|gimana|apa itu|apa (?:saja )?(?:syarat|ketentuan)|(?:minta|mau|ingin|butuh|boleh) (?:info|informasi|tanya|nanya|lihat|cek))\b`)
+var serviceQuestion = regexp.MustCompile(`\b(?:apa|apakah|cara|kapan|dimana|di mana|syarat|biaya|harga|tarif|tersedia|ada slot|jam buka|buka jam|info|informasi|jelaskan|tanya|nanya)\b`)
+
+func serviceWords(message string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(message), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	}), " ")
+}
+
+func canStartAIForm(message string) bool {
+	text := serviceWords(message)
+	return text != "" && !strings.ContainsAny(message, "?？") && !workflowRejection.MatchString(text) && !isGenericGreetingMessage(text) && !serviceInformationOnly.MatchString(text) && !serviceQuestion.MatchString(text)
+}
+
+func canEditAIForm(message string) bool {
+	return canStartAIForm(message) && messageHasEditIntent(message)
+}
+
+func matchesAIFormHint(form models.AIForm, message string) bool {
+	text := " " + serviceWords(message) + " "
+	for _, hint := range parseAIFormHints(form) {
+		if h := serviceWords(hint); h != "" && strings.Contains(text, " "+h+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// Shared verbs are not evidence of a specific service. For example, booking
+// a repair must not match a consultation just because both use "booking".
+func serviceTopicTokens(text string) []string {
+	tokens := aiFormTokens(text)
+	topics := tokens[:0]
+	for _, token := range tokens {
+		switch token {
+		case "tolong", "minat", "butuh", "proses", "buat", "buatkan", "mulai",
+			"pesan", "pesankan", "pesanan", "pemesanan", "order", "booking", "reservasi",
+			"daftar", "daftarkan", "mendaftar", "pendaftaran", "jadwal", "jadwalkan",
+			"layanan", "form", "permintaan", "catat", "mencatat", "pelanggan",
+			"ubah", "ganti", "koreksi", "revisi", "perbarui", "edit", "data":
+			continue
+		}
+		topics = append(topics, token)
+	}
+	return topics
+}
+
+func mentionsServiceTopic(form models.AIForm, message string) bool {
+	if matchesAIFormHint(form, message) {
+		return true
+	}
+	topics := serviceTopicTokens(form.Name)
+	if len(topics) == 0 {
+		// A service may itself be named "Booking" or "Pendaftaran".
+		return aiFormOverlapScore(aiFormTokens(message), aiFormTokens(form.Name), 1) > 0
+	}
+	q := serviceTopicTokens(message)
+	if aiFormOverlapScore(q, topics, 1) > 0 {
+		return true
+	}
+	for _, hint := range parseAIFormHints(form) {
+		if aiFormOverlapScore(q, serviceTopicTokens(hint), 1) > 0 {
+			return true
+		}
+	}
+	return aiFormOverlapScore(q, serviceTopicTokens(form.Goal), 1) > 0
+}
+
+// Only an explicit directive can use a short confirmation from an ongoing
+// conversation. Free-text recovery needs the topic in the current message.
+var serviceRequest = regexp.MustCompile(`\b(?:tolong|mau|ingin|minat|pesankan|daftarkan|jadwalkan|buatkan|proses|lanjut|lanjutkan|setuju)\b`)
+
+func allowServiceStart(form models.AIForm, message string) bool {
+	if !canStartAIForm(message) || messageHasEditIntent(message) {
+		return false
+	}
+	if matchesAIFormHint(form, message) {
+		return true
+	}
+	return mentionsServiceTopic(form, message) && (hasAIFormStartIntent(aiFormTokens(message)) ||
+		serviceRequest.MatchString(serviceWords(message)))
+}
+
+// Resolve only the requested enabled service. Invalid IDs, a disabled service,
+// placeholders and ambiguous names cannot silently choose another service.
 func resolveStartFormTarget(agentID uint, reply string) (models.AIForm, bool) {
-	var forms []models.AIForm
-	database.DB.Where("agent_id = ? AND enabled = ?", agentID, true).Order("id desc").Limit(50).Find(&forms)
-	if len(forms) == 0 {
+	matches := startFormDirectiveRe.FindAllStringSubmatch(reply, 2)
+	upper := strings.ToUpper(reply)
+	if !oneWorkflowDirective(reply) || len(matches) != 1 || strings.Count(upper, "START_FORM") != 1 || strings.Contains(upper, "EDIT_FORM") {
 		return models.AIForm{}, false
 	}
-	// 1) ID numerik dari directive.
-	if m := startFormDirectiveRe.FindStringSubmatch(reply); len(m) == 2 {
-		raw := strings.TrimSpace(m[1])
-		if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
-			for _, f := range forms {
-				if uint64(f.ID) == id {
-					return f, true
-				}
-			}
-		}
-		// 2) Model kadang menulis nama form: [[START_FORM:Order Kaos]]
-		rawLower := strings.ToLower(raw)
-		if rawLower != "" && rawLower != "id" {
-			for _, f := range forms {
-				if strings.EqualFold(strings.TrimSpace(f.Name), raw) ||
-					strings.Contains(strings.ToLower(f.Name), rawLower) {
-					return f, true
-				}
-			}
-		}
+	raw := strings.TrimSpace(matches[0][1])
+	if raw == "" || strings.EqualFold(raw, "ID") {
+		return models.AIForm{}, false
 	}
-	// 3) Satu form aktif saja → pakai itu (hindari gagal total karena ID salah).
-	if len(forms) == 1 {
-		return forms[0], true
-	}
-	// 4) Cocokkan nama form yang disebut di reply di luar token.
-	replyLower := strings.ToLower(reply)
-	for _, f := range forms {
-		name := strings.TrimSpace(strings.ToLower(f.Name))
-		if name != "" && strings.Contains(replyLower, name) {
-			return f, true
+	query := database.DB.Where("agent_id = ? AND enabled = ?", agentID, true)
+	if id, err := strconv.ParseUint(raw, 10, 64); err == nil {
+		var form models.AIForm
+		if id == 0 || query.Where("id = ?", id).First(&form).Error != nil {
+			return models.AIForm{}, false
 		}
+		return form, true
 	}
-	return models.AIForm{}, false
+	var forms []models.AIForm
+	if err := query.Where("LOWER(name) = ?", strings.ToLower(raw)).Limit(2).Find(&forms).Error; err != nil || len(forms) != 1 {
+		return models.AIForm{}, false
+	}
+	return forms[0], true
 }
 
+var editFormDirectiveRe = regexp.MustCompile(`(?i)\[\[\s*EDIT_FORM\s*:\s*([0-9]+)\s*\]\]`)
+
 func parseEditAIFormDirective(reply string) (uint, bool, bool) {
-	const prefix = "[[EDIT_FORM:"
-	start := strings.Index(reply, prefix)
-	if start < 0 {
+	upper := strings.ToUpper(reply)
+	if !strings.Contains(upper, "EDIT_FORM") {
 		return 0, false, false
 	}
-	remainder := reply[start+len(prefix):]
-	end := strings.Index(remainder, "]]")
-	if end < 1 {
+	match := editFormDirectiveRe.FindStringSubmatch(reply)
+	if !oneWorkflowDirective(reply) || match == nil || strings.Count(upper, "EDIT_FORM") != 1 || strings.Contains(upper, "START_FORM") {
 		return 0, true, false
 	}
-	formID, err := strconv.ParseUint(strings.TrimSpace(remainder[:end]), 10, 64)
+	formID, err := strconv.ParseUint(match[1], 10, 64)
 	return uint(formID), true, err == nil && formID > 0
 }
 
@@ -873,6 +999,9 @@ func matchAIForm(agentID uint, text string) (models.AIForm, bool) {
 	}
 	ranked := []aiFormCandidate{}
 	for _, form := range forms {
+		if !mentionsServiceTopic(form, text) || (!messageHasEditIntent(text) && !allowServiceStart(form, text)) {
+			continue
+		}
 		score := aiFormIntentScore(form, text, qTokens)
 		if score >= 5 {
 			ranked = append(ranked, aiFormCandidate{form: form, score: score})
@@ -882,21 +1011,22 @@ func matchAIForm(agentID uint, text string) (models.AIForm, bool) {
 		return models.AIForm{}, false
 	}
 	sort.Slice(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+	if len(ranked) > 1 && ranked[0].score == ranked[1].score {
+		return models.AIForm{}, false
+	}
 	return ranked[0].form, true
 }
 
 func aiFormIntentScore(form models.AIForm, raw string, qTokens []string) int {
-	rawLower := strings.ToLower(raw)
 	score := 0
+	if matchesAIFormHint(form, raw) {
+		score += 10
+	}
 	for _, hint := range parseAIFormHints(form) {
-		hintLower := strings.ToLower(hint)
-		if hintLower != "" && strings.Contains(rawLower, hintLower) {
-			score += 10
-		}
 		score += aiFormOverlapScore(qTokens, aiFormTokens(hint), 3)
 	}
 	score += aiFormOverlapScore(qTokens, aiFormTokens(form.Name), 4)
-	score += aiFormOverlapScore(qTokens, aiFormTokens(form.Goal), 2)
+	score += aiFormOverlapScore(qTokens, serviceTopicTokens(form.Goal), 3)
 	if hasAIFormStartIntent(qTokens) {
 		score += 2
 	}

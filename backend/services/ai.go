@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -193,12 +193,6 @@ func presetByKey(key string) aiPreset {
 
 // activePreset selects the saved chat provider; credentials never cross providers.
 func activePreset() aiPreset {
-	if ActiveAIProvider() == "custom" {
-		return customPreset()
-	}
-	if ActiveAIProvider() == "codingportal" {
-		return codingPortalPreset()
-	}
 	if ActiveAIProvider() == "deepseek" {
 		return deepSeekPreset()
 	}
@@ -221,7 +215,7 @@ func clientForPreset(p aiPreset) *openai.Client {
 	}
 	cfg := openai.DefaultConfig(apiKey)
 	cfg.BaseURL = p.BaseURL
-	httpClient := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	httpClient := &http.Client{Timeout: 45 * time.Second}
 	if p.Key == "deepseek" && p.BaseURL == deepSeekBase {
 		httpClient.Transport = deepSeekSimpleTransport{inner: http.DefaultTransport}
 	}
@@ -232,20 +226,11 @@ func clientForPreset(p aiPreset) *openai.Client {
 }
 
 func apiKeyForPreset(p aiPreset) string {
-	if p.Key == "custom" {
-		if p.BaseURL == "" {
-			return ""
-		}
-		return p.APIKey
-	}
 	if p.APIKey != "" {
 		return p.APIKey
 	}
 	if p.BaseURL == openRouterBase {
 		return apiKeyFromDB("api_key", "OPENROUTER_API_KEY")
-	}
-	if p.BaseURL == codingPortalBase {
-		return apiKeyFromDB("codingportal_api_key", "CODINGPORTAL_API_KEY")
 	}
 	if p.BaseURL == deepSeekBase {
 		return apiKeyFromDB("deepseek_api_key", "DEEPSEEK_API_KEY")
@@ -393,8 +378,9 @@ type RetrievalTrace struct {
 	// (answer/clarification/social/workflow). Kosong bila giliran berakhir tanpa
 	// jawaban disetujui, misalnya karena handoff. Dipakai dashboard untuk
 	// menonaktifkan koreksi pada balasan sosial.
-	AnswerKind    string
-	AnswerSources []AnswerSource
+	AnswerKind     string
+	AnswerSources  []AnswerSource
+	AnswerProducts []AnswerProduct
 }
 
 // ChatResult hasil ChatWithKnowledge beserta jejak retrieval dan lampiran media.
@@ -906,7 +892,7 @@ func safeUngroundedReply() string {
 // nonaktif atau error, jatuh ke pencocokan kata kunci/tag (cara lama).
 // toneInstruction menerjemahkan pilihan tone dari dashboard menjadi arahan gaya bahasa.
 func toneInstruction(tone string) string {
-	const override = " Instruksi GAYA BAHASA ini mengesampingkan gaya bahasa berbeda yang mungkin tertulis di persona."
+	const override = " Instruksi GAYA BAHASA ini mengesampingkan gaya bahasa berbeda di persona. Tetap ikuti sapaan pilihan pemilik dan batasan yang lebih ketat seperti larangan emoji. Sapaan pada contoh hanya ilustrasi."
 	switch strings.ToLower(strings.TrimSpace(tone)) {
 	case "formal":
 		return override + " Pakai bahasa formal, sopan, dan profesional; hindari slang dan emoji."
@@ -915,7 +901,7 @@ func toneInstruction(tone string) string {
 	case "persuasif":
 		return override + " Pakai gaya persuasif yang meyakinkan dan lembut mengajak, tetap sopan."
 	case "ramah", "":
-		return override + " Pakai gaya ramah dan hangat, sopan, boleh menyapa akrab seperti \"kak\"."
+		return override + " Pakai gaya ramah dan hangat, sopan. Gunakan sapaan persona bila menyapa, tanpa menyisipkan sapaan di setiap jawaban."
 	default:
 		return "" // Ikuti Persona: tidak menambahkan aturan gaya.
 	}
@@ -1164,12 +1150,12 @@ func sanitizeCustomerFacingReply(reply string) string {
 
 // searchKnowledge mengembalikan knowledge terpilih, mode retrieval, dan similarity teratas (0 bila keyword-only).
 // v2: multi-sinyal (semantic + keyword + source + freshness) + dedupe + resolusi konflik angka.
-func searchKnowledge(agentID uint, msg string) ([]models.Knowledge, string, float64) {
+func (q *retrievalQuery) searchKnowledge(agentID uint) ([]models.Knowledge, string, float64) {
 	items := KnowledgeFor(agentID) // dari cache memori (embedding sudah di-parse)
 	if len(items) == 0 {
 		return nil, "none", 0
 	}
-	return selectKnowledgeAdvanced(msg, items)
+	return q.selectKnowledge(context.Background(), items, adaptiveKnowledgeLimit(q.text))
 }
 
 func mergeKnowledgeResults(primary, secondary []models.Knowledge, limit int) []models.Knowledge {
@@ -1205,12 +1191,17 @@ func mergeKnowledgeResults(primary, secondary []models.Knowledge, limit int) []m
 // productKnowledgeContext memilih produk relevan via hybrid keyword + semantic embedding.
 // Mengembalikan blok prompt dan ID produk yang disuntikkan (untuk metrics).
 func productKnowledgeContext(agentID uint, msg string) (string, []uint) {
+	q := retrievalQuery{text: msg}
+	return q.productContext(agentID)
+}
+
+func (q *retrievalQuery) productContext(agentID uint) (string, []uint) {
 	items := ProductsFor(agentID)
 	if len(items) == 0 {
 		return "", nil
 	}
 
-	qTokens := tokenizeQuery(msg)
+	qTokens := tokenizeQuery(q.text)
 	asksCatalog := productCatalogIntent(qTokens)
 	// Tanpa token bermakna dan bukan intent katalog → tidak inject produk.
 	if len(qTokens) == 0 && !asksCatalog {
@@ -1220,7 +1211,7 @@ func productKnowledgeContext(agentID uint, msg string) (string, []uint) {
 	var qVec []float32
 	var querySignature string
 	if EmbeddingEnabled() {
-		if vec, signature, err := embedContextWithSignature(context.Background(), msg); err == nil {
+		if vec, signature, err := q.embedding(context.Background()); err == nil {
 			qVec, querySignature = vec, signature
 		}
 	}

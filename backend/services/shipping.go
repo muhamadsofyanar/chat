@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -39,7 +39,10 @@ func CheckShippingCost(origin, destination int, weight int, couriers []string) (
 	form.Set("price", "lowest")
 
 	reqURL := config.Env("RAJAONGKIR_BASE_URL", "https://rajaongkir.komerce.id/api/v1") + "/calculate/domestic-cost"
-	httpReq, _ := http.NewRequest("POST", reqURL, strings.NewReader(form.Encode()))
+	httpReq, err := http.NewRequest("POST", reqURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("alamat layanan ongkir tidak valid")
+	}
 	httpReq.Header.Set("key", apiKey)
 	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
@@ -67,12 +70,22 @@ func CheckShippingCost(origin, destination int, weight int, couriers []string) (
 	if err := json.Unmarshal(body, &apiResp); err != nil {
 		return nil, fmt.Errorf("gagal parse respon: %w", err)
 	}
-	if apiResp.Meta.Code != 200 {
+	if resp.StatusCode != http.StatusOK || apiResp.Meta.Code != 200 {
 		return nil, fmt.Errorf("RajaOngkir error: %s", apiResp.Meta.Message)
 	}
 
 	var results []ShippingResult
 	for _, r := range apiResp.Data {
+		enabled := false
+		for _, courier := range couriers {
+			if strings.EqualFold(courier, r.Code) {
+				enabled = true
+				break
+			}
+		}
+		if !enabled || r.Cost <= 0 || strings.TrimSpace(r.Service) == "" {
+			continue
+		}
 		results = append(results, ShippingResult{
 			Courier:  strings.ToUpper(r.Code),
 			Service:  r.Service,
@@ -90,34 +103,26 @@ func ResolveCity(query string) []models.ShippingCity {
 		return nil
 	}
 	var cities []models.ShippingCity
-	database.DB.Where("search_text LIKE ?", "%"+query+"%").Order("city_name asc").Limit(5).Find(&cities)
-	if len(cities) > 0 {
+	// A partial village, province or a misspelled city must not silently
+	// become a single confirmed destination. Do not drop qualifiers ("Barat").
+	pattern := "%" + query + "%"
+	if err := database.DB.Where("search_text LIKE ? OR LOWER(full_name) LIKE ?", pattern, pattern).Order("city_name asc, id asc").Limit(5).Find(&cities).Error; err != nil {
+		return nil
+	}
+	if len(cities) == 0 {
+		cities = SearchCityViaAPI(query)
+	}
+	if len(cities) != 1 {
 		return cities
 	}
-	// Fallback 1: coba per kata (mis. "jakarta utara" tetap menemukan "jakarta").
-	words := strings.Fields(query)
-	if len(words) > 1 {
-		for _, w := range words {
-			if len(w) < 3 {
-				continue
-			}
-			database.DB.Where("search_text LIKE ?", "%"+w+"%").Order("city_name asc").Limit(5).Find(&cities)
-			if len(cities) > 0 {
-				return cities
-			}
-		}
-	}
-	// Fallback 2: coba empat karakter awal untuk toleransi typo ringan.
-	runes := []rune(query)
-	if len(runes) >= 4 {
-		prefix := string(runes[:4])
-		database.DB.Where("search_text LIKE ?", "%"+prefix+"%").Order("city_name asc").Limit(5).Find(&cities)
-		if len(cities) > 0 {
+	city := cities[0]
+	for _, component := range append(strings.Split(city.FullName, ","), city.CityName) {
+		name := strings.ToLower(strings.TrimSpace(component))
+		if name == query || strings.TrimPrefix(name, "kota ") == query || strings.TrimPrefix(name, "kabupaten ") == query || strings.TrimPrefix(name, "kab. ") == query {
 			return cities
 		}
 	}
-	// Fallback: search via API langsung (kalau DB belum di-seed)
-	return SearchCityViaAPI(query)
+	return nil
 }
 
 // SearchCityViaAPI mencari kota langsung ke RajaOngkir V2.
@@ -128,7 +133,10 @@ func SearchCityViaAPI(query string) []models.ShippingCity {
 	}
 	baseURL := config.Env("RAJAONGKIR_BASE_URL", "https://rajaongkir.komerce.id/api/v1")
 	reqURL := fmt.Sprintf("%s/destination/domestic-destination?search=%s&limit=5", baseURL, url.QueryEscape(query))
-	httpReq, _ := http.NewRequest("GET", reqURL, nil)
+	httpReq, err := http.NewRequest("GET", reqURL, nil)
+	if err != nil {
+		return nil
+	}
 	httpReq.Header.Set("key", apiKey)
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(httpReq)
@@ -136,8 +144,10 @@ func SearchCityViaAPI(query string) []models.ShippingCity {
 		return nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
 	body, _ := io.ReadAll(resp.Body)
-
 	var apiResp struct {
 		Data []struct {
 			ID       int    `json:"id"`

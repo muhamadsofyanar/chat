@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 // Package ui menyediakan tampilan terminal yang rapi (banner/kotak) untuk
 // pesan penting ke pengguna, terpisah dari log teknis ber-timestamp.
@@ -11,6 +11,8 @@ package ui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -103,6 +105,10 @@ func printBox(f *os.File, color, title string, lines []string) {
 	fmt.Fprint(f, "\n"+out+"\n")
 }
 
+func linuxPackage() bool {
+	return runtime.GOOS == "linux" && filepath.Base(os.Args[0]) == "wa-server"
+}
+
 // LicenseError menampilkan kotak error lisensi (merah) lalu keluar dengan status 1.
 func LicenseError(reason string) {
 	if strings.TrimSpace(reason) == "" {
@@ -114,18 +120,26 @@ func LicenseError(reason string) {
 	}
 	body := []string{"LISENSI BELUM AKTIF", ""}
 	body = append(body, wrapWords(reason, boxMaxWidth)...)
+	if linuxPackage() {
+		body = append(body, "", "Isi LICENSE_KEY di .env dengan kode dari area member.",
+			"Simpan, lalu jalankan kembali ./wa-server.")
+		printBox(os.Stderr, colorRed, "Chatloop.id", body)
+		os.Exit(1)
+	}
 	body = append(body,
 		"",
 		"Cara mengaktifkan",
 		" 1) Beli lisensi di ngertikode.id",
 		" 2) Isi di file .env:",
 		"      LICENSE_KEY=WA-xxxx",
-		" 3) Jalankan kembali aplikasi.",
+		"      LICENSE_API_SECRET=... (dari manifest)",
+		"      LICENSE_API_URL=https://api.ngertikode.id",
+		" 3) Jalankan lagi  ->  npm run dev",
 		"",
-		"Docker/Coolify: isi LICENSE_KEY di runtime ENV.",
-		"Jika API gagal, periksa log dan hubungi vendor.",
+		"Pastikan .env di root project, lalu restart",
+		"terminal dev setelah menyimpan.",
 		"",
-		"Docs  docs/INSTALL-LOCAL.md",
+		"Docs  docs/PANDUAN-INSTALASI.pdf",
 	)
 	printBox(os.Stderr, colorRed, "Chatloop.id", body)
 	os.Exit(1)
@@ -135,6 +149,13 @@ func LicenseError(reason string) {
 func StartupOK(port string) {
 	if os.Getenv("CHATLOOP_MEMBER_MODE") == "1" {
 		printBox(os.Stdout, colorGreen, "Chatloop.id", []string{"SERVER SIAP", "", "Dashboard  http://127.0.0.1:" + port, "Kontrol    http://127.0.0.1:13330"})
+		return
+	}
+	if linuxPackage() {
+		printBox(os.Stdout, colorGreen, "Chatloop.id", []string{
+			"SERVER SIAP", "", "Dashboard  http://127.0.0.1:" + port + "/app",
+			"Tekan Ctrl+C untuk menghentikan ChatLoop.",
+		})
 		return
 	}
 	body := []string{

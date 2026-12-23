@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useMemo, useState } from 'react';
 import { isAxiosError } from 'axios';
@@ -17,6 +17,7 @@ import { normalizePhone, isValidPhone } from '../services/phone';
 import PageHeader from './PageHeader';
 import EmptyState from './common/EmptyState';
 import DataTable from './common/DataTable';
+import InteractiveReplies from './products/InteractiveReplies';
 import ProductEditor from './products/ProductEditor';
 import { productTypes } from './products/productConfig';
 
@@ -72,7 +73,7 @@ export default function ProductPanel({ agentId }: { agentId: number }) {
   const removeProduct = useDeleteProduct(agentId);
   const send = useSendProduct(agentId);
   const [editing, setEditing] = useState<Product | null | undefined>(undefined);
-  const [view, setView] = useState<'catalog' | 'orders'>('catalog');
+  const [view, setView] = useState<'catalog' | 'orders' | 'interactive'>('catalog');
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<ProductType | 'all'>('all');
   const [selectedOrder, setSelectedOrder] = useState<ProductOrder | null>(null);
@@ -108,13 +109,14 @@ export default function ProductPanel({ agentId }: { agentId: number }) {
   </Stack>;
   return <Box>
     <PageHeader title="Produk" subtitle="Katalog dan pesanan pelanggan." action={<Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>Tambah produk</Button>} />
-    <Tabs value={view} onChange={(_, value) => setView(value)} aria-label="Katalog dan pesanan" sx={{ mb: 3, borderBottom: '1px solid', borderColor: 'divider' }}><Tab value="catalog" label={`Katalog (${products.length})`} /><Tab value="orders" label={`Pesanan (${orders.length})`} /></Tabs>
+    <Tabs variant="scrollable" scrollButtons="auto" value={view} onChange={(_, value) => setView(value)} aria-label="Katalog dan pesanan" sx={{ mb: 3, borderBottom: '1px solid', borderColor: 'divider' }}><Tab value="catalog" label={`Katalog (${products.length})`} /><Tab value="orders" label={`Pesanan (${orders.length})`} /><Tab value="interactive" label="Balasan interaktif" /></Tabs>
+    {view === 'interactive' && <InteractiveReplies key={agentId} agentId={agentId} products={products} />}
     {view === 'catalog' && <Stack spacing={2.5}>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
         <TextField size="small" label="Cari produk" value={query} onChange={e => setQuery(e.target.value)} slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> } }} sx={{ flex: 1, maxWidth: { sm: 420 } }} />
         <TextField select size="small" label="Jenis produk" value={kind} onChange={e => setKind(e.target.value as ProductType | 'all')} sx={{ minWidth: 190 }}><MenuItem value="all">Semua jenis</MenuItem>{productTypes.map(t => <MenuItem value={t.value} key={t.value}>{t.label}</MenuItem>)}</TextField>
       </Stack>
-      {catalog.isError ? <Alert severity="error" action={<Button onClick={() => void catalog.refetch()}>Coba lagi</Button>}>Produk belum bisa dimuat.</Alert> : catalog.isLoading ? <Box sx={{ py: 6, textAlign: 'center' }}><CircularProgress size={28} /></Box> : !products.length ? <EmptyState icon={<InventoryIcon sx={{ fontSize: 40 }} />} title="Belum ada produk" description="Tambahkan produk fisik atau digital pertama Anda." /> : <>
+      {catalog.isError ? <Alert severity="error" action={<Button onClick={() => void catalog.refetch()}>Coba lagi</Button>}>Produk belum bisa dimuat.</Alert> : catalog.isLoading ? <Box sx={{ py: 6, textAlign: 'center' }}><CircularProgress size={28} /></Box> : !products.length ? <EmptyState illustration="package" title="Belum ada produk" description="Tambahkan produk fisik atau digital pertama Anda." /> : <>
         <Box sx={{ display: { xs: 'none', md: 'block' } }}><DataTable rows={filtered} rowKey={p => p.id} label="Katalog produk" emptyText="Tidak ada produk yang cocok." columns={[
           { id: 'product', label: 'Produk', render: identity },
           { id: 'type', label: 'Jenis', width: 170, render: typeBadge },
@@ -127,7 +129,7 @@ export default function ProductPanel({ agentId }: { agentId: number }) {
         </Stack>
       </>}
     </Stack>}
-    {view === 'orders' && (orderQuery.isError ? <Alert severity="error">Pesanan belum bisa dimuat.</Alert> : orderQuery.isLoading ? <CircularProgress size={28} /> : !orders.length ? <EmptyState icon={<InventoryIcon sx={{ fontSize: 40 }} />} title="Belum ada pesanan" description="Pesanan muncul setelah pelanggan mengonfirmasi datanya." /> : null)}
+    {view === 'orders' && (orderQuery.isError ? <Alert severity="error">Pesanan belum bisa dimuat.</Alert> : orderQuery.isLoading ? <CircularProgress size={28} /> : !orders.length ? <EmptyState illustration="package" title="Belum ada pesanan" description="Pesanan muncul setelah pelanggan mengonfirmasi datanya." /> : null)}
       {view === 'orders' && !!orders?.length && (
         <Paper variant="outlined" sx={{ mt: 2, borderRadius: 1, overflow: 'hidden' }}>
           <Stack direction="row" spacing={1} sx={{ px: 1.5, py: 1.1, justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid', borderColor: 'divider' }}>

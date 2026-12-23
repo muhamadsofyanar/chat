@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -20,9 +20,12 @@ const crmOpenTaskSQL = `SELECT 1 FROM follow_up_tasks ft WHERE ft.agent_id = con
 const crmLatestChatSQL = `SELECT ch.id FROM chat_histories ch WHERE ch.agent_id = contacts.agent_id AND ch.sender = contacts.number ORDER BY ch.created_at DESC, ch.id DESC LIMIT 1`
 const crmNextTaskSQL = `SELECT ft.id FROM follow_up_tasks ft WHERE ft.agent_id = contacts.agent_id AND ft.number = contacts.number AND ft.status IN ('pending','sending','uncertain') ORDER BY ft.due_at ASC, ft.id ASC LIMIT 1`
 
-type crmFilter struct{ Q, Tag, Stage, Segment, Sort string }
+type crmFilter struct{ Q, Tag, Stage, Segment, Sort, AdSource string }
 
 func (f *crmFilter) normalize() string {
+	if f.AdSource != "" && f.AdSource != "all" && !crmAdKey.MatchString(f.AdSource) {
+		return "Filter iklan tidak valid"
+	}
 	f.Q, f.Tag = strings.ToLower(strings.TrimSpace(f.Q)), strings.ToLower(strings.TrimSpace(f.Tag))
 	f.Stage = strings.TrimSpace(f.Stage)
 	if strings.TrimSpace(f.Stage) != "" {
@@ -72,6 +75,9 @@ func crmTags(db *gorm.DB, agentID uint) ([]string, []string, error) {
 
 func (f crmFilter) search(db *gorm.DB, agentID uint, storedTags []string) *gorm.DB {
 	q := db.Model(&models.Contact{}).Where("contacts.agent_id = ?", agentID)
+	if f.AdSource != "" {
+		q = q.Where("contacts.number IN (?)", adContactNumbers(db, agentID, f.AdSource))
+	}
 	if f.Q != "" {
 		// INSTR treats % and _ literally. Phone normalization only applies to
 		// phone-like input, so a name containing digits cannot broaden the search.
@@ -136,13 +142,26 @@ func ListSavedContacts(c *gin.Context) {
 	if !ok {
 		return
 	}
-	f := crmFilter{Q: c.Query("q"), Tag: c.Query("tag"), Stage: c.Query("stage"), Segment: c.Query("segment"), Sort: c.Query("sort")}
+	f := crmFilter{Q: c.Query("q"), Tag: c.Query("tag"), Stage: c.Query("stage"), Segment: c.Query("segment"), Sort: c.Query("sort"), AdSource: c.Query("ad_source")}
 	if message := f.normalize(); message != "" {
 		c.JSON(400, gin.H{"error": message})
 		return
 	}
 	db := database.DB.WithContext(c.Request.Context())
 	fail := func() { c.JSON(500, gin.H{"error": "Kontak belum bisa dimuat. Coba lagi."}) }
+	// Chat baru searches the complete directory locally. Keep this projection
+	// independent of the CRM page, notes, tags and follow-up aggregates.
+	if c.Query("view") == "chat" {
+		contacts := make([]services.WAContact, 0)
+		if err := db.Model(&models.Contact{}).Select("number", "name").
+			Where("agent_id = ?", id).Order("number ASC").Find(&contacts).Error; err != nil {
+			fail()
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		c.JSON(200, gin.H{"data": contacts, "total": len(contacts)})
+		return
+	}
 	allTags, storedTags, err := crmTags(db, id)
 	if err != nil {
 		fail()
@@ -206,20 +225,32 @@ func ListSavedContacts(c *gin.Context) {
 		fail()
 		return
 	}
+	var referrals map[string]adReferralView
+	if !all {
+		referrals, err = contactAds(db, id, contacts)
+		if err != nil {
+			fail()
+			return
+		}
+	}
 	data := make([]gin.H, 0, len(contacts))
 	for _, ct := range contacts {
 		var next any
 		if ct.FollowUpID != nil {
 			next = gin.H{"id": *ct.FollowUpID, "due_at": ct.FollowUpDueAt, "reason": ct.FollowUpReason, "status": ct.FollowUpStatus}
 		}
-		data = append(data, gin.H{
+		item := gin.H{
 			"id": ct.ID, "number": ct.Number, "name": ct.Name, "notes": ct.Notes, "tags": ct.Tags,
 			"lead_stage": normalizedContactStage(ct.LeadStage), "last_at": ct.LastAt, "next_follow_up": next,
 			"lead_stage_source": ct.LeadStageSource, "lead_stage_reason": ct.LeadStageReason,
 			"lead_stage_confidence": ct.LeadStageConfidence, "lead_stage_locked": ct.LeadStageLocked, "lead_stage_updated_at": ct.LeadStageUpdatedAt,
-		})
+		}
+		if ref, ok := referrals[ct.Number]; ok {
+			item["ad_referral"] = ref
+		}
+		data = append(data, item)
 	}
-	c.JSON(200, gin.H{"data": data, "total": total, "page": page, "limit": limit, "all_tags": allTags,
+	c.JSON(200, gin.H{"data": data, "total": total, "page": page, "limit": limit, "all_tags": allTags, "ad_source": f.AdSource,
 		"stage_counts": stageCounts, "segment_counts": segmentCounts, "server_now": now,
 		"media_token": issueMediaToken(currentTenantID(c), id)})
 }

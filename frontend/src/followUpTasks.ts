@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "./services/api";
@@ -9,6 +9,8 @@ export type FollowUpTask = {
   agent_id: number;
   number: string;
   name: string;
+  file_name?: string;
+  file_size?: number;
   reason: string;
   draft: string;
   due_at: string;
@@ -35,6 +37,7 @@ export type FollowUpInput = {
   due_at: string;
   version?: number;
   request_id?: string;
+  file?: File | null;
 };
 
 export function useFollowUpTasks(
@@ -85,10 +88,20 @@ export function useFollowUpActions(agentId: number) {
     void qc.invalidateQueries({ queryKey: ["follow-up-task", agentId] });
   };
   const save = useMutation({
-    mutationFn: async ({ id, ...body }: FollowUpInput & { id?: number }) =>
-      id
-        ? (await api.put(`/agents/${agentId}/follow-up-tasks/${id}`, body)).data
-        : (await api.post(`/agents/${agentId}/follow-up-tasks`, body)).data,
+    mutationFn: async ({ id, file, ...body }: FollowUpInput & { id?: number }) => {
+      const path = `/agents/${agentId}/follow-up-tasks`;
+      let data: FollowUpInput | FormData | (FollowUpInput & { remove_file: true }) = body;
+      if (file) {
+        data = new FormData();
+        data.append("task", JSON.stringify(body));
+        data.append("file", file);
+      } else if (file === null) {
+        data = { ...body, remove_file: true };
+      }
+      return id
+        ? (await api.put(`${path}/${id}`, data)).data
+        : (await api.post(path, data)).data;
+    },
     onSuccess: refresh,
   });
   const finish = useMutation({
@@ -121,6 +134,7 @@ export function useFollowUpActions(agentId: number) {
       version: number;
       draft: string;
       context_token: string;
+      include_file: boolean;
     }) =>
       (
         await api.post(
@@ -162,4 +176,20 @@ export function followUpLocalInput(value: string) {
   return new Date(new Date(value).getTime() + 7 * 3600_000)
     .toISOString()
     .slice(0, 16);
+}
+
+export async function downloadFollowUpFile(task: FollowUpTask | File) {
+  const data = task instanceof File ? task : (await api.get<Blob>(
+    `/agents/${task.agent_id}/follow-up-tasks/${task.id}/file`,
+    { responseType: "blob" },
+  )).data;
+  if (!data.size) throw new Error("File kosong.");
+  const url = URL.createObjectURL(data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = task instanceof File ? task.name : task.file_name || "lampiran";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }

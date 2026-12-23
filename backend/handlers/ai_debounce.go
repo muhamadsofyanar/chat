@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
+	"wa-assistant/backend/services"
 )
 
 const maxDebounceWait = 12 * time.Second
@@ -35,7 +36,11 @@ func pendingTextDeadline(p *pendingText, now time.Time) time.Time {
 			due = p.composingUntil
 		}
 	}
-	if limit := p.firstAt.Add(maxDebounceWait); due.After(limit) {
+	limit := p.firstAt.Add(maxDebounceWait)
+	if p.recording {
+		limit = p.firstAt.Add(30 * time.Second)
+	}
+	if due.After(limit) {
 		due = limit
 	}
 	return due
@@ -52,6 +57,7 @@ func schedulePendingTextLocked(agentID uint, sender types.JID, p *pendingText) {
 	key := debounceKey(agentID, sender)
 	due := pendingTextDeadline(p, time.Now())
 	p.timer = time.AfterFunc(time.Until(due), func() {
+		defer services.WA(agentID).HoldAccount()()
 		debounceMu.Lock()
 		if pending[key] != p || p.generation != generation {
 			debounceMu.Unlock()
@@ -68,15 +74,15 @@ func schedulePendingTextLocked(agentID uint, sender types.JID, p *pendingText) {
 	})
 }
 
-func updatePendingChatPresence(agentID uint, sender string, active bool) {
+func updatePendingChatPresence(agentID uint, sender string, active bool, voice ...bool) {
+	recording := len(voice) > 0 && voice[0]
+	until := noteConversationActivity(agentID, sender, 0, active, recording)
 	jid := types.NewJID(sender, types.DefaultUserServer)
 	debounceMu.Lock()
 	defer debounceMu.Unlock()
 	if p := pending[debounceKey(agentID, jid)]; p != nil {
-		p.composingUntil = time.Time{}
-		if active {
-			p.composingUntil = time.Now().Add(6 * time.Second)
-		}
+		p.composingUntil = until
+		p.recording = recording && active
 		schedulePendingTextLocked(agentID, jid, p)
 	}
 }

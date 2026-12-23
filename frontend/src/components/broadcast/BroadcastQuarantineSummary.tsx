@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { Alert, Box, Chip, Stack, Typography } from '@mui/material';
 import ShieldIcon from '@mui/icons-material/HealthAndSafetyOutlined';
@@ -78,8 +78,7 @@ export default function BroadcastQuarantineSummary({
       {hasQuarantine && rotation.quarantine_active > 0 && (
         <Alert severity="warning" icon={false} sx={{ mb: 1, py: 0.5 }}>
           <Typography variant="caption" sx={{ display: 'block', lineHeight: 1.45 }}>
-            Nomor yang dijeda berhenti mengirim. Sisa antreannya dialihkan jika nomor lain siap.
-            Lihat alasan dan waktu jeda setiap nomor di bawah.
+            Jika koneksi terputus, nomor lain yang siap bisa melanjutkan antrean. Pembatasan WhatsApp menjeda seluruh Blast.
           </Typography>
         </Alert>
       )}
@@ -130,6 +129,8 @@ export default function BroadcastQuarantineSummary({
                     terkirim {agent.sent_count}
                     {' · '}
                     menunggu {agent.pending_count}
+                    {!!agent.sending_count && ' · mengirim ' + agent.sending_count}
+                    {!!agent.uncertain_count && ' · belum pasti ' + agent.uncertain_count}
                     {agent.failed_count > 0 ? ` · gagal ${agent.failed_count}` : ''}
                   </Typography>
                   {q && (

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -44,6 +44,9 @@ func (w *waInstance) recordInboxStateSync(state string, err error) {
 	// Never expose protocol keys, MACs, database errors or request payloads.
 	switch {
 	case err == nil:
+	case appStateRateLimited(err):
+		status.State = "waiting"
+		status.Error = "WhatsApp membatasi sinkronisasi sementara. Status chat akan diperiksa lagi secara berkala."
 	case recoverableInboxStateError(err):
 		status.Error = "Data status chat dari WhatsApp tidak lolos pemeriksaan sinkronisasi."
 	case errors.Is(err, errInboxRecoveryPending):
@@ -66,6 +69,11 @@ func (w *waInstance) recordInboxStateSync(state string, err error) {
 	w.mu.Lock()
 	w.inboxStateSync = status
 	w.mu.Unlock()
+}
+
+func appStateRateLimited(err error) bool {
+	var iqErr *whatsmeow.IQError
+	return errors.Is(err, whatsmeow.ErrAppStateRateLimited) || (errors.As(err, &iqErr) && iqErr.Code == 429)
 }
 
 func recoverableInboxStateError(err error) bool {
@@ -273,17 +281,129 @@ var onChatPin ChatPinHandler
 
 func SetChatPinHandler(handler ChatPinHandler) { onChatPin = handler }
 
-func (w *waInstance) handleChatPin(event *events.Pin) {
-	if event == nil || event.Action == nil || onChatPin == nil || !validPinTime(event.Timestamp) {
+// A linked phone can send a pin or a label before history supplies the
+// LID -> phone mapping. Retain only the newest value for each unresolved key.
+// An empty labelID denotes the chat pin. Never turn an LID into a phone number.
+type chatSettingKey struct {
+	jid     types.JID
+	labelID string
+}
+type waitingChatSetting struct {
+	enabled   bool
+	at, until time.Time
+}
+
+func (w *waInstance) receiveChatSetting(jid types.JID, labelID string, enabled bool, at time.Time) {
+	w.chatSettingMu.Lock()
+	defer w.chatSettingMu.Unlock()
+	key := chatSettingKey{jid.ToNonAD(), labelID}
+	w.mu.Lock()
+	client := w.client
+	w.mu.Unlock()
+	if w.settingsClient != client {
+		w.settingsClient, w.waitingSettings = client, nil
+	}
+	if pending, ok := w.waitingSettings[key]; ok && pending.at.After(at) {
 		return
 	}
-	sender := w.callSender(event.JID)
+	if w.applyChatSetting(key, enabled, at) {
+		delete(w.waitingSettings, key)
+		return
+	}
+	if w.waitingSettings == nil {
+		w.waitingSettings = make(map[chatSettingKey]waitingChatSetting)
+	}
+	if _, exists := w.waitingSettings[key]; exists || len(w.waitingSettings) < 4096 {
+		w.waitingSettings[key] = waitingChatSetting{enabled, at, time.Now().Add(30 * time.Minute)}
+	}
+}
+
+func (w *waInstance) retryChatSettings() {
+	w.chatSettingMu.Lock()
+	defer w.chatSettingMu.Unlock()
+	if len(w.waitingSettings) == 0 {
+		return
+	}
+	w.mu.Lock()
+	client := w.client
+	w.mu.Unlock()
+	if w.settingsClient != client {
+		w.settingsClient, w.waitingSettings = client, nil
+		return
+	}
+	now := time.Now()
+	for key, setting := range w.waitingSettings {
+		if now.After(setting.until) || w.applyChatSetting(key, setting.enabled, setting.at) {
+			delete(w.waitingSettings, key)
+		}
+	}
+}
+
+func (w *waInstance) applyChatSetting(key chatSettingKey, enabled bool, at time.Time) bool {
+	if key.labelID != "" && key.jid.Server == types.GroupServer {
+		return true
+	}
+	sender := w.callSender(key.jid)
 	if sender == "" {
+		return key.jid.Server != types.HiddenUserServer
+	}
+	if key.labelID != "" {
+		if onLabelAssoc != nil {
+			onLabelAssoc(w.agentID, sender, key.jid.String(), key.labelID, enabled)
+		}
+	} else if onChatPin != nil {
+		if !validPinTime(at) {
+			if enabled {
+				w.storeHistoricalChatPin(sender, 1)
+			}
+			return true
+		}
+		if err := onChatPin(w.agentID, ChatPinUpdate{Sender: sender, Pinned: enabled, ChangedAt: at}); err != nil {
+			log.Printf("WA agent %d: gagal menyimpan status chat tersemat: %v", w.agentID, err)
+		}
+	}
+	return true
+}
+
+// Re-read label associations missed by earlier versions on previously linked
+// business accounts. Apply only label events. Never clear existing rows on a
+// partial snapshot, rerun the customer message pipeline or send a patch.
+func (w *waInstance) restoreInboxLabels() {
+	if onLabelAssoc == nil || database.DB == nil {
 		return
 	}
-	if err := onChatPin(w.agentID, ChatPinUpdate{Sender: sender, Pinned: event.Action.GetPinned(), ChangedAt: event.Timestamp}); err != nil {
-		log.Printf("WA agent %d: gagal menyimpan status chat tersemat: %v", w.agentID, err)
+	var existing int64
+	if err := database.DB.Model(&models.Label{}).Where("agent_id = ?", w.agentID).Limit(1).Count(&existing).Error; err != nil || existing == 0 {
+		return
 	}
+	w.labelSyncMu.Lock()
+	defer w.labelSyncMu.Unlock()
+	w.mu.Lock()
+	client := w.client
+	w.mu.Unlock()
+	if client == nil || !client.IsConnected() || !client.IsLoggedIn() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	entries, err := w.fetchRegularSnapshot(ctx, client)
+	if err != nil {
+		log.Printf("WA agent %d: sinkronisasi label tertunda", w.agentID)
+		return
+	}
+	for _, entry := range entries {
+		switch entry.(type) {
+		case *events.LabelEdit, *events.LabelAssociationChat:
+			w.handleEvent(entry)
+		}
+	}
+}
+
+func (w *waInstance) handleChatPin(event *events.Pin) {
+	if event == nil || event.Action == nil || onChatPin == nil {
+		return
+	}
+	w.receiveChatSetting(event.JID, "", event.Action.GetPinned(), event.Timestamp)
 }
 
 // History provides a pin marker but cannot date a later unpin. Seed only;
@@ -320,6 +440,7 @@ type MessageReactionUpdate struct {
 	ReactorName string
 	Emoji       string
 	Mine        bool
+	FromHistory bool
 	Timestamp   time.Time
 }
 
@@ -563,6 +684,116 @@ func (w *waInstance) restoreCachedChatArchives(ctx context.Context, client *what
 		w.storeHistoricalChatArchive(sender, settings.Archived)
 	}
 	return nil
+}
+
+type MessageStarUpdate struct {
+	Sender    string
+	IDs       []string
+	Starred   bool
+	ChangedAt time.Time
+}
+
+var onMessageStar func(uint, MessageStarUpdate) error
+
+func SetMessageStarHandler(handler func(uint, MessageStarUpdate) error) { onMessageStar = handler }
+
+func (w *waInstance) handleMessageStar(event *events.Star) {
+	if event == nil || event.Action == nil || event.Action.Starred == nil || event.MessageID == "" || onMessageStar == nil {
+		return
+	}
+	if event.ChatJID.Server != types.DefaultUserServer && event.ChatJID.Server != types.HiddenUserServer && event.ChatJID.Server != types.GroupServer {
+		return
+	}
+	if sender := w.callSender(event.ChatJID); sender != "" {
+		if err := onMessageStar(w.agentID, MessageStarUpdate{Sender: sender, IDs: []string{event.MessageID}, Starred: event.Action.GetStarred(), ChangedAt: event.Timestamp}); err != nil {
+			log.Printf("WA agent %d: status bintang belum tersimpan: %v", w.agentID, err)
+		}
+	}
+}
+
+// One account patch for all selected messages. Never accept a participant or
+// message direction from the browser. Those belong to the original stanza.
+func buildStarPatch(target types.JID, rows []models.ChatHistory, starred bool) (appstate.PatchInfo, error) {
+	patch := appstate.PatchInfo{Type: appstate.WAPatchRegularHigh, Timestamp: time.Now().Truncate(time.Millisecond)}
+	for _, row := range rows {
+		if row.WAMsgID == "" || row.Revoked || row.MediaType == MediaViewOnce || row.MediaType == "system" || row.MediaType == "call" {
+			return appstate.PatchInfo{}, errors.New("pesan tidak dapat diberi bintang")
+		}
+		outgoing := IsOutgoingHistoryMessage(row)
+		participant := target
+		if target.Server == types.GroupServer && !outgoing {
+			parsed, err := types.ParseJID(row.ParticipantJID)
+			if err != nil || parsed.IsEmpty() || (parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer) {
+				return appstate.PatchInfo{}, errors.New("identitas anggota grup belum tersedia")
+			}
+			participant = parsed.ToNonAD()
+		}
+		mutation := appstate.BuildStar(target.ToNonAD(), participant.ToNonAD(), row.WAMsgID, outgoing, starred)
+		patch.Mutations = append(patch.Mutations, mutation.Mutations...)
+	}
+	if len(patch.Mutations) == 0 {
+		return appstate.PatchInfo{}, errors.New("pilih pesan terlebih dahulu")
+	}
+	return patch, nil
+}
+
+func (w *waInstance) SetMessagesStarred(ctx context.Context, sender string, rows []models.ChatHistory, starred bool) (time.Time, error) {
+	client, target, err := w.inboxPatchTarget(ctx, sender)
+	if err != nil {
+		return time.Time{}, err
+	}
+	patch, err := buildStarPatch(target, rows, starred)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return patch.Timestamp, client.SendAppState(ctx, patch)
+}
+
+func (w *waInstance) inboxPatchTarget(ctx context.Context, sender string) (*whatsmeow.Client, types.JID, error) {
+	w.mu.Lock()
+	client := w.client
+	w.mu.Unlock()
+	if client == nil || !client.IsConnected() || !client.IsLoggedIn() {
+		return nil, types.EmptyJID, ErrWAOffline
+	}
+	target, err := recipientJID(sender)
+	if err != nil {
+		return nil, types.EmptyJID, err
+	}
+	if target.Server == types.DefaultUserServer && client.Store.LIDs != nil {
+		lid, err := client.Store.LIDs.GetLIDForPN(ctx, target)
+		if err != nil {
+			return nil, types.EmptyJID, err
+		}
+		if !lid.IsEmpty() {
+			target = lid
+		}
+	}
+	return client, target.ToNonAD(), nil
+}
+
+// SetChatRead changes the chat marker across linked devices. Unlike opening a
+// message it does not send individual read receipts or undo earlier receipts.
+func (w *waInstance) SetChatRead(ctx context.Context, sender string, read bool, lastAt time.Time) (time.Time, error) {
+	client, target, err := w.inboxPatchTarget(ctx, sender)
+	if err != nil {
+		return time.Time{}, err
+	}
+	patch := appstate.BuildMarkChatAsRead(target, read, lastAt, nil)
+	patch.Timestamp = time.Now().Truncate(time.Millisecond)
+	return patch.Timestamp, client.SendAppState(ctx, patch)
+}
+
+// SetChatPinned uses the same PN/LID mapping as labels. Never mark a change
+// locally before the linked account acknowledges the patch.
+func (w *waInstance) SetChatPinned(ctx context.Context, sender string, pinned bool) (time.Time, error) {
+	client, target, err := w.inboxPatchTarget(ctx, sender)
+	if err != nil {
+		return time.Time{}, err
+	}
+	patch := appstate.BuildPin(target.ToNonAD(), pinned)
+	patch.Timestamp = time.Now().Truncate(time.Millisecond)
+	return patch.Timestamp, client.SendAppState(ctx, patch)
 }
 
 // SetChatArchived mengarsipkan atau mengeluarkan chat lewat app-state

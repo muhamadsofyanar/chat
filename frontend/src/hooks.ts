@@ -1,11 +1,15 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
+import { claimInboxAlert } from './services/inboxAlerts';
+import { needsDeliveryRefresh } from './components/broadcast/delivery';
+import type { InboxAttempts } from './services/inboxRecovery';
+import { createInboxDeliveryGuard } from './services/inboxDelivery';
 import { inboxStreamHealthy, subscribeInboxEvents } from './services/inboxStream';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import api from './services/api';
 import { useDebouncedValue } from './useDebouncedValue';
-import type { CrmSegment, CrmSort } from './types';
+import type { InboxLocation, InboxPoll, AdLeadReport, AdReferral, CrmSegment, CrmSort } from './types';
 import { inboxDebugLog } from './services/inboxDebug';
 import type { Analytics, AIMetrics, Contact, ChatMsg, ConversationBrief, HistorySyncStatus, LinkPreview, Broadcast, BroadcastDetailData, BroadcastSafetyForm, BroadcastConsentSummary, WAGroup, GroupGuardConfig, GroupModerationLog, LabelInfo, ScheduledMessage, AutoReply, Template, SavedContact, SavedContactsResp, LeadStage, FollowUp, Agent, KnowledgeItem, Handoff, CrawlJob, CrawlPage, KnowledgeUsage, ScheduledStatus, ApiSettings, Flow, Product, ProductOrder, AIForm, AIFormSubmission, TeamUser, CSActivityResp, AgentUnreadSummary, InboxRealtimeEvent, InboxSendResult } from './types';
 
@@ -17,9 +21,9 @@ const INBOX_TYPING_TIMEOUT_MS = 4_000;
 const INBOX_LIVE_INVALIDATION_MS = 120;
 const INBOX_SYNC_INVALIDATION_MS = 900;
 const LOCAL_CACHE_REALTIME_SUPPRESSION_MS = 10_000;
-const LOCAL_CACHE_REDUNDANT_EVENT_KINDS = new Set(['message', 'receipt', 'delivery']);
+const LOCAL_CACHE_REDUNDANT_EVENT_KINDS = new Set(['message']);
 const CONVERSATION_BRIEF_CONTENT_EVENT_KINDS = new Set([
-  'incoming', 'message', 'history', 'history_sync', 'revoke', 'delete', 'reset', 'analysis', 'assignment', 'handoff',
+  'incoming', 'message', 'edited', 'history', 'history_sync', 'revoke', 'delete', 'reset', 'analysis', 'assignment', 'handoff',
 ]);
 const localCacheHotUntil = new Map<string, number>();
 const localCacheMessageHotUntil = new Map<string, number>();
@@ -47,15 +51,52 @@ export function useAgentAIMetrics(agentId: number) {
   });
 }
 
+export function useFullPreview(agentId: number, contact: Contact) {
+  const qc = useQueryClient();
+  const owner = inboxOwner(qc, agentId);
+  return useQuery({
+    queryKey: ['contact-preview', agentId, owner, contact.sender, contact.last_at, contact.last_msg],
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<{ sender: string; text: string }>(`/agents/${agentId}/contacts/preview`, {
+        params: { sender: contact.sender }, signal, timeout: INBOX_READ_TIMEOUT_MS,
+        headers: owner ? { 'X-WhatsApp-Account': owner } : undefined,
+      });
+      // Do not show a replacement message under an old row during a refresh.
+      if (owner !== inboxOwner(qc, agentId) || data.sender !== contact.sender ||
+          !data.text?.replace(/\s+/g, ' ').startsWith((contact.last_msg || '').replace(/…$/, ''))) return null;
+      return data.text;
+    },
+    retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
+}
+
+type ChatWindow = { has_more?: boolean; archive_count?: number; archive_unread?: number; total?: number };
+
 export function useContacts(agentId: number) {
-  return useQuery<Contact[]>({
+  // Keep the existing array cache shared by SSE, optimistic reads and Inbox actions.
+  const qc = useQueryClient();
+  const cachedCount = qc.getQueryData<Contact[]>(['contacts', agentId])?.length || 0;
+  const limit = useRef(Math.max(60, cachedCount));
+  const [page, setPage] = useState<ChatWindow>({});
+  const query = useQuery<Contact[]>({
     queryKey: ['contacts', agentId],
-    queryFn: async ({ signal }) =>
-      (await api.get(`/agents/${agentId}/contacts`, {
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<ChatWindow & { data: Contact[]; media_token?: string }>(`/agents/${agentId}/contacts`, {
+        params: limit.current ? { limit: limit.current } : undefined,
         timeout: INBOX_READ_TIMEOUT_MS,
         signal,
-      })).data.data,
+      });
+      if (!signal.aborted) setPage(previous => previous.has_more === data.has_more && previous.total === data.total &&
+        previous.archive_count === data.archive_count && previous.archive_unread === data.archive_unread ? previous :
+        { has_more: data.has_more, total: data.total, archive_count: data.archive_count, archive_unread: data.archive_unread });
+      return data.data.map(contact => ({
+        ...contact,
+        name: contact.name || contact.inbox_name,
+        profileToken: data.media_token,
+      }));
+    },
     enabled: !!agentId,
+    refetchOnMount: 'always',
     // SSE menjadi jalur utama; refresh daftar berkala hanya aktif saat tab aktif.
     // Notifikasi mempunyai fallback cursor tersendiri yang jauh lebih ringan.
     refetchInterval: 60_000,
@@ -63,16 +104,26 @@ export function useContacts(agentId: number) {
     refetchOnWindowFocus: true,
     staleTime: 30_000,
     retry: false,
-    notifyOnChangeProps: ['data', 'isLoading', 'isError'],
-    placeholderData: (prev) => prev,
+    notifyOnChangeProps: ['data', 'isLoading', 'isPaused', 'isError', 'isFetching'],
+    placeholderData: (prev, previousQuery) => previousQuery?.queryKey[1] === agentId ? prev : undefined,
   });
+  const { refetch, isFetching } = query;
+  const expand = useCallback((all = false) => {
+    if (!page.has_more || !limit.current || (isFetching && !all)) return;
+    // Refresh a growing prefix instead of appending an unstable offset after a new message.
+    limit.current = all ? 0 : Math.min(page.total || Infinity, limit.current * 3);
+    void refetch();
+  }, [isFetching, page, refetch]);
+  return { ...query, page, expand };
 }
 
 export type ConversationPage = {
   data: ChatMsg[];
+  ad_referral?: AdReferral | null;
   sender: string;
   has_more: boolean;
   loaded_count: number;
+  has_newer?: boolean;
   next_before_at?: string | null;
   next_before_id?: number;
   needs_human: boolean;
@@ -84,12 +135,12 @@ export type ConversationPage = {
 
 const INBOX_MESSAGE_PAGE_SIZE = 100;
 
-export function useConversation(agentId: number, sender: string) {
+export function useConversation(agentId: number, sender: string, around?: number) {
   return useQuery<ConversationPage>({
-    queryKey: ['conversation', agentId, sender],
+    queryKey: around ? ['conversation', agentId, sender, around] : ['conversation', agentId, sender],
     queryFn: async ({ signal }) =>
       (await api.get(`/agents/${agentId}/conversation`, {
-        params: { sender, limit: INBOX_MESSAGE_PAGE_SIZE },
+        params: { sender, limit: around ? 60 : INBOX_MESSAGE_PAGE_SIZE, around_id: around },
         timeout: INBOX_READ_TIMEOUT_MS,
         signal,
       })).data,
@@ -103,7 +154,7 @@ export function useConversation(agentId: number, sender: string) {
     // Jangan tampilkan thread chat sebelumnya saat ganti kontak (terasa "lemot"/salah).
     // Cache per-sender tetap dipakai react-query lewat queryKey.
     gcTime: 5 * 60_000,
-    placeholderData: (previous) => previous?.sender === sender ? previous : undefined,
+    placeholderData: (previous, query) => query?.queryKey[1] === agentId && query.queryKey[3] === around && previous?.sender === sender ? previous : undefined,
   });
 }
 
@@ -208,12 +259,13 @@ export function useInboxRealtime(
   onIncoming?: (event: InboxRealtimeEvent) => void,
   onEvent?: (event: InboxRealtimeEvent) => void,
   refreshData = true,
+  scope = String(agentId),
 ) {
   const qc = useQueryClient();
   const activeSenderRef = useRef(activeSender);
   const onIncomingRef = useRef(onIncoming);
   const onEventRef = useRef(onEvent);
-  const incomingDedupRef = useRef({ agentId, identities: new Set<string>() });
+  const incomingDedupRef = useRef({ scope, identities: new Set<string>() });
 
   useEffect(() => {
     activeSenderRef.current = activeSender;
@@ -243,10 +295,21 @@ export function useInboxRealtime(
     }>();
     // Switching the active account changes refreshData, but must not sound
     // messages already delivered by SSE when the reconciliation cursor catches up.
-    if (incomingDedupRef.current.agentId !== agentId) {
-      incomingDedupRef.current = { agentId, identities: new Set<string>() };
+    if (incomingDedupRef.current.scope !== scope) {
+      incomingDedupRef.current = { scope, identities: new Set<string>() };
     }
     const handledIncoming = incomingDedupRef.current.identities;
+    const seenKey = 'chatloop.inbox.seen.' + scope;
+    if (!handledIncoming.size) {
+      try {
+        const recent = JSON.parse(sessionStorage.getItem(seenKey) || '[]');
+        if (Array.isArray(recent)) for (const id of recent.slice(-128)) {
+          if (typeof id === 'string' && id.startsWith('wa:')) handledIncoming.add(id);
+        }
+      } catch { /* memory-only deduplication */ }
+    }
+    let presenceTimer = 0;
+    let channelTimer = 0;
     let invalidateTimer = 0;
     let invalidateDueAt = 0;
     let refreshUnreadSummary = false;
@@ -293,6 +356,24 @@ export function useInboxRealtime(
       // Receipt mengubah centang status di daftar chat; tetap segarkan daftar
       // meski event-nya tersupresi untuk cache percakapan lokal.
       const hasReceiptEvent = pendingEventKinds.has('receipt') || pendingEventKinds.has('delivery');
+      if (pendingEventKinds.has('reset')) {
+        // The stream also emits reset on an ordinary connection. Keep active
+        // views mounted while revalidating. Only a confirmed owner change
+        // clears account-scoped data and remounts editors (see useAgents).
+        void qc.invalidateQueries({ queryKey: ['agents'] });
+        void qc.invalidateQueries({
+          predicate: ({ queryKey: key }) => key[1] === agentId && accountQueries.has(String(key[0])),
+        }, { cancelRefetch: false });
+      }
+      if (['incoming', 'message', 'history', 'history_sync', 'delete', 'revoke', 'edited', 'state', 'media'].some(kind => pendingEventKinds.has(kind))) {
+        void qc.invalidateQueries({ queryKey: ['inbox-search', agentId], refetchType: 'active' }, { cancelRefetch: false });
+      }
+      if (pendingEventKinds.has('history_sync') || pendingEventKinds.has('reset')) {
+        void qc.invalidateQueries({ queryKey: ['history-sync', agentId], refetchType: 'active' });
+      }
+      if (['history', 'history_sync', 'delete', 'revoke', 'edited'].some(kind => pendingEventKinds.has(kind))) {
+        void refreshCrm(qc, agentId, false);
+      }
       if (hasUnsuppressedUnknownSender || unsuppressedSenders.size > 0 || hasReceiptEvent) {
         if (hasUnsuppressedUnknownSender || unsuppressedSenders.has(selected)) {
           void qc.invalidateQueries(
@@ -377,14 +458,26 @@ export function useInboxRealtime(
           if (oldest) handledIncoming.delete(oldest);
         }
       }
-      onIncomingRef.current?.(event);
+      if (waMessageID) {
+        try {
+          const recent = Array.from(handledIncoming).filter(id => id.startsWith('wa:')).slice(-128);
+          sessionStorage.setItem(seenKey, JSON.stringify(recent));
+        } catch { /* memory only */ }
+      }
+      const at = Date.parse(event.created_at || '');
+      if (!Number.isFinite(at) || Date.now() - at <= 90_000) {
+        void claimInboxAlert(scope, identity, controller.signal).then(won => {
+          if (won && !controller.signal.aborted) onIncomingRef.current?.(event);
+        });
+      }
       return true;
     };
 
     // Fallback berbasis cursor database. Tidak memakai unread karena unread dapat
     // kembali nol sebelum polling ketika chat aktif atau AI langsung membalas.
-    const cursorStorageKey = `chatloop_incoming_cursor_${agentId}`;
-    const savedCursor = sessionStorage.getItem(cursorStorageKey);
+    const cursorStorageKey = `chatloop_incoming_cursor_${scope}`;
+    let savedCursor: string | null = null;
+    try { savedCursor = sessionStorage.getItem(cursorStorageKey); } catch { /* memory only */ }
     let incomingCursor = Number(savedCursor || 0);
     let incomingCursorReady = savedCursor !== null
       && Number.isSafeInteger(incomingCursor)
@@ -399,9 +492,11 @@ export function useInboxRealtime(
       incomingPollRunning = true;
       let nextDelay = 0;
       try {
-        const suffix = incomingCursorReady
-          ? `?after_id=${encodeURIComponent(String(incomingCursor))}`
-          : '';
+        const params = new URLSearchParams();
+        if (incomingCursorReady) params.set('after_id', String(incomingCursor));
+        const includeTyping = refreshData && !document.hidden && !inboxStreamHealthy();
+        if (includeTyping) params.set('include_typing', '1');
+        const suffix = params.size ? '?' + params.toString() : '';
         const response = await fetch(`/api/agents/${agentId}/inbox/incoming-cursor${suffix}`, {
           method: 'GET',
           headers: {
@@ -421,15 +516,18 @@ export function useInboxRealtime(
             cursor?: number;
             has_more?: boolean;
             events?: InboxRealtimeEvent[];
+            typing?: InboxRealtimeEvent[] | null;
           };
         };
+        if (controller.signal.aborted) return;
         const data = payload.data;
         if (data) {
           if (incomingCursorReady) {
             for (const event of data.events || []) {
+              if (event.agent_id && Number(event.agent_id) !== agentId) continue;
               const incomingEvent: InboxRealtimeEvent = {
                 ...event,
-                agent_id: Number(event.agent_id) || agentId,
+                agent_id: agentId,
                 kind: event.kind || 'incoming',
               };
               if (notifyIncoming(incomingEvent)) {
@@ -438,11 +536,15 @@ export function useInboxRealtime(
               }
             }
           }
+          // Never replace a newer live signal with an older poll result.
+          if (includeTyping && !controller.signal.aborted && !inboxStreamHealthy() && 'typing' in data) {
+            onEventRef.current?.({ kind: 'typing_snapshot', agent_id: agentId, typing: data.typing || [] });
+          }
           const cursor = Number(data.cursor);
           if (Number.isSafeInteger(cursor) && cursor >= 0) {
             incomingCursor = cursor;
             incomingCursorReady = true;
-            sessionStorage.setItem(cursorStorageKey, String(cursor));
+            try { sessionStorage.setItem(cursorStorageKey, String(cursor)); } catch { /* memory only */ }
           }
           if (data.has_more) nextDelay = 50;
         }
@@ -461,24 +563,72 @@ export function useInboxRealtime(
     };
 
     const unsubscribe = subscribeInboxEvents(agentId, event => {
+      if (event.kind === 'channel_update') {
+        if (refreshData && !document.hidden && event.sender) {
+          const filter = { type: 'active' as const, queryKey: ['inbox-info', agentId, 'channels', inboxOwner(qc, agentId), { id: event.sender }], exact: true };
+          if (qc.getQueryCache().find(filter)) {
+            window.clearTimeout(channelTimer);
+            channelTimer = window.setTimeout(() => void qc.invalidateQueries(filter), 600);
+          }
+        }
+        return;
+      }
+      if (event.kind === 'presence') {
+        const sender = normalizeInboxEventSender(event.sender);
+        const isCurrent = () => refreshData && !document.hidden && !!sender &&
+          sender === normalizeInboxEventSender(activeSenderRef.current);
+        if (!isCurrent()) return;
+        window.clearTimeout(presenceTimer);
+        presenceTimer = window.setTimeout(() => {
+          if (!isCurrent()) return;
+          // The first WA event may arrive while the initial empty lookup is in flight.
+          const filter = { type: 'active' as const, queryKey: ['inbox-info', agentId, 'customer', inboxOwner(qc, agentId), { sender }], exact: true };
+          void qc.cancelQueries(filter, { silent: true }).then(() => {
+            if (!controller.signal.aborted && isCurrent()) void qc.refetchQueries(filter);
+          });
+        }, INBOX_LIVE_INVALIDATION_MS);
+        return;
+      }
       onEventRef.current?.(event);
       if (event.kind === 'typing') return;
+      if (event.kind === 'group_update' || event.kind === 'group_photo' || event.kind === 'reset') {
+        // A reset means some permissions may have changed while disconnected.
+        const target = event.kind === 'reset' ? {} : { group: event.sender };
+        for (const tool of ['group-intro', 'group', 'group-members', 'group-link']) {
+          void qc.invalidateQueries({ queryKey: ['inbox-info', agentId, tool, inboxOwner(qc, agentId), target] });
+        }
+        void qc.invalidateQueries({ queryKey: ['managed-groups', agentId] });
+      }
+      if (event.kind === 'receipt' || event.kind === 'reset') {
+        const target = event.sender ? { sender: event.sender } : {};
+        void qc.invalidateQueries({ queryKey: ['inbox-info', agentId, 'message-info', inboxOwner(qc, agentId), target] });
+      }
+      if (event.kind === 'blocklist' || event.kind === 'inbox_contact') {
+        void qc.invalidateQueries({ queryKey: ['inbox-peer', agentId] });
+        if (event.kind === 'blocklist') {
+          void qc.invalidateQueries({ queryKey: ['inbox-blocked', agentId] });
+          return;
+        }
+        void qc.invalidateQueries({ queryKey: ['crm-contacts', agentId] });
+      }
       queueInvalidation(event);
       if (event.kind === 'incoming') notifyIncoming(event);
     }, healthy => {
-      if (!healthy && !controller.signal.aborted && !incomingPollStopped) {
+      if (!controller.signal.aborted && !incomingPollStopped && !incomingPollRunning) {
         window.clearTimeout(incomingPollTimer);
-        incomingPollTimer = window.setTimeout(() => void pollIncomingCursor(), 500);
+        incomingPollTimer = window.setTimeout(() => void pollIncomingCursor(), healthy ? 180 : 500);
       }
     });
     void pollIncomingCursor();
     return () => {
       controller.abort();
       unsubscribe();
+      window.clearTimeout(presenceTimer);
+      window.clearTimeout(channelTimer);
       if (invalidateTimer) window.clearTimeout(invalidateTimer);
       if (incomingPollTimer) window.clearTimeout(incomingPollTimer);
     };
-  }, [agentId, qc, refreshData]);
+  }, [agentId, qc, refreshData, scope]);
 }
 
 function chatMessageIdentity(message: ChatMsg): string {
@@ -490,8 +640,7 @@ function contactPreviewFromMessage(message: ChatMsg): string {
   let preview = (message.message || message.reply || '').trim();
   if (!preview && message.media_type) preview = `[${message.media_type}]`;
   preview = preview.replace(/\s+/g, ' ');
-  const chars = Array.from(preview);
-  return chars.length > 64 ? `${chars.slice(0, 64).join('')}…` : preview;
+  return preview;
 }
 
 // Semua endpoint kirim mengembalikan ChatHistory kanonik. Masukkan row langsung
@@ -522,7 +671,7 @@ function cacheConversationMessages(
   let scannedMessages = 0;
 
   qc.setQueriesData<ConversationPage>(
-    { queryKey: ['conversation', agentId] },
+    { queryKey: ['conversation', agentId], predicate: query => query.queryKey.length === 3 },
     (conversation) => {
       if (!conversation) return conversation;
       scannedQueries += 1;
@@ -584,6 +733,7 @@ function cacheConversationMessages(
         ...contact,
         last_at: message.created_at,
         last_msg: contactPreviewFromMessage(message),
+        preview_truncated: false,
         preview_stale: false,
         manual_pause_until: manualPauseUntil === undefined
           ? contact.manual_pause_until
@@ -629,7 +779,7 @@ export function useHistorySyncStatus(agentId: number) {
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     staleTime: 1_000,
-    notifyOnChangeProps: ['data'],
+    notifyOnChangeProps: ['data', 'isError'],
   });
 }
 
@@ -643,26 +793,25 @@ export function useLinkPreview(agentId: number, url: string, enabled: boolean) {
     staleTime: 10 * 60_000,
     gcTime: 30 * 60_000,
     refetchOnWindowFocus: false,
-    retry: 1,
+    retry: false,
   });
 }
 
 export function useMarkConversationRead(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (sender: string) =>
-      (await api.post(`/agents/${agentId}/conversation/read`, { sender })).data,
-    // Optimis: hilangkan badge unread segera tanpa refetch penuh daftar kontak.
-    onMutate: async (sender: string) => {
-      await qc.cancelQueries({ queryKey: ['contacts', agentId] });
-      const previous = qc.getQueryData<Contact[]>(['contacts', agentId]);
-      qc.setQueryData<Contact[]>(['contacts', agentId], (prev) =>
-        (prev || []).map((c) => (c.sender === sender ? { ...c, unread_count: 0 } : c)),
-      );
-      return { previous };
-    },
-    onError: (_err, _sender, ctx) => {
-      if (ctx?.previous) qc.setQueryData(['contacts', agentId], ctx.previous);
+    mutationFn: async (position: { sender: string; last_message_id: number }) =>
+      (await api.post(`/agents/${agentId}/conversation/read`, position)).data,
+    onSuccess: (result, { sender, last_message_id }) => {
+      if (result.newer_messages) {
+        void qc.invalidateQueries({ queryKey: ['conversation', agentId, sender] });
+        void qc.invalidateQueries({ queryKey: ['contacts', agentId] });
+        return;
+      }
+      const page = qc.getQueryData<ConversationPage>(['conversation', agentId, sender]);
+      if (page?.data.at(-1)?.id !== last_message_id) return;
+      qc.setQueryData<Contact[]>(['contacts', agentId], current => current?.map(contact =>
+        contact.sender === sender ? { ...contact, unread_count: 0, unread_known: result.whatsapp_synced === true, read_sync_pending: !result.whatsapp_synced } : contact));
     },
   });
 }
@@ -701,6 +850,7 @@ export function useDeleteInboxConversation(agentId: number) {
       );
       qc.removeQueries({ queryKey: ['conversation', agentId, sender] });
       qc.removeQueries({ queryKey: ['conversation-brief', agentId, sender] });
+      void refreshCrm(qc, agentId);
       qc.invalidateQueries({ queryKey: ['contacts', agentId] });
       qc.invalidateQueries({ queryKey: ['handoffs', agentId] });
     },
@@ -721,6 +871,7 @@ export function useResetAgentInbox(agentId: number) {
       qc.setQueryData<Contact[]>(['contacts', agentId], []);
       qc.removeQueries({ queryKey: ['conversation', agentId] });
       qc.removeQueries({ queryKey: ['conversation-brief', agentId] });
+      void refreshCrm(qc, agentId);
       qc.invalidateQueries({ queryKey: ['contacts', agentId] });
       qc.invalidateQueries({ queryKey: ['handoffs', agentId] });
       qc.invalidateQueries({ queryKey: ['history-sync', agentId] });
@@ -761,19 +912,68 @@ export function useRefreshConversationBrief(agentId: number) {
   });
 }
 
-export function useSendMessage(agentId: number) {
+const sendTokens = new WeakMap<object, string>();
+export function inboxSendHeaders(body: object, account?: string) {
+  let key = sendTokens.get(body);
+  if (!key) {
+    key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    sendTokens.set(body, key);
+  }
+  return { 'Idempotency-Key': key, ...(account ? { 'X-WhatsApp-Account': account } : {}) };
+}
+
+export function inboxOwner(qc: QueryClient, id: number) {
+  const agent = qc.getQueryData<Agent[]>(['agents'])?.find(item => item.id === id);
+  return agent?.inbox_owner_number || agent?.number;
+}
+
+type ChangeRequest = { to: string; id: string } & ({ action: 'edit'; original: string; text: string } | { action: 'pin'; days: number });
+
+export function useChangeMessage(agentId: number) {
   const qc = useQueryClient();
+  const owner = inboxOwner(qc, agentId);
+  return useMutation({
+    mutationFn: async ({ id, action, ...body }: ChangeRequest) =>
+      (await api.post<{ edited_at?: string }>(`/agents/${agentId}/messages/${encodeURIComponent(id)}/${action}`, body, {
+        headers: inboxSendHeaders(body, owner),
+        timeout: INBOX_TEXT_SEND_TIMEOUT_MS,
+      })).data,
+    onSettled: (_, __, vars) => {
+      if (owner !== inboxOwner(qc, agentId)) return;
+      void qc.invalidateQueries({ queryKey: ['pinned-messages', agentId, vars.to] });
+      void qc.invalidateQueries({ queryKey: ['conversation', agentId, vars.to] });
+      if (vars.action === 'edit') {
+        void qc.invalidateQueries({ queryKey: ['contacts', agentId] });
+        markConversationBriefStale(qc, agentId, vars.to);
+      }
+    },
+  });
+}
+
+export function useSendMessage(agentId: number, receipts?: InboxAttempts) {
+  const [deliver] = useState(() => createInboxDeliveryGuard(receipts));
+  const qc = useQueryClient();
+  const owner = inboxOwner(qc, agentId);
   return useMutation<InboxSendResult, Error, {
     to: string;
-    message: string;
+    message?: string;
+    disable_link_preview?: boolean;
+    mentions?: string[];
+    interactive?: { kind: 'buttons' | 'list' | 'location'; body: string; text_only: boolean; options: { id: number; revision: string }[] };
+    poll?: InboxPoll;
+    location?: InboxLocation;
+    forward?: { sender: string; message_id: string; edited_at?: string };
+    contact?: { name: string; number: string };
     reply_to?: string;
     reply_text?: string;
   }>({
-    mutationFn: async (body: { to: string; message: string; reply_to?: string; reply_text?: string }) =>
+    networkMode: 'always', retry: false,
+    mutationFn: body => deliver(body, inboxSendHeaders(body, owner), async headers =>
       (await api.post(`/agents/${agentId}/send`, body, {
-        timeout: INBOX_TEXT_SEND_TIMEOUT_MS,
-      })).data as InboxSendResult,
+        headers, timeout: body.forward ? INBOX_MEDIA_SEND_TIMEOUT_MS : INBOX_TEXT_SEND_TIMEOUT_MS,
+      })).data as InboxSendResult),
     onSuccess: (result, vars) => {
+      if (owner !== inboxOwner(qc, agentId)) return;
       const cached = Boolean(result.message) && cacheConversationMessages(
         qc,
         agentId,
@@ -790,22 +990,29 @@ export function useSendMessage(agentId: number) {
   });
 }
 
-export function useSendMedia(agentId: number) {
+export function useSendMedia(agentId: number, receipts?: InboxAttempts) {
+  const [deliver] = useState(() => createInboxDeliveryGuard(receipts));
   const qc = useQueryClient();
-  return useMutation<InboxSendResult, Error, { to: string; file: File; caption: string; reply_to?: string; voice_note?: boolean; audio_seconds?: number }>({
-    mutationFn: async ({ to, file, caption, reply_to, voice_note, audio_seconds }) => {
+  const owner = inboxOwner(qc, agentId);
+  return useMutation<InboxSendResult, Error, { to: string; file: File; caption: string; reply_to?: string; sticker?: boolean; voice_note?: boolean; view_once?: boolean; audio_seconds?: number }>({
+    networkMode: 'always', retry: false,
+    mutationFn: body => deliver(body, inboxSendHeaders(body, owner), async headers => {
+      const { to, file, caption, reply_to, voice_note, audio_seconds } = body;
       const fd = new FormData();
       fd.append('to', to);
       fd.append('caption', caption);
       if (reply_to) fd.append('reply_to', reply_to);
+      if (body.sticker) fd.append('sticker', 'true');
+      if (body.view_once) fd.append('view_once', 'true');
       if (voice_note) fd.append('voice_note', 'true');
       if (audio_seconds) fd.append('audio_seconds', String(audio_seconds));
       fd.append('file', file);
       return (await api.post(`/agents/${agentId}/send-media`, fd, {
-        timeout: INBOX_MEDIA_SEND_TIMEOUT_MS,
+        headers, timeout: INBOX_MEDIA_SEND_TIMEOUT_MS,
       })).data as InboxSendResult;
-    },
+    }),
     onSuccess: (result, vars) => {
+      if (owner !== inboxOwner(qc, agentId)) return;
       const cached = Boolean(result.message) && cacheConversationMessages(
         qc,
         agentId,
@@ -874,9 +1081,9 @@ export function useSendReaction(agentId: number) {
 }
 
 /** Fire-and-forget presence typing — tanpa useMutation agar tidak re-render UI tiap keystroke. */
-export function postAgentTyping(agentId: number, to: string, active: boolean, signal?: AbortSignal) {
-  return api.post(`/agents/${agentId}/typing`, { to, active }, {
-    signal,
+export function postAgentTyping(agentId: number, to: string, active: boolean, signal?: AbortSignal, recording = false, owner?: string) {
+  return api.post(`/agents/${agentId}/typing`, { to, active, ...(recording && { recording }) }, {
+    signal, headers: owner ? { 'X-WhatsApp-Account': owner } : {},
     timeout: INBOX_TYPING_TIMEOUT_MS,
   }).catch(() => undefined);
 }
@@ -934,10 +1141,10 @@ export function useBroadcastConsentSummary(agentId: number) {
   });
 }
 
-export function useBroadcasts(agentId: number, page: number) {
+export function useBroadcasts(agentId: number, page: number, q = '', status = '') {
   return useQuery<{ data: Broadcast[]; total: number; page: number; limit: number }>({
-    queryKey: ['broadcasts', agentId, page],
-    queryFn: async () => (await api.get(`/agents/${agentId}/broadcasts`, { params: { page } })).data,
+    queryKey: ['broadcasts', agentId, page, q, status],
+    queryFn: async () => (await api.get(`/agents/${agentId}/broadcasts`, { params: { page, q: q || undefined, status: status || undefined } })).data,
     enabled: !!agentId,
     // Respons cepat ketika ada worker aktif, lebih hemat request saat riwayat diam.
     refetchInterval: query => query.state.data?.data.some(b => LIVE_BROADCAST_STATUSES.has(b.status)) ? 2000 : 10000,
@@ -983,16 +1190,6 @@ export function useManagedGroups(agentId: number, enabled = true) {
     queryFn: async () => (await api.get(`/agents/${agentId}/groups`)).data.data as WAGroup[],
     enabled,
     retry: false,
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-  });
-}
-
-export function useBroadcastGroups(agentId: number, enabled = true) {
-  return useQuery({
-    queryKey: ['broadcast-groups', agentId],
-    queryFn: async () => (await api.get(`/agents/${agentId}/groups`, { params: { source: 'inbox' } })).data.data as WAGroup[],
-    enabled, retry: false, staleTime: 5_000, refetchInterval: 10_000,
   });
 }
 
@@ -1046,7 +1243,15 @@ export function useGroupMembers(agentId: number) {
 }
 
 export function useLabels(agentId: number) {
-  return useMutation({ mutationFn: async () => (await api.post(`/agents/${agentId}/labels/sync`)).data.data as LabelInfo[] });
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => (await api.post(`/agents/${agentId}/labels/sync`)).data.data as LabelInfo[],
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['contacts', agentId] });
+      qc.invalidateQueries({ queryKey: ['labels', agentId] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'chat-labels'] });
+    },
+  });
 }
 
 export type ChatLabelItem = { label_id: string; name: string; color: number; count: number; member?: boolean };
@@ -1085,6 +1290,53 @@ export function useCreateWhatsAppLabel(agentId: number, sender: string) {
   });
 }
 
+export function useSetInboxStars(agentId: number) {
+  const qc = useQueryClient();
+  const owner = inboxOwner(qc, agentId);
+  return useMutation({
+    mutationFn: async (body: { sender: string; message_ids: string[]; starred: boolean }) => {
+      const response = await api.post(`/agents/${agentId}/inbox/star`, body, { headers: inboxSendHeaders(body, owner) });
+      if (!response.data?.ok || owner !== inboxOwner(qc, agentId)) throw new Error('Status bintang belum dikonfirmasi.');
+    },
+    onSuccess: (_, { sender, message_ids, starred }) => {
+      const ids = new Set(message_ids);
+      qc.setQueryData<ConversationPage>(['conversation', agentId, sender], page =>
+        page && { ...page, data: page.data.map(m => m.wa_msg_id && ids.has(m.wa_msg_id) ? { ...m, starred } : m) });
+    },
+  });
+}
+
+export function useSetInboxRead(agentId: number) {
+  const qc = useQueryClient();
+  const owner = inboxOwner(qc, agentId);
+  return useMutation({
+    mutationFn: async (body: { sender: string; read: boolean; last_at: string }) =>
+      (await api.post(`/agents/${agentId}/inbox/read`, body, { headers: inboxSendHeaders(body, owner) })).data,
+    onSettled: async () => {
+      if (owner !== inboxOwner(qc, agentId)) return;
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['contacts', agentId] }),
+        qc.invalidateQueries({ queryKey: ['agent-unread-summary'] }),
+      ]);
+    },
+  });
+}
+
+export function useSetInboxPinned(agentId: number) {
+  const qc = useQueryClient();
+  const owner = inboxOwner(qc, agentId);
+  return useMutation({
+    mutationFn: async (body: { sender: string; pinned: boolean }) =>
+      (await api.post(`/agents/${agentId}/inbox/pin`, body, { headers: inboxSendHeaders(body, owner) })).data,
+    onSuccess: (_, { sender, pinned }) => {
+      if (owner !== inboxOwner(qc, agentId)) return;
+      qc.setQueryData<Contact[]>(['contacts', agentId], rows =>
+        rows?.map(row => row.sender === sender ? { ...row, pinned } : row));
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['contacts', agentId] }),
+  });
+}
+
 export function useSetInboxArchived(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
@@ -1096,7 +1348,7 @@ export function useSetInboxArchived(agentId: number) {
       await qc.cancelQueries({ queryKey: ['contacts', agentId] });
       const previous = qc.getQueryData<Contact[]>(['contacts', agentId]);
       qc.setQueryData<Contact[]>(['contacts', agentId], (prev) =>
-        (prev || []).map((c) => (c.sender === sender ? { ...c, archived } : c)),
+        (prev || []).map((c) => (c.sender === sender ? { ...c, archived, pinned: archived ? false : c.pinned } : c)),
       );
       return { previous };
     },
@@ -1144,11 +1396,11 @@ export function useDeleteAutoReply(agentId: number) {
 
 // ---- Template pesan (quick reply) ----
 
-export function useTemplates(agentId: number) {
+export function useTemplates(agentId: number, enabled = true) {
   return useQuery<Template[]>({
     queryKey: ['templates', agentId],
     queryFn: async () => (await api.get(`/agents/${agentId}/templates`)).data.data,
-    enabled: !!agentId,
+    enabled: !!agentId && enabled,
   });
 }
 
@@ -1184,11 +1436,36 @@ export function useDeleteTemplate(agentId: number) {
 
 // ---- Kontak (CRM ringan) ----
 
-export function useCrmContacts(agentId: number, q: string, tag: string, stage: LeadStage | '', page: number, segment: CrmSegment = '', sort: CrmSort = 'name') {
+export function useAdLeadReport(agentId: number, page: number) {
+  return useQuery<AdLeadReport>({
+    queryKey: ['ad-leads', agentId, page],
+    queryFn: async ({ signal }) => (await api.get(`/agents/${agentId}/crm/ad-leads`, { signal, params: { page } })).data,
+    enabled: !!agentId,
+    staleTime: 0,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+}
+
+function refreshCrm(qc: QueryClient, agentId: number, cancelRefetch = true) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: ['crm-contacts', agentId] }, { cancelRefetch }),
+    qc.invalidateQueries({ queryKey: ['ad-leads', agentId] }, { cancelRefetch }),
+  ]);
+}
+
+async function loadCrmContacts(agentId: number, params: Record<string, string | number>, signal?: AbortSignal) {
+  const { data } = await api.get<SavedContactsResp>(`/agents/${agentId}/crm/contacts`, { signal, params });
+  // Never offer bulk actions against an unfiltered page from an older backend.
+  if (params.ad_source && data.ad_source !== params.ad_source) throw new Error('Filter iklan belum tersedia.');
+  return data;
+}
+
+export function useCrmContacts(agentId: number, q: string, tag: string, stage: LeadStage | '', page: number, segment: CrmSegment = '', sort: CrmSort = 'name', adSource = '') {
   const search = useDebouncedValue(q.trim());
   const query = useQuery<SavedContactsResp>({
-    queryKey: ['crm-contacts', agentId, search, tag, stage, page, segment, sort],
-    queryFn: async ({ signal }) => (await api.get(`/agents/${agentId}/crm/contacts`, { signal, params: { q: search, tag, stage, page, segment, sort } })).data,
+    queryKey: ['crm-contacts', agentId, search, tag, stage, page, segment, sort, adSource],
+    queryFn: ({ signal }) => loadCrmContacts(agentId, { q: search, tag, stage, page, segment, sort, ad_source: adSource }, signal),
     enabled: !!agentId,
     staleTime: 5000,
     refetchInterval: 15000,
@@ -1204,7 +1481,7 @@ export function useSaveCrmContact(agentId: number) {
       ct.id
         ? (await api.put(`/agents/${agentId}/crm/contacts/${ct.id}`, ct)).data
         : (await api.post(`/agents/${agentId}/crm/contacts`, ct)).data,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['crm-contacts', agentId] }),
+    onSuccess: () => refreshCrm(qc, agentId),
   });
 }
 
@@ -1212,7 +1489,7 @@ export function useDeleteCrmContact(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (cid: number) => (await api.delete(`/agents/${agentId}/crm/contacts/${cid}`)).data,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['crm-contacts', agentId] }),
+    onSuccess: () => refreshCrm(qc, agentId),
   });
 }
 
@@ -1220,8 +1497,8 @@ export function useDeleteCrmContact(agentId: number) {
 // dipakai untuk menjadikan satu tag jadi target broadcast.
 export function useCrmContactsExport(agentId: number) {
   return useMutation({
-    mutationFn: async ({ q, tag, stage, segment = '' }: { q: string; tag: string; stage: LeadStage | ''; segment?: CrmSegment }) =>
-      (await api.get(`/agents/${agentId}/crm/contacts`, { params: { q, tag, stage, segment, all: 1 } })).data.data as SavedContact[],
+    mutationFn: async ({ q, tag, stage, segment = '', ad_source = '' }: { q: string; tag: string; stage: LeadStage | ''; segment?: CrmSegment; ad_source?: string }) =>
+      (await loadCrmContacts(agentId, { q, tag, stage, segment, ad_source, all: 1 })).data,
   });
 }
 
@@ -1230,7 +1507,7 @@ export function useBulkStageCrmContacts(agentId: number) {
   return useMutation({
     mutationFn: async (body: { ids: number[]; lead_stage: LeadStage }) =>
       (await api.post(`/agents/${agentId}/crm/contacts/bulk-stage`, body)).data as { updated: number },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['crm-contacts', agentId] }),
+    onSuccess: () => refreshCrm(qc, agentId),
   });
 }
 
@@ -1240,7 +1517,7 @@ export function useImportCrmContacts(agentId: number) {
   return useMutation({
     mutationFn: async (body: { contacts: { number: string; name: string }[]; tag?: string }) =>
       (await api.post(`/agents/${agentId}/crm/contacts/import`, body)).data as { imported: number; skipped: number },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['crm-contacts', agentId] }),
+    onSuccess: () => refreshCrm(qc, agentId),
   });
 }
 
@@ -1248,9 +1525,9 @@ export function useImportCrmContacts(agentId: number) {
 export function useBulkDeleteCrmContacts(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: { ids?: number[]; all?: boolean; q?: string; tag?: string; stage?: LeadStage | ''; segment?: CrmSegment }) =>
+    mutationFn: async (body: { ids?: number[]; all?: boolean; q?: string; tag?: string; stage?: LeadStage | ''; segment?: CrmSegment; ad_source?: string }) =>
       (await api.post(`/agents/${agentId}/crm/contacts/bulk-delete`, body)).data as { deleted: number },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['crm-contacts', agentId] }),
+    onSuccess: () => refreshCrm(qc, agentId),
   });
 }
 
@@ -1307,11 +1584,11 @@ export function useEnrollFollowUp(agentId: number) {
 
 // ---- Produk ----
 
-export function useProducts(agentId: number) {
+export function useProducts(agentId: number, enabled = true) {
   return useQuery<Product[]>({
     queryKey: ['products', agentId],
     queryFn: async () => (await api.get(`/agents/${agentId}/products`)).data.data,
-    enabled: !!agentId,
+    enabled: !!agentId && enabled,
   });
 }
 
@@ -1322,9 +1599,15 @@ export function useSaveProduct(agentId: number) {
       if (id) return (await api.put(`/agents/${agentId}/products/${id}`, fd)).data;
       return (await api.post(`/agents/${agentId}/products`, fd)).data;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['products', agentId] });
+    onSuccess: async response => {
+      const saved = response?.data as Product | undefined;
+      if (saved?.id && saved.agent_id === agentId) {
+        qc.setQueryData<Product[]>(['products', agentId], items =>
+          [saved, ...(Array.isArray(items) ? items : []).filter(item => item.id !== saved.id)]);
+      }
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['product-orders', agentId] });
+      await qc.invalidateQueries({ queryKey: ['products', agentId] });
     },
   });
 }
@@ -1350,7 +1633,10 @@ export function useDeleteProduct(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: number) => (await api.delete(`/agents/${agentId}/products/${id}`)).data,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['products', agentId] }); },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['products', agentId] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
+    },
   });
 }
 
@@ -1387,6 +1673,7 @@ export function useSaveAIForm(agentId: number) {
         : (await api.post(`/agents/${agentId}/ai-forms`, form)).data,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['ai-forms', agentId] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['ai-form-submissions', agentId] });
     },
   });
@@ -1396,7 +1683,10 @@ export function useDeleteAIForm(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: number) => (await api.delete(`/agents/${agentId}/ai-forms/${id}`)).data,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['ai-forms', agentId] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['ai-forms', agentId] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
+    },
   });
 }
 
@@ -1411,10 +1701,10 @@ export function useAIFormSubmissions(agentId: number, enabled = true) {
 
 // ---- Jadwal ----
 
-export function useSchedules(agentId: number) {
+export function useSchedules(agentId: number, range: { from: string; until: string }) {
   return useQuery<ScheduledMessage[]>({
-    queryKey: ['schedules', agentId],
-    queryFn: async () => (await api.get(`/agents/${agentId}/schedules`)).data.data,
+    queryKey: ['schedules', agentId, range],
+    queryFn: async () => (await api.get(`/agents/${agentId}/schedules`, { params: range })).data.data,
     enabled: !!agentId,
     refetchInterval: 10000,
   });
@@ -1444,7 +1734,11 @@ export function useBroadcastDetail(agentId: number, bid: number | null) {
     queryKey: ['broadcast', agentId, bid],
     queryFn: async () => (await api.get(`/agents/${agentId}/broadcasts/${bid}`)).data.data,
     enabled: !!agentId && !!bid,
-    refetchInterval: query => LIVE_BROADCAST_STATUSES.has(query.state.data?.broadcast.status || '') ? 1500 : false,
+    refetchInterval: query => {
+      const detail = query.state.data;
+      if (LIVE_BROADCAST_STATUSES.has(detail?.broadcast.status || '')) return 1500;
+      return detail?.recipients?.some(needsDeliveryRefresh) ? 15000 : false;
+    },
     refetchIntervalInBackground: false,
   });
 }
@@ -1452,10 +1746,9 @@ export function useBroadcastDetail(agentId: number, bid: number | null) {
 export function useCreateBroadcast(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (body: { target_type?: 'number' | 'group'; message: string; recipients: { number: string; name: string; variables?: Record<string, string> }[]; min_delay: number; max_delay: number; rest_every: number; rest_duration: number; file: File | null; voice_note?: boolean; audio_seconds?: number; safety: BroadcastSafetyForm; agent_ids?: number[]; product_id?: number }) => {
+    mutationFn: async (body: { message: string; recipients: { number: string; name: string; variables?: Record<string, string> }[]; min_delay: number; max_delay: number; rest_every: number; rest_duration: number; file: File | null; voice_note?: boolean; audio_seconds?: number; safety: BroadcastSafetyForm; agent_ids?: number[]; product_id?: number }) => {
       const fd = new FormData();
       fd.append('message', body.message);
-      fd.append('target_type', body.target_type || 'number');
       fd.append('recipients', JSON.stringify(body.recipients));
       fd.append('min_delay', String(body.min_delay));
       fd.append('max_delay', String(body.max_delay));
@@ -1526,10 +1819,28 @@ export function useResumeBroadcast(agentId: number) {
 
 // ---- Agent list & detail (Dashboard) ----
 
+const accountQueries = new Set([
+  'crm-contacts', 'ad-leads', 'contact-preview', 'inbox-quick-replies', 'inbox-peer', 'inbox-blocked',
+  'contacts', 'conversation', 'conversation-work', 'conversation-brief', 'history-sync', 'inbox-search',
+  'pinned-messages', 'handoffs', 'follow-up-tasks', 'agent', 'integration-activity', 'api-settings',
+]);
+function clearAccountQueries(qc: QueryClient, id: number) {
+  void qc.resetQueries({ predicate: ({ queryKey: key }) => key[1] === id && accountQueries.has(String(key[0])) });
+}
+
 export function useAgents() {
+  const qc = useQueryClient();
   return useQuery<Agent[]>({
     queryKey: ['agents'],
-    queryFn: async () => (await api.get('/agents')).data.data,
+    queryFn: async () => {
+      const agents: Agent[] = (await api.get('/agents')).data.data ?? [];
+      for (const agent of agents) {
+        const previous = inboxOwner(qc, agent.id);
+        const next = agent.inbox_owner_number || agent.number;
+        if (previous && next && previous !== next) clearAccountQueries(qc, agent.id);
+      }
+      return agents;
+    },
     staleTime: 30_000,
     refetchOnWindowFocus: true,
     refetchInterval: 15_000,
@@ -1573,7 +1884,7 @@ export function useSaveTeamUser() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['team-users'] });
       qc.invalidateQueries({ queryKey: ['agents'] });
-      // Access and account changes also change who can receive a transfer.
+      // Refresh the active owner after account access changes.
       qc.invalidateQueries({ queryKey: ['conversation-work'] });
     },
   });
@@ -1645,9 +1956,19 @@ export function useSaveAgent(agentId: number) {
   return useMutation({
     mutationFn: async (body: Record<string, unknown>) =>
       (await api.put(`/agents/${agentId}`, body)).data,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['agents'] });
-      qc.invalidateQueries({ queryKey: ['agent', agentId] });
+    onMutate: () => agentId,
+    onSuccess: async (response, changes, savedId) => {
+      // The selection may change while the request is in flight. Apply only
+      // the acknowledged fields to that number, preserving role permissions.
+      const saved = response?.data;
+      if (saved && saved.id === savedId) {
+        const confirmed = Object.fromEntries(Object.keys(changes).filter(key => key in saved).map(key => [key, saved[key]]));
+        qc.setQueryData<Agent[]>(['agents'], list => list?.map(agent => agent.id === savedId ? { ...agent, ...confirmed } : agent));
+      }
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['agents'] }),
+        qc.invalidateQueries({ queryKey: ['agent', savedId] }),
+      ]);
     },
   });
 }
@@ -1711,6 +2032,7 @@ export function useAddKnowledge(agentId: number) {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
     },
   });
@@ -1722,6 +2044,7 @@ export function useDeleteKnowledge(agentId: number) {
     mutationFn: async (id: number) => (await api.delete(`/agents/${agentId}/knowledge/${id}`)).data,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
     },
   });
@@ -1753,6 +2076,7 @@ export function useUpdateKnowledge(agentId: number) {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
     },
   });
@@ -1764,6 +2088,7 @@ export function useDeleteAllKnowledge(agentId: number) {
     mutationFn: async () => (await api.delete(`/agents/${agentId}/knowledge-all`)).data,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
     },
   });
@@ -1776,6 +2101,7 @@ export function useGenerateKnowledge(agentId: number) {
       (await api.post(`/agents/${agentId}/knowledge/generate`, body, { timeout: 190_000 })).data as { data: KnowledgeItem[]; knowledge: number },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
       qc.invalidateQueries({ queryKey: ['agents'] });
     },
@@ -1822,6 +2148,7 @@ export function useTrainCrawlPages(agentId: number) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'crawl'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
     },
   });
@@ -1863,7 +2190,7 @@ export function useResumeHandoff(agentId: number) {
   });
 }
 
-export type ServiceSimulation = { form_id: number; product_id?: number; data: Record<string, string>; step_index: number; status: string };
+export type ServiceSimulation = { form_id: number; product_id?: number; schema?: string; review?: string; data: Record<string, string>; step_index: number; status: string };
 export type ChatImageReference = { source: 'knowledge' | 'product'; source_id: number; title: string };
 export type TestChatResponse = {
 	turn_id?: string; session_id?: string; log_saved?: boolean; latency_ms?: number;
@@ -1876,6 +2203,7 @@ export type TestChatResponse = {
   // answer_kind = label yang diberikan model saat memeriksa jawaban lewat check_answer.
   // Kosong bila giliran berakhir tanpa jawaban disetujui (mis. handoff).
   answer_kind?: 'answer' | 'clarification' | 'social' | 'workflow';
+  answer_products?: { id: number; name: string; price?: string }[] | null;
   answer_sources?: { id: number; question: string; excerpt: string; url?: string; scope: string }[] | null;
 };
 
@@ -1883,9 +2211,10 @@ export function useSetupWizard(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (body: Record<string, string>) =>
-      (await api.post(`/agents/${agentId}/setup-wizard`, body, { timeout: 190_000 })).data as { message: string; knowledge: number; system_prompt: string },
+      (await api.post(`/agents/${agentId}/setup-wizard`, body, { timeout: 190_000 })).data as { message: string; knowledge: number; system_prompt: string; data?: KnowledgeItem[] },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agents'] });
     },
   });
@@ -1898,63 +2227,103 @@ export function useBulkReviewKnowledge(agentId: number) {
       (await api.post(`/agents/${agentId}/knowledge/bulk-review`, { action, ids })).data,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
       qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
     },
   });
 }
 
-export function useTestChat(agentId: number) {
-  return useMutation({
-    mutationFn: async (vars: { turn_id?: string; session_id?: string; message: string; history: { role: 'user' | 'bot'; text: string; image?: ChatImageReference }[]; service_session?: ServiceSimulation | null }) =>
-      (await api.post(`/agents/${agentId}/test-chat`, vars, { timeout: 70000 })).data as TestChatResponse,
+export type AIReadiness = {
+  ready: boolean;
+  checks: { code: string; label: string; ready: boolean; required: boolean; detail: string }[];
+};
+
+export function useAIReadiness(agentId: number, enabled = true) {
+  return useQuery({
+    queryKey: ['agent', agentId, 'ai-readiness'],
+    queryFn: async ({ signal }) => (await api.get<AIReadiness>(`/agents/${agentId}/ai-readiness`, { signal })).data,
+    enabled: !!agentId && enabled,
+    refetchInterval: 30_000,
+    refetchOnMount: 'always',
   });
 }
 
-// ---- Flow (alur/menu) ----
+export function useTestChat(agentId: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (vars: { turn_id?: string; session_id?: string; message: string; history: { role: 'user' | 'bot'; text: string; image?: ChatImageReference }[]; service_session?: ServiceSimulation | null }) =>
+      (await api.post(`/agents/${agentId}/test-chat`, vars, { timeout: 70000 })).data as TestChatResponse,
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] }); },
+  });
+}
+
+// Integration actions must not be queued for an automatic send on reconnect.
+const integrationWrite = { gcTime: 0, retry: false, networkMode: 'always' } as const;
 
 export function useApiSettings(agentId: number) {
   return useQuery<ApiSettings>({
     queryKey: ['api-settings', agentId],
-    queryFn: async () => (await api.get(`/agents/${agentId}/api`)).data.data,
+    queryFn: async ({ signal }) => (await api.get(`/agents/${agentId}/api`, { signal })).data.data,
+    staleTime: 0,
+    gcTime: 0,
     enabled: !!agentId,
   });
 }
 
-export function useRotateApiKey(agentId: number) {
+// Pass one-time values straight to the dialog, never to the mutation cache.
+export function useRotateApiKey(agentId: number, onCreated: (key: string) => void) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async () => (await api.post(`/agents/${agentId}/api/key`)).data as { api_key: string },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['api-settings', agentId] }),
+    ...integrationWrite,
+    mutationFn: async (createOnly: boolean) => {
+      const { data } = await api.post<{ api_key: string }>(`/agents/${agentId}/api/key`, null, {
+        headers: createOnly ? { 'If-None-Match': '*' } : undefined,
+      });
+      onCreated(data.api_key);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['api-settings', agentId] }),
   });
 }
 
 export function useRevokeApiKey(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
+    ...integrationWrite,
     mutationFn: async () => (await api.delete(`/agents/${agentId}/api/key`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['api-settings', agentId] }),
   });
 }
 
-export function useSaveWebhook(agentId: number) {
+export function useSaveWebhook(agentId: number, onCreated: (secret: string) => void) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (webhook_url: string) =>
-      (await api.put(`/agents/${agentId}/api/webhook`, { webhook_url })).data as { webhook_secret?: string },
+    ...integrationWrite,
+    mutationFn: async (payload: { webhook_url: string; webhook_events: string[] }) => {
+      const { data } = await api.put<{ webhook_secret?: string }>(`/agents/${agentId}/api/webhook`, payload);
+      if (data.webhook_secret) onCreated(data.webhook_secret);
+      return !!data.webhook_secret;
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['api-settings', agentId] }),
   });
 }
 
-export function useRotateWebhookSecret(agentId: number) {
+export function useRotateWebhookSecret(agentId: number, onCreated: (secret: string) => void) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async () => (await api.post(`/agents/${agentId}/api/webhook-secret`)).data as { webhook_secret: string },
+    ...integrationWrite,
+    mutationFn: async () => {
+      const { data } = await api.post<{ webhook_secret: string }>(`/agents/${agentId}/api/webhook-secret`);
+      onCreated(data.webhook_secret);
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['api-settings', agentId] }),
   });
 }
 
 export function useTestWebhook(agentId: number) {
+  const qc = useQueryClient();
   return useMutation({
+    ...integrationWrite,
+    onSettled: () => qc.invalidateQueries({ queryKey: ['integration-activity', agentId] }),
     mutationFn: async () =>
       (await api.post(`/agents/${agentId}/api/webhook/test`)).data as { status: string; http_status: number },
   });
@@ -1963,6 +2332,7 @@ export function useTestWebhook(agentId: number) {
 /** Uji kirim lewat jalur REST API (JWT dashboard, tanpa mengekspos API key). */
 export function useTestApiMessage(agentId: number) {
   return useMutation({
+    ...integrationWrite,
     mutationFn: async (payload: { to: string; text?: string }) =>
       (await api.post(`/agents/${agentId}/api/test-message`, payload)).data as {
         status: string;
@@ -1974,6 +2344,7 @@ export function useTestApiMessage(agentId: number) {
   });
 }
 
+// ---- Flow (alur/menu) ----
 export function useFlow(agentId: number) {
   return useQuery<Flow>({
     queryKey: ['flow', agentId],
@@ -2035,10 +2406,10 @@ export function useAgentConnectPairing(agentId: number) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (phone: string) => (await api.post(`/agents/${agentId}/wa/connect-pairing`, { phone })).data as { status: string },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['agent', agentId, 'status'] });
-      qc.invalidateQueries({ queryKey: ['agent-statuses'] });
-    },
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['agent', agentId, 'status'] }),
+      qc.invalidateQueries({ queryKey: ['agent-statuses'] }),
+    ]),
   });
 }
 

@@ -1,10 +1,9 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +46,7 @@ func completedOrderAcknowledgement(agentID uint, sender, text, actionID string, 
 	if database.DB.Where("agent_id = ? AND sender = ? AND status = ? AND updated_at >= ?", agentID, sender, "completed", now.Add(-15*time.Minute)).First(&session).Error != nil {
 		return productInteractionResult{}
 	}
-	if actionID != "" && actionID != fmt.Sprintf("checkout:%d:confirm", session.ID) {
+	if actionID != "" && actionID != checkoutAction(session, "confirm") {
 		return productInteractionResult{}
 	}
 	var data map[string]string
@@ -73,5 +72,5 @@ func completedOrderAcknowledgement(agentID uint, sender, text, actionID string, 
 			return productInteractionResult{} // An "oke" after a different topic is not a repeat checkout.
 		}
 	}
-	return productInteractionResult{handled: true, reply: "Pesanan *" + orders[0].OrderCode + "* sudah tercatat, Kak. Konfirmasi ini tidak membuat pesanan baru."}
+	return productInteractionResult{handled: true, reply: "Pesanan *" + orders[0].OrderCode + "* sudah tercatat. Terima kasih."}
 }

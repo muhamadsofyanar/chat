@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -66,23 +66,7 @@ func APIListGroups(c *gin.Context) {
 
 // APIGroupSendMessage — POST /api/v1/groups/:jid/messages (body sama seperti /messages)
 func APIGroupSendMessage(c *gin.Context) {
-	agent := apiAgent(c)
-	jid := c.Param("jid")
-	if !services.IsGroupJID(jid) {
-		c.JSON(400, gin.H{"error": "JID grup tidak valid (harus diakhiri @g.us)."})
-		return
-	}
-	var req apiMessageReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(400, gin.H{"error": "Body JSON tidak valid."})
-		return
-	}
-	msgID, code, errMsg := deliverAPIMessage(agent.ID, jid, req)
-	if errMsg != "" {
-		c.JSON(code, gin.H{"error": errMsg})
-		return
-	}
-	c.JSON(200, gin.H{"status": "sent", "to": jid, "type": respType(req.Type), "message_id": msgID})
+	handleAPIMessage(c, c.Param("jid"))
 }
 
 // APIListContacts — GET /api/v1/contacts?q=&page=&per_page=
@@ -244,7 +228,7 @@ func APIListChats(c *gin.Context) {
 	agent := apiAgent(c)
 	p := parseAPIPage(c, 50, 200)
 	search := strings.TrimSpace(c.Query("q"))
-	base := database.DB.Model(&models.ChatHistory{}).Where("agent_id = ?", agent.ID)
+	base := database.DB.Model(&models.ChatHistory{}).Where("agent_id = ? AND COALESCE(media_type,'') <> ?", agent.ID, hiddenForMe)
 	if search != "" {
 		base = base.Where("sender LIKE ?", "%"+search+"%")
 	}
@@ -263,7 +247,7 @@ func APIListChats(c *gin.Context) {
 		FROM chat_histories ch
 		INNER JOIN (
 			SELECT sender, MAX(id) AS max_id FROM chat_histories
-			WHERE agent_id = ? AND (? = '' OR sender LIKE ?)
+			WHERE agent_id = ? AND COALESCE(media_type,'') <> 'deleted_for_me' AND (? = '' OR sender LIKE ?)
 			GROUP BY sender
 		) x ON x.max_id = ch.id
 		ORDER BY ch.id DESC LIMIT ? OFFSET ?`
@@ -297,13 +281,13 @@ func APIListChats(c *gin.Context) {
 // APIChatMessages — GET /api/v1/chats/:number/messages?limit=  (riwayat terbaru dulu)
 func APIChatMessages(c *gin.Context) {
 	agent := apiAgent(c)
-	num := services.NormalizePhone(c.Param("number"))
-	if num == "" {
-		c.JSON(400, gin.H{"error": "Nomor tidak valid."})
+	target, ok := normalizeAPIChatTarget(c.Param("number"))
+	if !ok {
+		c.JSON(400, gin.H{"error": "Nomor atau JID grup tidak valid."})
 		return
 	}
 	p := parseAPIPage(c, 50, 200)
-	q := database.DB.Where("agent_id = ? AND sender = ?", agent.ID, num)
+	q := database.DB.Where("agent_id = ? AND sender = ? AND COALESCE(media_type,'') <> ?", agent.ID, target, hiddenForMe)
 	var total int64
 	q.Model(&models.ChatHistory{}).Count(&total)
 	var rows []models.ChatHistory
@@ -316,11 +300,31 @@ func APIServeMessageMedia(c *gin.Context) {
 	agent := apiAgent(c)
 	messageID := strings.TrimSpace(c.Param("message_id"))
 	var ch models.ChatHistory
-	if messageID == "" || database.DB.Where("wa_msg_id = ? AND agent_id = ?", messageID, agent.ID).First(&ch).Error != nil || ch.MediaPath == "" {
+	if messageID == "" || database.DB.Where("wa_msg_id = ? AND agent_id = ?", messageID, agent.ID).First(&ch).Error != nil {
 		c.JSON(404, gin.H{"error": "Media pesan tidak ditemukan."})
 		return
 	}
-	c.File(ch.MediaPath)
+	if ch.MediaType == services.MediaViewOnce || ch.Revoked || ch.MediaType == hiddenForMe {
+		c.JSON(404, gin.H{"error": "Media pesan tidak ditemukan."})
+		return
+	}
+	if inboxCacheSize(ch.MediaPath) > 0 {
+		c.File(ch.MediaPath)
+		return
+	}
+	if len(ch.MediaMetadata) == 0 {
+		c.JSON(404, gin.H{"error": "Media pesan tidak ditemukan."})
+		return
+	}
+	media, ok := fetchInboxMediaShared(c.Request.Context(), agent.ID, ch.ID)
+	if !ok {
+		return
+	}
+	if media.Status != 0 {
+		c.JSON(media.Status, gin.H{"error": media.Message})
+		return
+	}
+	c.File(media.Path)
 }
 
 // APIMessageAnalysis — GET /api/v1/messages/:message_id/analysis
@@ -352,7 +356,7 @@ func APIMessageAnalysis(c *gin.Context) {
 func APIServeMedia(c *gin.Context) {
 	agent := apiAgent(c)
 	var ch models.ChatHistory
-	if database.DB.Where("id = ? AND agent_id = ?", c.Param("cid"), agent.ID).First(&ch).Error != nil || ch.MediaPath == "" {
+	if database.DB.Where("id = ? AND agent_id = ?", c.Param("cid"), agent.ID).First(&ch).Error != nil || ch.MediaPath == "" || ch.MediaType == services.MediaViewOnce {
 		c.AbortWithStatus(404)
 		return
 	}

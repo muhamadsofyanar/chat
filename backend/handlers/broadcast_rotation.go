@@ -1,9 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"wa-assistant/backend/database"
@@ -35,7 +37,7 @@ import (
 //       disconnect           → boleh kembali saat tersambung lagi
 //  4. Failover load-aware — sisa antrean dipindah ke nomor sehat dengan beban pending
 //     terkecil; seri diputus sticky agar stabil.
-//  5. Circuit breaker — N gagal sistemik beruntun → soft-quarantine (bukan spam failed).
+//  5. Pembatasan WA atau sinyal risiko lokal menjeda seluruh kampanye.
 //  6. Adaptive delay — setelah soft-restrict, jeda agent naik sementara.
 //  7. State karantina dipersist (QuarantineJSON) agar resume tidak memukul nomor berisiko dulu.
 
@@ -157,7 +159,7 @@ func buildBroadcastRotationSummary(b models.Broadcast, recipients []models.Broad
 	}
 
 	// Agregat hitungan per agent dari penerima.
-	type tallies struct{ pending, sent, failed, skipped int }
+	type tallies struct{ pending, sending, sent, failed, skipped, uncertain int }
 	byAgent := map[uint]*tallies{}
 	ensure := func(id uint) *tallies {
 		if t, ok := byAgent[id]; ok {
@@ -180,6 +182,10 @@ func buildBroadcastRotationSummary(b models.Broadcast, recipients []models.Broad
 			t.failed++
 		case "skipped":
 			t.skipped++
+		case "sending":
+			t.sending++
+		case "uncertain":
+			t.uncertain++
 		default:
 			t.pending++
 		}
@@ -211,15 +217,17 @@ func buildBroadcastRotationSummary(b models.Broadcast, recipients []models.Broad
 		}
 		t := ensure(aid)
 		row := map[string]any{
-			"id":            aid,
-			"name":          name,
-			"number":        meta.Number,
-			"role":          role,
-			"connected":     services.WA(aid).IsConnected(),
-			"pending_count": t.pending,
-			"sent_count":    t.sent,
-			"failed_count":  t.failed,
-			"skipped_count": t.skipped,
+			"id":              aid,
+			"name":            name,
+			"number":          meta.Number,
+			"role":            role,
+			"connected":       services.WA(aid).IsConnected(),
+			"pending_count":   t.pending,
+			"sending_count":   t.sending,
+			"uncertain_count": t.uncertain,
+			"sent_count":      t.sent,
+			"failed_count":    t.failed,
+			"skipped_count":   t.skipped,
 		}
 		if e, ok := qMap[aid]; ok {
 			active := isQuarantineActive(e, now)
@@ -241,19 +249,21 @@ func buildBroadcastRotationSummary(b models.Broadcast, recipients []models.Broad
 			}
 			row["quarantine"] = qView
 			qEntry := map[string]any{
-				"agent_id":      aid,
-				"name":          name,
-				"number":        meta.Number,
-				"role":          role,
-				"reason":        e.Reason,
-				"reason_label":  quarantineReasonLabel(e.Reason, e.Code),
-				"code":          e.Code,
-				"at":            e.At.UTC().Format(time.RFC3339),
-				"until":         until,
-				"active":        active,
-				"advice":        quarantineAdvice(e.Reason, e.Code),
-				"pending_count": t.pending,
-				"sent_count":    t.sent,
+				"agent_id":        aid,
+				"name":            name,
+				"number":          meta.Number,
+				"role":            role,
+				"reason":          e.Reason,
+				"reason_label":    quarantineReasonLabel(e.Reason, e.Code),
+				"code":            e.Code,
+				"at":              e.At.UTC().Format(time.RFC3339),
+				"until":           until,
+				"active":          active,
+				"advice":          quarantineAdvice(e.Reason, e.Code),
+				"pending_count":   t.pending,
+				"sending_count":   t.sending,
+				"uncertain_count": t.uncertain,
+				"sent_count":      t.sent,
 			}
 			quarantineOut = append(quarantineOut, qEntry)
 		}
@@ -364,6 +374,9 @@ type quarantineEntry struct {
 }
 
 type broadcastCampaign struct {
+	halted        atomic.Bool
+	deviceBlocked atomic.Bool
+	protection    atomic.Pointer[blastHold]
 	mu            sync.Mutex
 	quarantined   map[uint]quarantineEntry
 	pauseCode     int
@@ -610,7 +623,7 @@ func assignRecipientsToPool(broadcastID uint, pool []uint) {
 	database.DB.Where("broadcast_id = ? AND status = ?", broadcastID, "pending").Find(&recs)
 	for _, r := range recs {
 		if r.AgentID == 0 || !poolSet[r.AgentID] {
-			database.DB.Model(&models.BroadcastRecipient{}).Where("id = ?", r.ID).
+			database.DB.Model(&models.BroadcastRecipient{}).Where("id = ? AND status = ?", r.ID, "pending").
 				Update("agent_id", stickyAgent(r.Number, pool))
 		}
 	}
@@ -641,7 +654,7 @@ func reassignPendingToHealthy(broadcastID uint, healthy []uint) error {
 // ── Worker per nomor ────────────────────────────────────────────────────────
 
 // runBroadcastAgentWorker mengirim penerima yang ditugaskan ke SATU nomor.
-func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD, maxD int, campaign *broadcastCampaign) {
+func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD, maxD int, campaign *broadcastCampaign, window blastWindow) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("Broadcast %d worker nomor %d PANIC dipulihkan: %v\n%s", broadcastID, agentID, r, debug.Stack())
@@ -653,7 +666,12 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 	defer agentLock.Unlock()
 
 	// Hard-quarantine bisa terjadi setelah selectHealthy (race); jangan kirim.
-	if campaign.isHardQuarantined(agentID) {
+	if campaign.halted.Load() || campaign.isHardQuarantined(agentID) {
+		return
+	}
+	if broadcastBlocked(parseAgentPool(b), b.TargetType == "group") {
+		campaign.deviceBlocked.Store(true)
+		campaign.halted.Store(true)
 		return
 	}
 
@@ -665,6 +683,7 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 	}
 
 	isGroupBroadcast := b.TargetType == "group"
+	pool := parseAgentPool(b)
 
 	var mediaBytes []byte
 	if b.MediaType != "" && b.MediaPath != "" {
@@ -684,13 +703,6 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 	sentSinceRest := 0
 	consecutiveSystemic := 0
 
-	recipientNumbers := make([]string, 0, len(recipients))
-	for _, recipient := range recipients {
-		recipientNumbers = append(recipientNumbers, recipient.Number)
-	}
-	optedOut := optedOutSet(parseAgentPool(b)...)
-	consented := activeConsentSet(b.AgentID, b.ConsentCategory, recipientNumbers)
-
 	boost := campaign.agentDelayBoost(agentID)
 
 	for i, r := range recipients {
@@ -698,28 +710,23 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 			campaign.setCancelled()
 			return
 		}
-		if !waitConnected(agentID, 60*time.Second) {
+		if campaign.halted.Load() {
+			return
+		}
+		if broadcastBlocked(pool, isGroupBroadcast) {
+			campaign.deviceBlocked.Store(true)
+			campaign.halted.Store(true)
+			return
+		}
+		if !waitConnected(agentID, 60*time.Second, window, campaign) {
+			if campaign.halted.Load() || window.check() != nil {
+				campaign.halted.Store(true)
+				return
+			}
 			campaign.quarantine(agentID, quarantineDisconnect, 0)
 			log.Printf("Broadcast %d nomor %d terputus — penerimanya dialihkan ke nomor lain bila ada", broadcastID, agentID)
 			return
 		}
-		if i > 0 && i%25 == 0 {
-			optedOut = optedOutSet(parseAgentPool(b)...)
-			consented = activeConsentSet(b.AgentID, b.ConsentCategory, recipientNumbers)
-		}
-		if !isGroupBroadcast {
-			if optedOut[r.Number] {
-				markRecipient(r.ID, "skipped", "opt-out")
-				bumpBroadcastCounter(broadcastID, "skipped")
-				continue
-			}
-			if b.ConsentCategory != "" && !consented[r.Number] {
-				markRecipient(r.ID, "skipped", "consent sudah tidak aktif")
-				bumpBroadcastCounter(broadcastID, "skipped")
-				continue
-			}
-		}
-
 		msg, variableErr := broadcastRecipientMessage(b.Message, r)
 		if variableErr != nil {
 			markRecipient(r.ID, "failed", variableErr.Error())
@@ -750,51 +757,31 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 			continue
 		}
 
-		var sendErr error
-		switch {
-		case b.MediaType == "audio" && prepared == nil && len(mediaBytes) == 0:
-			sendErr = fmt.Errorf("lampiran audio tidak tersedia")
-		case isGroupBroadcast && prepared != nil:
-			sendErr = services.WA(agentID).SendPreparedMediaToJID(sendTo, msg, prepared)
-		case isGroupBroadcast:
-			sendErr = services.WA(agentID).SendTextToJID(sendTo, msg)
-		case prepared != nil:
-			sendErr = services.WA(agentID).SendPreparedMedia(sendTo, msg, prepared)
-		case b.MediaType == "image" && len(mediaBytes) > 0:
-			sendErr = services.WA(agentID).SendImage(sendTo, msg, b.Mimetype, mediaBytes)
-		case b.MediaType == "video" && len(mediaBytes) > 0:
-			sendErr = services.WA(agentID).SendVideo(sendTo, msg, b.Mimetype, mediaBytes)
-		case b.MediaType == "audio" && len(mediaBytes) > 0:
-			_, sendErr = services.WA(agentID).SendAudioAndGetID(sendTo, b.Mimetype, mediaBytes, services.AudioMediaOptions{VoiceNote: b.VoiceNote, Seconds: b.AudioSeconds})
-		case b.MediaType == "document" && len(mediaBytes) > 0:
-			sendErr = services.WA(agentID).SendDocument(sendTo, b.FileName, b.Mimetype, msg, mediaBytes)
-		case b.MediaType == "contact":
-			sendErr = services.WA(agentID).SendContact(sendTo, msg, b.ContactName, b.ContactNumber)
-		default:
-			sendErr = services.WA(agentID).SendText(sendTo, msg)
+		sendErr := sendBroadcastRecipient(b, r, agentID, sendTo, msg, prepared, mediaBytes, window, campaign)
+		if skipBlockedRecipient(r.ID, sendErr) {
+			bumpBroadcastCounter(broadcastID, "skipped")
+			continue
 		}
-		// Tombol produk interaktif (sama seperti jalur single-agent).
-		if sendErr == nil && !isGroupBroadcast && b.ProductID > 0 && strings.TrimSpace(b.ProductButtonsJSON) != "" {
-			sendErr = sendBroadcastProductButtons(b, agentID, sendTo)
+		if reason := blastHoldForError(sendErr); reason != "" {
+			campaign.hold(reason)
+			return
 		}
-
+		if errors.Is(sendErr, services.ErrScheduleExpired) {
+			campaign.halted.Store(true)
+			return
+		}
+		if deliveryHalted(sendErr) {
+			log.Printf("Broadcast %d ditahan saat memproses penerima %d: %v", broadcastID, r.ID, sendErr)
+			campaign.halted.Store(true)
+			return
+		}
 		if sendErr != nil {
-			action, code := classifyBroadcastSendError(sendErr)
-			if action == broadcastErrorWARestricted {
+			if campaign.stopForRestriction(agentID, sendErr) {
 				markRecipient(r.ID, "pending", "Pengiriman dijeda oleh WhatsApp")
-				campaign.setPause(code)
-				reason := quarantineHard
-				if code == 429 {
-					reason = quarantineSoft
-				}
-				// Kode 0 dari pattern text: anggap hard agar aman.
-				if code == 0 {
-					reason = quarantineHard
-				}
-				campaign.quarantine(agentID, reason, code)
-				log.Printf("Broadcast %d nomor %d ditolak WhatsApp (kode %d, %s) — dikarantina, sisa dialihkan", broadcastID, agentID, code, reason)
+				log.Printf("Broadcast %d nomor %d ditolak WhatsApp (kode %d) — seluruh Blast dijeda", broadcastID, agentID, campaign.getPause())
 				return
 			}
+			action, _ := classifyBroadcastSendError(sendErr)
 			if action == broadcastErrorInterrupted {
 				campaign.quarantine(agentID, quarantineDisconnect, 0)
 				log.Printf("Broadcast %d nomor %d terputus saat kirim ke %s — dialihkan", broadcastID, agentID, r.Number)
@@ -802,20 +789,21 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 			}
 			markRecipient(r.ID, "failed", sendErr.Error())
 			bumpBroadcastCounter(broadcastID, "failed")
+			if reason := senderBlastProtection(database.DB, agentID, activeOrStoredAccount(agentID), time.Now()).Reason; reason != "" {
+				campaign.hold(reason)
+				return
+			}
 			if isSystemicSendFailure(sendErr) {
 				consecutiveSystemic++
 				if consecutiveSystemic >= circuitBreakerThreshold {
-					campaign.quarantine(agentID, quarantineSoft, 0)
-					log.Printf("Broadcast %d nomor %d circuit-breaker: %d gagal sistemik beruntun — soft-quarantine", broadcastID, agentID, consecutiveSystemic)
+					campaign.hold(holdFailures)
+					log.Printf("Broadcast %d nomor %d dijeda setelah %d kegagalan sistemik beruntun", broadcastID, agentID, consecutiveSystemic)
 					return
 				}
 			} else {
 				consecutiveSystemic = 0
 			}
 		} else {
-			now := time.Now()
-			database.DB.Model(&models.BroadcastRecipient{}).Where("id = ?", r.ID).
-				Updates(map[string]any{"status": "sent", "sent_at": &now, "error": ""})
 			bumpBroadcastCounter(broadcastID, "sent")
 			sentSinceRest++
 			consecutiveSystemic = 0
@@ -829,7 +817,11 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 			if boost > 1 {
 				d = int(math.Ceil(float64(d) * boost))
 			}
-			if !sleepBroadcastDelay(broadcastID, d) {
+			if !sleepBroadcastDelay(broadcastID, d, window, campaign) {
+				if campaign.halted.Load() || window.check() != nil {
+					campaign.halted.Store(true)
+					return
+				}
 				campaign.setCancelled()
 				return
 			}
@@ -840,7 +832,11 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 				if boost > 1 {
 					rest = int(math.Ceil(float64(rest) * boost))
 				}
-				if !sleepBroadcastDelay(broadcastID, rest) {
+				if !sleepBroadcastDelay(broadcastID, rest, window, campaign) {
+					if campaign.halted.Load() || window.check() != nil {
+						campaign.halted.Store(true)
+						return
+					}
 					campaign.setCancelled()
 					return
 				}
@@ -851,7 +847,7 @@ func runBroadcastAgentWorker(broadcastID, agentID uint, b models.Broadcast, minD
 
 // isSystemicSendFailure = error yang cenderung masalah nomor/kanal, bukan penerima salah.
 func isSystemicSendFailure(err error) bool {
-	if err == nil {
+	if err == nil || recipientRejected(err) {
 		return false
 	}
 	if _, ok := services.WAServerErrorCode(err); ok {
@@ -900,11 +896,11 @@ func recordRestrictionIfAny(broadcastID uint, campaign *broadcastCampaign) {
 		return
 	}
 	database.DB.Model(&models.Broadcast{}).Where("id = ?", broadcastID).
-		Updates(map[string]any{"pause_reason": "wa_restriction", "pause_code": code})
-	log.Printf("Broadcast %d selesai, TAPI satu nomor kena restriksi WhatsApp (kode %d) — dikarantina & sisanya dialihkan. Perhatikan kesehatan nomor itu.", broadcastID, code)
+		Where("COALESCE(pause_reason, '') <> ?", "account_changed").Updates(map[string]any{"pause_reason": "wa_restriction", "pause_code": code})
+	log.Printf("Broadcast %d selesai, dengan catatan pembatasan WhatsApp (kode %d). Periksa kesehatan nomor.", broadcastID, code)
 }
 
-func runBroadcastRotation(broadcastID uint, b models.Broadcast, minD, maxD int, pool []uint) {
+func runBroadcastRotation(broadcastID uint, b models.Broadcast, minD, maxD int, pool []uint, window blastWindow) {
 	// Muat karantina yang dipersist (mis. resume setelah wa_restricted).
 	campaign := loadCampaignFromBroadcast(b)
 
@@ -928,6 +924,11 @@ func runBroadcastRotation(broadcastID uint, b models.Broadcast, minD, maxD int, 
 			return
 		}
 
+		if broadcastBlocked(pool, b.TargetType == "group") {
+			sent, failed, skipped, _ := recomputeBroadcastCounts(broadcastID)
+			pauseBroadcastByWhatsApp(broadcastID, 0, sent, failed, skipped)
+			return
+		}
 		healthy := campaign.selectHealthyAgents(pool)
 		if len(healthy) == 0 {
 			sent, failed, skipped, _ := recomputeBroadcastCounts(broadcastID)
@@ -965,7 +966,7 @@ func runBroadcastRotation(broadcastID uint, b models.Broadcast, minD, maxD int, 
 			ag := a
 			services.Go("broadcastAgentWorker", func() {
 				defer wg.Done()
-				runBroadcastAgentWorker(broadcastID, ag, b, minD, maxD, campaign)
+				runBroadcastAgentWorker(broadcastID, ag, b, minD, maxD, campaign, window)
 			})
 		}
 		if workers == 0 {
@@ -974,10 +975,16 @@ func runBroadcastRotation(broadcastID uint, b models.Broadcast, minD, maxD int, 
 			break
 		}
 		wg.Wait()
+		if window.stopIfLate(broadcastID, true) {
+			return
+		}
 
 		if campaign.isCancelled() || isBroadcastCancelRequested(broadcastID) {
 			finalizeCancelledBroadcast(broadcastID)
 			return
+		}
+		if campaign.halted.Load() {
+			break
 		}
 		_, _, _, pendingAfter := recomputeBroadcastCounts(broadcastID)
 		if pendingAfter == pending && campaign.quarantinedCount() == quarantinedBefore {
@@ -991,9 +998,11 @@ func runBroadcastRotation(broadcastID uint, b models.Broadcast, minD, maxD int, 
 	}
 	sent, failed, skipped, pending := recomputeBroadcastCounts(broadcastID)
 	if pending > 0 {
-		if code := campaign.getPause(); code != 0 {
+		if code := campaign.getPause(); code != 0 || campaign.deviceBlocked.Load() {
 			pauseBroadcastByWhatsApp(broadcastID, code, sent, failed, skipped)
 			log.Printf("Broadcast %d dijeda WhatsApp (kode %d): %d terkirim, %d masih menunggu", broadcastID, code, sent, pending)
+		} else if reason := campaign.protection.Load(); reason != nil {
+			pauseProtectedBlast(broadcastID, *reason)
 		} else {
 			finishBroadcast(broadcastID, models.BroadcastInterrupted, sent, failed, skipped)
 			log.Printf("Broadcast %d tertunda: nomor terputus, %d masih menunggu", broadcastID, pending)

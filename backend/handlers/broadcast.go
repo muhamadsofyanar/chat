@@ -1,10 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -69,7 +69,13 @@ var waRestrictionCodes = map[int]bool{
 }
 
 func classifyBroadcastSendError(err error) (broadcastSendErrorAction, int) {
-	if err == nil {
+	if errors.Is(err, services.ErrWARestricted) {
+		return broadcastErrorWARestricted, 0
+	}
+	if errors.Is(err, services.ErrWAOffline) {
+		return broadcastErrorInterrupted, 0
+	}
+	if err == nil || recipientRejected(err) {
 		return broadcastErrorFailed, 0
 	}
 	if code, ok := services.WAServerErrorCode(err); ok {
@@ -142,18 +148,6 @@ func CreateBroadcast(c *gin.Context) {
 		return
 	}
 
-	targetType := strings.TrimSpace(c.PostForm("target_type"))
-	if targetType == "" {
-		targetType = "number"
-	}
-	if targetType != "number" && targetType != "group" {
-		c.JSON(400, gin.H{"error": "Target tidak valid"})
-		return
-	}
-	if targetType == "group" && (strings.TrimSpace(c.PostForm("agent_ids")) != "" || strings.TrimSpace(c.PostForm("contact_name")) != "" || strings.TrimSpace(c.PostForm("contact_number")) != "") {
-		c.JSON(400, gin.H{"error": "Grup tidak mendukung rotasi atau kartu kontak"})
-		return
-	}
 	// Rotasi nomor dari form web. Nomor utama selalu menjadi anggota pertama;
 	// nomor tambahan wajib milik tenant yang sama dan sedang tersambung.
 	pool := []uint{id}
@@ -179,6 +173,14 @@ func CreateBroadcast(c *gin.Context) {
 			pool = append(pool, aid)
 		}
 	}
+	if broadcastBlocked(pool, false) {
+		c.JSON(409, gin.H{"error": services.ErrWARestricted.Error()})
+		return
+	}
+	if reason := poolBlastHold(database.DB, pool); reason != "" {
+		c.JSON(409, gin.H{"error": reason.Error(), "pause_reason": reason})
+		return
+	}
 	var paused int64
 	database.DB.Model(&models.Broadcast{}).
 		Where("agent_id = ? AND status = ?", id, models.BroadcastWARestricted).Count(&paused)
@@ -200,24 +202,7 @@ func CreateBroadcast(c *gin.Context) {
 
 	b := models.Broadcast{}
 
-	var guardRecipients []broadcastGuardRecipient
-	if targetType == "group" {
-		seen := map[string]bool{}
-		for _, r := range reqRecipients {
-			r.Number = strings.TrimSpace(r.Number)
-			if !services.IsGroupJID(r.Number) {
-				c.JSON(400, gin.H{"error": "Grup tidak valid atau bukan anggota"})
-				return
-			}
-			if !seen[r.Number] {
-				seen[r.Number] = true
-				guardRecipients = append(guardRecipients, r)
-			}
-		}
-		// Membership and posting permission are checked per recipient by the worker.
-	} else {
-		guardRecipients = normalizeGuardRecipients(reqRecipients)
-	}
+	guardRecipients := normalizeGuardRecipients(reqRecipients)
 	if len(guardRecipients) == 0 {
 		c.JSON(400, gin.H{"error": "Tidak ada nomor valid"})
 		return
@@ -227,10 +212,8 @@ func CreateBroadcast(c *gin.Context) {
 		return
 	}
 
-	// Broadcast murni: kirim langsung ke daftar tanpa pengecekan nomor ke WhatsApp
-	// maupun gating consent/risiko. Pengaman tetap berjalan di worker runBroadcast:
-	// opt-out (STOP) dilewati, kuota bulanan & jeda/istirahat dihormati.
-	b.TargetType = targetType
+	// The worker rechecks protections and withdrawals immediately before
+	// delivery, including for campaigns created earlier or by the scheduler.
 	b.TenantID = tid
 	b.AgentID = id
 	b.Message = message
@@ -445,7 +428,7 @@ func CancelBroadcast(c *gin.Context) {
 		return
 	}
 	switch b.Status {
-	case "done", "failed", models.BroadcastCancelled:
+	case "done", "failed", models.BroadcastCancelled, models.BroadcastExpired:
 		c.JSON(400, gin.H{"error": "Broadcast sudah selesai dan tidak bisa dibatalkan"})
 		return
 	}
@@ -498,11 +481,41 @@ func resumeBroadcastUsing(c *gin.Context, connected func([]uint) bool, start fun
 		c.JSON(404, gin.H{"error": "Broadcast tidak ditemukan"})
 		return
 	}
+	if b.PauseReason == "account_changed" {
+		c.JSON(409, gin.H{"error": changedAccountReason + " Buat Blast baru setelah memeriksa penerima."})
+		return
+	}
+	if b.Status == models.BroadcastExpired {
+		c.JSON(409, gin.H{"error": "Jadwal sudah kedaluwarsa. Buat jadwal baru jika masih diperlukan."})
+		return
+	}
 	if b.Status != models.BroadcastWARestricted && b.Status != models.BroadcastInterrupted {
 		c.JSON(409, gin.H{"error": "Hanya Blast yang dijeda atau terhenti yang bisa dilanjutkan"})
 		return
 	}
-	if !connected(parseAgentPool(b)) {
+	window, err := loadBlastWindow(database.DB, b.ID)
+	if err != nil {
+		c.JSON(503, gin.H{"error": "Batas waktu pengiriman belum bisa diperiksa."})
+		return
+	}
+	if reason := window.expiredReason(time.Now()); reason != "" {
+		if err := expireLinkedBlast(database.DB, b.ID, reason, false); err != nil {
+			c.JSON(503, gin.H{"error": "Batas waktu pengiriman belum bisa diperbarui."})
+			return
+		}
+		c.JSON(409, gin.H{"error": reason})
+		return
+	}
+	pool := parseAgentPool(b)
+	if broadcastBlocked(pool, b.TargetType == "group") {
+		c.JSON(409, gin.H{"error": services.ErrWARestricted.Error()})
+		return
+	}
+	if reason := poolBlastHold(database.DB, pool); reason != "" {
+		c.JSON(409, gin.H{"error": reason.Error(), "pause_reason": reason})
+		return
+	}
+	if !connected(pool) {
 		c.JSON(409, gin.H{"error": "Hubungkan minimal satu nomor pengirim untuk melanjutkan Blast"})
 		return
 	}
@@ -517,7 +530,7 @@ func resumeBroadcastUsing(c *gin.Context, connected func([]uint) bool, start fun
 		return
 	}
 	res := database.DB.Model(&models.Broadcast{}).
-		Where("id = ? AND agent_id = ? AND status = ?", b.ID, id, b.Status).
+		Where("id = ? AND agent_id = ? AND status = ? AND COALESCE(pause_reason, '') <> ?", b.ID, id, b.Status, "account_changed").
 		Updates(map[string]any{
 			"status": models.BroadcastResuming, "pause_reason": broadcastManualResumeReason, "pause_code": 0, "paused_at": nil,
 		})
@@ -529,7 +542,7 @@ func resumeBroadcastUsing(c *gin.Context, connected func([]uint) bool, start fun
 		c.JSON(409, gin.H{"error": "Broadcast sedang diproses. Silakan refresh."})
 		return
 	}
-	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ?", b.ID).
+	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ? AND status <> ?", b.ID, models.BroadcastExpired).
 		Update("status", models.BroadcastResuming).Error
 	start(b)
 	c.JSON(200, gin.H{
@@ -561,11 +574,10 @@ func finalizeCancelledBroadcast(broadcastID uint) {
 	finishBroadcast(broadcastID, models.BroadcastCancelled, int(sent), int(failed), int(skipped))
 }
 
-// sleepBroadcastDelay tidur 1 detik per iterasi sambil cek cancel.
-// Return false jika broadcast sudah diminta cancel.
-func sleepBroadcastDelay(broadcastID uint, d int) bool {
+// Interrupt a long rest promptly without treating expiration as a cancellation.
+func sleepBroadcastDelay(broadcastID uint, d int, window blastWindow, campaign *broadcastCampaign) bool {
 	for i := 0; i < d; i++ {
-		if isBroadcastCancelRequested(broadcastID) {
+		if (campaign != nil && campaign.halted.Load()) || window.check() != nil || isBroadcastCancelRequested(broadcastID) {
 			return false
 		}
 		time.Sleep(1 * time.Second)
@@ -584,16 +596,27 @@ func ResumeBroadcasts() {
 	}
 
 	var bs []models.Broadcast
-	database.DB.Where("status IN ?", []string{models.BroadcastRunning, models.BroadcastInterrupted, models.BroadcastPending, models.BroadcastResuming}).Find(&bs)
+	// Only an operator can resume a protective pause.
+	manual := []string{"account_changed", string(holdFailures), string(holdStops), string(holdUnknown), string(holdUnavailable)}
+	database.DB.Where("COALESCE(pause_reason, '') NOT IN ?", manual).Where("status IN ?", []string{models.BroadcastRunning, models.BroadcastInterrupted, models.BroadcastPending, models.BroadcastResuming}).Find(&bs)
 	for _, b := range bs {
 		var pending int64
 		database.DB.Model(&models.BroadcastRecipient{}).Where("broadcast_id = ? AND status = ?", b.ID, "pending").Count(&pending)
 		if pending == 0 {
-			_ = database.DB.Model(&models.Broadcast{}).Where("id = ?", b.ID).Update("status", "done").Error
+			sent, failed, skipped, _ := recomputeBroadcastCounts(b.ID)
+			finishBroadcast(b.ID, models.BroadcastDone, sent, failed, skipped)
+			continue
+		}
+		window, err := loadBlastWindow(database.DB, b.ID)
+		if err != nil {
+			log.Printf("Batas waktu Blast %d belum bisa dibaca: %v", b.ID, err)
+			continue
+		}
+		if window.stopIfLate(b.ID, true) {
 			continue
 		}
 		res := database.DB.Model(&models.Broadcast{}).
-			Where("id = ? AND status IN ?", b.ID, []string{models.BroadcastRunning, models.BroadcastInterrupted, models.BroadcastPending, models.BroadcastResuming}).
+			Where("COALESCE(pause_reason, '') NOT IN ?", manual).Where("id = ? AND status IN ?", b.ID, []string{models.BroadcastRunning, models.BroadcastInterrupted, models.BroadcastPending, models.BroadcastResuming}).
 			Update("status", models.BroadcastResuming)
 		if res.Error != nil || res.RowsAffected == 0 {
 			continue
@@ -610,8 +633,16 @@ func resumeBroadcast(broadcastID, agentID uint) {
 		log.Printf("Broadcast %d belum bisa dipulihkan: %v", broadcastID, err)
 		return
 	}
+	window, err := loadBlastWindow(database.DB, broadcastID)
+	if err != nil {
+		log.Printf("Batas waktu Blast %d belum bisa dibaca: %v", broadcastID, err)
+		return
+	}
 	pool := parseAgentPool(b)
 	for i := 0; i < 18; i++ {
+		if window.stopIfLate(broadcastID, false) {
+			return
+		}
 		if isBroadcastCancelRequested(broadcastID) {
 			finalizeCancelledBroadcast(broadcastID)
 			return
@@ -662,8 +693,16 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 		agentLock.Lock()
 		defer agentLock.Unlock()
 	}
+	window, err := loadBlastWindow(database.DB, broadcastID)
+	if err != nil {
+		log.Printf("Batas waktu Blast %d belum bisa dibaca: %v", broadcastID, err)
+		return
+	}
+	if window.stopIfLate(broadcastID, false) {
+		return
+	}
 	claim := database.DB.Model(&models.Broadcast{}).
-		Where("id = ? AND status IN ?", broadcastID, []string{models.BroadcastPending, models.BroadcastResuming}).
+		Where("COALESCE(pause_reason, '') <> ?", "account_changed").Where("id = ? AND status IN ?", broadcastID, []string{models.BroadcastPending, models.BroadcastResuming}).
 		Updates(map[string]any{"status": models.BroadcastRunning, "pause_reason": "", "pause_code": 0, "paused_at": nil})
 	if claim.Error != nil {
 		log.Printf("Broadcast %d gagal mengambil antrean: %v", broadcastID, claim.Error)
@@ -675,13 +714,24 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 		}
 		return
 	}
-	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ?", broadcastID).
+	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ? AND status <> ?", broadcastID, models.BroadcastExpired).
 		Update("status", models.BroadcastRunning).Error
+
+	if broadcastBlocked(pool, b.TargetType == "group") {
+		pauseBroadcastByWhatsApp(broadcastID, 0, b.Sent, b.Failed, b.Skipped)
+		return
+	}
+
+	if reason := poolBlastHold(database.DB, pool); reason != "" {
+		pauseProtectedBlast(broadcastID, reason)
+		return
+	}
 
 	// Rotasi nomor: broadcast dengan pool multi-agent (AgentIDs tidak kosong).
 	if len(pool) > 1 {
 		assignRecipientsToPool(broadcastID, pool)
-		runBroadcastRotation(broadcastID, b, minD, maxD, pool)
+		window.startBy = time.Time{}
+		runBroadcastRotation(broadcastID, b, minD, maxD, pool, window)
 		return
 	}
 
@@ -715,15 +765,10 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 	database.DB.Model(&models.BroadcastRecipient{}).Where("broadcast_id = ? AND status = ?", broadcastID, "skipped").Count(&skippedCount)
 	sent, failed, skipped := int(sentCount), int(failedCount), int(skippedCount)
 
-	// Muat sekali di awal (bukan query per-penerima): himpunan opt-out + jumlah terkirim hari ini.
-	recipientNumbers := make([]string, 0, len(recipients))
-	for _, recipient := range recipients {
-		recipientNumbers = append(recipientNumbers, recipient.Number)
-	}
-	optedOut := optedOutSet(agentID)
-	consented := activeConsentSet(agentID, b.ConsentCategory, recipientNumbers)
-
 	for i, r := range recipients {
+		if window.stopIfLate(broadcastID, true) {
+			return
+		}
 		// Cek cancel_requested di awal setiap iterasi.
 		if isBroadcastCancelRequested(broadcastID) {
 			finalizeCancelledBroadcast(broadcastID)
@@ -733,36 +778,18 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 		// Pastikan WA tersambung; tunggu reconnect otomatis hingga ~60 detik. Kalau tetap putus,
 		// JEDA broadcast (status interrupted) — sisa penerima tetap "pending" agar bisa dilanjutkan,
 		// bukan ditandai gagal massal yang menyesatkan.
-		if !waitConnected(agentID, 60*time.Second) {
+		if broadcastBlocked(pool, isGroupBroadcast) {
+			pauseBroadcastByWhatsApp(broadcastID, 0, sent, failed, skipped)
+			return
+		}
+		if !waitConnected(agentID, 60*time.Second, window, nil) {
+			if window.stopIfLate(broadcastID, true) {
+				return
+			}
 			finishBroadcast(broadcastID, "interrupted", sent, failed, skipped)
 			log.Printf("Broadcast %d dijeda: WA agent %d terputus (%d terkirim, sisa tetap pending)", broadcastID, agentID, sent)
 			return
 		}
-		// Segarkan daftar opt-out berkala agar pelanggan yang baru kirim STOP di tengah jalan tetap dihormati.
-		if i > 0 && i%25 == 0 {
-			optedOut = optedOutSet(agentID)
-			consented = activeConsentSet(agentID, b.ConsentCategory, recipientNumbers)
-		}
-		// Opt-out & consent hanya berlaku untuk broadcast ke nomor pribadi.
-		if !isGroupBroadcast {
-			// Lewati yang sudah opt-out.
-			if optedOut[r.Number] {
-				markRecipient(r.ID, "skipped", "opt-out")
-				skipped++
-				updateBroadcastCounters(broadcastID, sent, failed, skipped)
-				continue
-			}
-			// Broadcast baru wajib tetap punya consent aktif saat benar-benar dikirim.
-			// Kategori kosong hanya terjadi pada data legacy sebelum guard consent tersedia.
-			if b.ConsentCategory != "" && !consented[r.Number] {
-				markRecipient(r.ID, "skipped", "consent sudah tidak aktif")
-				skipped++
-				updateBroadcastCounters(broadcastID, sent, failed, skipped)
-				continue
-			}
-		}
-		// Hormati kuota broadcast — tidak berlaku untuk internal company.
-
 		msg, variableErr := broadcastRecipientMessage(b.Message, r)
 		if variableErr != nil {
 			markRecipient(r.ID, "failed", variableErr.Error())
@@ -780,21 +807,7 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 		// hanya karena server WA menerima antrian pesan.
 		var sendTo string
 		if isGroupBroadcast {
-			if err := services.WA(agentID).VerifyBroadcastGroup(context.Background(), r.Number); err != nil {
-				if !services.WA(agentID).IsConnected() {
-					finishBroadcast(broadcastID, "interrupted", sent, failed, skipped)
-					return
-				}
-				markRecipient(r.ID, "skipped", err.Error())
-				skipped++
-				updateBroadcastCounters(broadcastID, sent, failed, skipped)
-				continue
-			}
-			if isBroadcastCancelRequested(broadcastID) {
-				finalizeCancelledBroadcast(broadcastID)
-				return
-			}
-			sendTo = r.Number
+			sendTo = r.Number // JID grup (..@g.us) yang sudah divalidasi saat penjadwalan
 		} else {
 			sendTo = services.NormalizePhone(r.Number)
 			if ok, reason := services.ValidatePhoneForWA(sendTo); !ok {
@@ -814,32 +827,35 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 			log.Printf("Broadcast %d lewati grup %s: media gagal disiapkan", broadcastID, r.Number)
 			continue
 		}
-		var sendErr error
-		switch {
-		case b.MediaType == "audio" && prepared == nil && len(mediaBytes) == 0:
-			sendErr = fmt.Errorf("lampiran audio tidak tersedia")
-		case isGroupBroadcast && prepared != nil:
-			sendErr = services.WA(agentID).SendPreparedMediaToJID(sendTo, msg, prepared)
-		case isGroupBroadcast:
-			sendErr = services.WA(agentID).SendTextToJID(sendTo, msg)
-		case prepared != nil:
-			// Jalur cepat: media sudah di-upload sekali, tinggal kirim ke penerima ini.
-			sendErr = services.WA(agentID).SendPreparedMedia(sendTo, msg, prepared)
-		case b.MediaType == "image" && len(mediaBytes) > 0:
-			sendErr = services.WA(agentID).SendImage(sendTo, msg, b.Mimetype, mediaBytes)
-		case b.MediaType == "video" && len(mediaBytes) > 0:
-			sendErr = services.WA(agentID).SendVideo(sendTo, msg, b.Mimetype, mediaBytes)
-		case b.MediaType == "audio" && len(mediaBytes) > 0:
-			_, sendErr = services.WA(agentID).SendAudioAndGetID(sendTo, b.Mimetype, mediaBytes, services.AudioMediaOptions{VoiceNote: b.VoiceNote, Seconds: b.AudioSeconds})
-		case b.MediaType == "document" && len(mediaBytes) > 0:
-			sendErr = services.WA(agentID).SendDocument(sendTo, b.FileName, b.Mimetype, msg, mediaBytes)
-		case b.MediaType == "contact":
-			sendErr = services.WA(agentID).SendContact(sendTo, msg, b.ContactName, b.ContactNumber)
-		default:
-			sendErr = services.WA(agentID).SendText(sendTo, msg)
+		sendErr := sendBroadcastRecipient(b, r, agentID, sendTo, msg, prepared, mediaBytes, window, nil)
+		if skipBlockedRecipient(r.ID, sendErr) {
+			skipped++
+			updateBroadcastCounters(broadcastID, sent, failed, skipped)
+			continue
 		}
-		if sendErr == nil && !isGroupBroadcast && b.ProductID > 0 && strings.TrimSpace(b.ProductButtonsJSON) != "" {
-			sendErr = sendBroadcastProductButtons(b, agentID, sendTo)
+		if errors.Is(sendErr, services.ErrScheduleExpired) {
+			window.stopIfLate(broadcastID, true)
+			return
+		}
+		if reason := blastHoldForError(sendErr); reason != "" {
+			if reason == holdUnavailable || i+1 < len(recipients) || !deliveryHalted(sendErr) {
+				pauseProtectedBlast(broadcastID, reason)
+				return
+			}
+		}
+		if deliveryHalted(sendErr) {
+			log.Printf("Broadcast %d ditahan saat memproses penerima %d: %v", broadcastID, r.ID, sendErr)
+			if isBroadcastCancelRequested(broadcastID) {
+				finalizeCancelledBroadcast(broadcastID)
+				return
+			}
+			_, _, _, left := recomputeBroadcastCounts(broadcastID)
+			status := models.BroadcastInterrupted
+			if left == 0 {
+				status = models.BroadcastDone
+			}
+			finishBroadcast(broadcastID, status, sent, failed, skipped)
+			return
 		}
 		if sendErr != nil {
 			action, code := classifyBroadcastSendError(sendErr)
@@ -858,10 +874,14 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 			}
 			markRecipient(r.ID, "failed", sendErr.Error())
 			failed++
+			if i+1 < len(recipients) {
+				if reason := poolBlastHold(database.DB, pool); reason != "" {
+					pauseProtectedBlast(broadcastID, reason)
+					return
+				}
+			}
 		} else {
-			now := time.Now()
-			database.DB.Model(&models.BroadcastRecipient{}).Where("id = ?", r.ID).
-				Updates(map[string]any{"status": "sent", "sent_at": &now, "error": ""})
+			window.startBy = time.Time{}
 			sent++
 			sentSinceRest++ // hitung menuju istirahat berkala
 		}
@@ -873,7 +893,10 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 			if maxD > minD {
 				d = minD + rand.Intn(maxD-minD+1)
 			}
-			if !sleepBroadcastDelay(broadcastID, d) {
+			if !sleepBroadcastDelay(broadcastID, d, window, nil) {
+				if window.stopIfLate(broadcastID, true) {
+					return
+				}
 				finalizeCancelledBroadcast(broadcastID)
 				log.Printf("Broadcast %d dibatalkan user saat jeda antar pesan", broadcastID)
 				return
@@ -882,7 +905,10 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 			if restEvery > 0 && sentSinceRest >= restEvery {
 				log.Printf("Broadcast %d istirahat %d dtk setelah %d pesan terkirim", broadcastID, restDuration, sentSinceRest)
 				sentSinceRest = 0
-				if !sleepBroadcastDelay(broadcastID, restDuration) {
+				if !sleepBroadcastDelay(broadcastID, restDuration, window, nil) {
+					if window.stopIfLate(broadcastID, true) {
+						return
+					}
 					finalizeCancelledBroadcast(broadcastID)
 					log.Printf("Broadcast %d dibatalkan user saat istirahat berkala", broadcastID)
 					return
@@ -893,14 +919,14 @@ func runBroadcast(broadcastID, agentID uint, minD, maxD int) {
 
 	// Status akhir jujur: kalau tidak ada satu pun terkirim & ada yang gagal, ini "failed", bukan "done".
 	finalStatus := "done"
-	if sent == 0 && (failed > 0 || skipped > 0) {
+	if sent == 0 && failed > 0 {
 		finalStatus = "failed"
 	}
 	finishBroadcast(broadcastID, finalStatus, sent, failed, skipped)
 	log.Printf("Broadcast %d %s: %d terkirim, %d gagal, %d dilewati", broadcastID, finalStatus, sent, failed, skipped)
 }
 
-func sendBroadcastProductButtons(b models.Broadcast, agentID uint, to string) error {
+func sendBroadcastProductButtons(b models.Broadcast, agentID uint, to string, guard func() error) error {
 	configured := parseProductButtonsJSON(b.ProductButtonsJSON)
 	buttons := make([]services.ReplyButton, 0, len(configured))
 	fallback := []string{"Pilih tindakan untuk produk ini:"}
@@ -912,39 +938,46 @@ func sendBroadcastProductButtons(b models.Broadcast, agentID uint, to string) er
 	if len(buttons) == 0 {
 		return nil
 	}
-	err := services.WA(agentID).SendButtons(to, "Pilih tindakan untuk produk ini.", "Pilih salah satu", buttons)
-	if err == nil {
-		return nil
+	_, err := sendChatOutbound(agentID, "blast_buttons", services.Outbound{To: to, Type: "buttons", Text: "Pilih tindakan untuk produk ini.", Footer: "Pilih salah satu", Buttons: buttons, Campaign: true, BeforeSend: guard})
+	if errors.Is(err, services.ErrScheduleExpired) || errors.Is(err, errBlastStop) || errors.Is(err, errBlastConsent) ||
+		blastHoldForError(err) != "" || !canFallbackToText(err) {
+		return err
 	}
 	if action, _ := classifyBroadcastSendError(err); action == broadcastErrorWARestricted || action == broadcastErrorInterrupted {
 		return err
 	}
 	log.Printf("Broadcast produk %d: tombol interaktif gagal ke %s, pakai teks: %v", b.ID, to, err)
-	return services.WA(agentID).SendText(to, strings.Join(fallback, "\n"))
+	_, err = sendChatOutbound(agentID, "blast_options", services.Outbound{To: to, Type: "text", Text: strings.Join(fallback, "\n"), Campaign: true, BeforeSend: guard})
+	return err
 }
 
 func pauseBroadcastByWhatsApp(broadcastID uint, code, sent, failed, skipped int) {
+	defer refreshBroadcastCounts(broadcastID)
 	now := time.Now()
-	database.DB.Model(&models.Broadcast{}).Where("id = ?", broadcastID).Updates(map[string]any{
+	database.DB.Model(&models.Broadcast{}).Where("id = ? AND status <> ? AND COALESCE(pause_reason, '') <> ?", broadcastID, models.BroadcastExpired, "account_changed").Updates(map[string]any{
 		"status": models.BroadcastWARestricted, "pause_reason": "wa_restriction", "pause_code": code,
 		"paused_at": &now, "sent": sent, "failed": failed, "skipped": skipped,
 	})
-	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ?", broadcastID).
+	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ? AND status NOT IN ?", broadcastID, []string{"interrupted", models.BroadcastExpired}).
 		Update("status", models.BroadcastWARestricted).Error
 }
 
 // finishBroadcast menyetel status akhir broadcast sekaligus menyinkronkan jadwal pemicunya
 // (kalau broadcast ini berasal dari scheduled message) agar status di kalender tidak menipu.
 func finishBroadcast(broadcastID uint, status string, sent, failed, skipped int) {
-	database.DB.Model(&models.Broadcast{}).Where("id = ?", broadcastID).
+	defer refreshBroadcastCounts(broadcastID)
+	database.DB.Model(&models.Broadcast{}).Where("id = ? AND status <> ? AND COALESCE(pause_reason, '') <> ?", broadcastID, models.BroadcastExpired, "account_changed").
 		Updates(map[string]any{"status": status, "sent": sent, "failed": failed, "skipped": skipped})
-	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ?", broadcastID).Update("status", status).Error
+	_ = database.DB.Model(&models.ScheduledMessage{}).Where("broadcast_id = ? AND status NOT IN ?", broadcastID, []string{"interrupted", models.BroadcastExpired}).Update("status", status).Error
 }
 
 // waitConnected menunggu socket WA agent benar-benar tersambung hingga max durasi (poll tiap 3 detik).
-func waitConnected(agentID uint, max time.Duration) bool {
+func waitConnected(agentID uint, max time.Duration, window blastWindow, campaign *broadcastCampaign) bool {
 	deadline := time.Now().Add(max)
 	for {
+		if (campaign != nil && campaign.halted.Load()) || window.check() != nil {
+			return false
+		}
 		if services.WA(agentID).IsConnected() {
 			return true
 		}
@@ -956,7 +989,7 @@ func waitConnected(agentID uint, max time.Duration) bool {
 }
 
 func markRecipient(id uint, status, errMsg string) {
-	database.DB.Model(&models.BroadcastRecipient{}).Where("id = ?", id).
+	database.DB.Model(&models.BroadcastRecipient{}).Where("id = ? AND status = ?", id, "pending").
 		Updates(map[string]any{"status": status, "error": errMsg})
 }
 
@@ -1076,11 +1109,23 @@ func ListBroadcasts(c *gin.Context) {
 		page = 1
 	}
 	const limit = 10
+	query := database.DB.Model(&models.Broadcast{}).Where("agent_id = ?", id)
+	if status := strings.TrimSpace(c.Query("status")); status != "" {
+		query = query.Where("status = ?", status)
+	}
+	if term := strings.TrimSpace(c.Query("q")); term != "" {
+		// A search for "50%" must not match "500".
+		literal := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(term))
+		pattern := "%" + literal + "%"
+		query = query.Where("(LOWER(message) LIKE ? ESCAPE '!' OR LOWER(file_name) LIKE ? ESCAPE '!')", pattern, pattern)
+	}
 	var total int64
-	database.DB.Model(&models.Broadcast{}).Where("agent_id = ?", id).Count(&total)
 	var bs []models.Broadcast
-	database.DB.Where("agent_id = ?", id).Order("created_at desc").
-		Offset((page - 1) * limit).Limit(limit).Find(&bs)
+	if query.Count(&total).Error != nil || query.Order("created_at DESC, id DESC").
+		Offset((page-1)*limit).Limit(limit).Find(&bs).Error != nil {
+		c.JSON(500, gin.H{"error": "Riwayat Blast belum dapat dimuat"})
+		return
+	}
 	c.JSON(200, gin.H{"data": bs, "total": total, "page": page, "limit": limit})
 }
 
@@ -1162,6 +1207,7 @@ func ChatContacts(c *gin.Context) {
 
 // WAContacts = buku alamat akun WhatsApp yang tertaut (lebih berisiko, banyak yang belum tentu opt-in).
 func WAContacts(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	id, ok := resolveAgent(c)
 	if !ok {
 		return
@@ -1184,8 +1230,12 @@ func WAContacts(c *gin.Context) {
 
 // isOptOutKeyword mendeteksi permintaan berhenti (STOP/BERHENTI).
 func isOptOutKeyword(text string) bool {
-	switch strings.ToLower(strings.TrimSpace(text)) {
-	case "stop", "berhenti", "unsub", "unsubscribe", "cancel":
+	// Match complete requests only. A question about stopping an order is not a withdrawal.
+	normalized := strings.Join(strings.Fields(strings.ToLower(strings.Trim(text, " \t\r\n.!,"))), " ")
+	switch normalized {
+	case "stop", "berhenti", "unsub", "unsubscribe", "cancel",
+		"stop promo", "stop promosi", "stop blast", "stop pesan", "berhenti berlangganan",
+		"berhenti kirim promo", "jangan kirim promo lagi", "jangan kirim pesan lagi", "tolong jangan kirim pesan lagi":
 		return true
 	}
 	return false

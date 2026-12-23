@@ -1,6 +1,6 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import {
   Alert, Avatar, Box, Button, Chip, CircularProgress, Divider, IconButton,
   InputAdornment, Paper, Stack, Tab, Tabs, TextField, ToggleButton,
@@ -19,11 +19,12 @@ import GroupGuardConfigDialog from './group-guard/GroupGuardConfigDialog';
 import GroupModerationFeed from './group-guard/GroupModerationFeed';
 import { LoadingState, SummaryGrid } from './group-guard/GroupGuardShared';
 import PageHeader from './PageHeader';
-import { useManagedGroups, useSaveGroupConfig } from '../hooks';
-import api from '../services/api';
+import { useManagedGroups } from '../hooks';
 import type { WAGroup } from '../types';
 
-type GroupFilter = 'all' | 'active' | 'needs-admin' | 'admin';
+const GroupAdminDialog = lazy(() => import('./inbox/GroupAdminDialog'));
+
+type GroupFilter = 'all' | 'active' | 'needs-admin';
 
 export default function GroupGuardPanel({ agentId }: { agentId: number }) {
   const [tab, setTab] = useState(0);
@@ -32,7 +33,7 @@ export default function GroupGuardPanel({ agentId }: { agentId: number }) {
     <Box>
       <PageHeader
         title="Anti-Spam Grup"
-        subtitle="Atur perlindungan anti-spam dan tinjau tindakan untuk grup WhatsApp yang dikelola nomor ini."
+        subtitle="Kelola anggota, izin, dan perlindungan grup WhatsApp."
       />
 
       <Tabs
@@ -53,9 +54,7 @@ export default function GroupGuardPanel({ agentId }: { agentId: number }) {
 
 function GroupList({ agentId }: { agentId: number }) {
   const { data: groups = [], isLoading, isError, refetch, isFetching } = useManagedGroups(agentId);
-  const save = useSaveGroupConfig(agentId);
-  const [bulkBusy, setBulkBusy] = useState(false);
-  const [bulkResult, setBulkResult] = useState('');
+  const [adminGroup, setAdminGroup] = useState<string | null>(null);
   const [editing, setEditing] = useState<WAGroup | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<GroupFilter>('all');
@@ -71,29 +70,14 @@ function GroupList({ agentId }: { agentId: number }) {
     const keyword = query.trim().toLowerCase();
     return groups
       .filter(group => !keyword || group.name.toLowerCase().includes(keyword) || group.jid.toLowerCase().includes(keyword))
-      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : filter === 'admin' ? group.bot_is_admin : !group.bot_is_admin))
+      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : !group.bot_is_admin))
       .sort((a, b) => Number(b.guard_enabled) - Number(a.guard_enabled) || a.name.localeCompare(b.name, 'id'));
   }, [filter, groups, query]);
 
-  const bulkEnable = async () => {
-    const targets = visibleGroups.filter(g => g.bot_is_admin);
-    if (!targets.length || !window.confirm(`Aktifkan hapus tautan dan keluarkan otomatis untuk ${targets.length} grup admin yang tampil? Aturan lain dipertahankan.`)) return;
-    setBulkBusy(true);
-    let ok = 0;
-    try {
-      for (const g of targets) {
-        try {
-          const {data} = await api.get(`/agents/${agentId}/group-config`, {params: {gjid: g.jid}});
-          await save.mutateAsync({...data.data, group_jid: g.jid, group_name: g.name, enabled: true, delete_spam: true, auto_kick: true, flag_for_kick: false, block_links: true});
-          ok++;
-        } catch { /* report partial result */ }
-      }
-    } finally { setBulkBusy(false); setBulkResult(`${ok} berhasil, ${targets.length-ok} gagal`); }
-  };
   if (isError) {
     return (
       <EmptyState
-        icon={<GroupsIcon sx={{ fontSize: 48 }} />}
+        illustration="people"
         title="Belum ada grup yang dapat dijaga"
         description="Sambungkan WhatsApp untuk memuat daftar grup, lalu aktifkan aturan anti-spam sesuai kebutuhan."
         actionLabel="Coba Lagi"
@@ -104,6 +88,12 @@ function GroupList({ agentId }: { agentId: number }) {
 
   return (
     <Box>
+      {adminGroup !== null && <Suspense fallback={<CircularProgress size={20} aria-label="Membuka grup" />}>
+        <GroupAdminDialog key={agentId + ':' + adminGroup} agentId={agentId} group={adminGroup} close={() => setAdminGroup(null)} />
+      </Suspense>}
+      <Stack direction="row" sx={{ justifyContent: 'end', mb: 1.5 }}>
+        <Button variant="contained" startIcon={<GroupsIcon />} onClick={() => setAdminGroup('')}>Buat grup</Button>
+      </Stack>
       <SummaryGrid items={[
         { label: 'Total grup', value: totals.total },
         { label: 'Anti-spam aktif', value: totals.active, tone: totals.active ? 'success.main' : 'text.secondary' },
@@ -149,7 +139,6 @@ function GroupList({ agentId }: { agentId: number }) {
             sx={{ alignSelf: { xs: 'stretch', md: 'center' }, '& .MuiToggleButton-root': { flex: { xs: 1, md: 'initial' } } }}
           >
             <ToggleButton value="all">Semua</ToggleButton>
-            <ToggleButton value="admin">Saya admin</ToggleButton>
             <ToggleButton value="active">Aktif</ToggleButton>
             <ToggleButton value="needs-admin">Perlu admin</ToggleButton>
           </ToggleButtonGroup>
@@ -163,12 +152,10 @@ function GroupList({ agentId }: { agentId: number }) {
         </Stack>
       </Paper>
 
-      <Button sx={{mb: 1}} disabled={bulkBusy || !visibleGroups.some(g => g.bot_is_admin)} onClick={() => void bulkEnable()}> {bulkBusy ? "Memproses..." : "Aktifkan hapus + keluarkan pada grup admin hasil filter"}</Button>
-      {bulkResult && <Alert severity="info">{bulkResult}</Alert>}
       {isLoading && <LoadingState label="Memuat grup..." />}
       {!isLoading && groups.length === 0 && (
         <EmptyState
-          icon={<GroupsIcon sx={{ fontSize: 44 }} />}
+          illustration="people"
           title="Belum ada grup"
           description="Grup WhatsApp yang diikuti nomor ini akan muncul otomatis di sini."
           actionLabel="Segarkan"
@@ -177,7 +164,7 @@ function GroupList({ agentId }: { agentId: number }) {
       )}
       {!isLoading && groups.length > 0 && visibleGroups.length === 0 && (
         <EmptyState
-          icon={<SearchIcon sx={{ fontSize: 42 }} />}
+          illustration="search"
           title="Grup tidak ditemukan"
           description="Coba ubah kata pencarian atau pilih filter lain."
           actionLabel="Reset filter"
@@ -192,15 +179,15 @@ function GroupList({ agentId }: { agentId: number }) {
               {index > 0 && <Divider />}
               <Stack
                 direction="row"
-                spacing={1.25}
-                sx={{ alignItems: 'center', px: { xs: 1, sm: 1.5 }, py: 1.15, '&:hover': { bgcolor: 'action.hover' } }}
+                spacing={1.25} useFlexGap
+                sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', sm: 'nowrap' }, px: 1.5, py: 1.15, '&:hover': { bgcolor: 'action.hover' } }}
               >
                 <Avatar sx={{ width: 34, height: 34, bgcolor: group.guard_enabled ? 'success.light' : 'action.selected', color: group.guard_enabled ? 'success.dark' : 'text.secondary' }}>
                   {group.guard_enabled ? <ShieldIcon fontSize="small" /> : <GroupsIcon fontSize="small" />}
                 </Avatar>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 750, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <Typography variant="subtitle2" title={group.name || group.jid} sx={{ fontWeight: 750, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {group.name || group.jid}
                     </Typography>
                     <Chip
@@ -214,9 +201,12 @@ function GroupList({ agentId }: { agentId: number }) {
                     {group.participants} anggota · {group.bot_is_admin ? 'Nomor ini admin' : 'Nomor ini belum admin'}
                   </Typography>
                 </Box>
-                <Button size="small" variant={group.guard_enabled ? 'outlined' : 'contained'} startIcon={<TuneIcon />} onClick={() => setEditing(group)}>
-                  {group.guard_enabled ? 'Atur' : 'Siapkan'}
-                </Button>
+                <Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 'auto' }, justifyContent: 'flex-end' }}>
+                  {group.bot_is_admin && <Button size="small" onClick={() => setAdminGroup(group.jid)}>Kelola</Button>}
+                  <Button size="small" variant={group.guard_enabled ? 'outlined' : 'contained'} startIcon={<TuneIcon />} onClick={() => setEditing(group)}>
+                    {group.guard_enabled ? 'Atur' : 'Siapkan'}
+                  </Button>
+                </Stack>
               </Stack>
             </Box>
           ))}

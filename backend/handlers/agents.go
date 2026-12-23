@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -96,6 +96,7 @@ type pendingPart struct {
 }
 
 type pendingText struct {
+	recording                      bool
 	timer                          *time.Timer
 	parts                          []pendingPart
 	tmpl                           services.IncomingMessage // metadata sesi (PushName, ChatJID, dll.) dari pesan pertama
@@ -305,6 +306,7 @@ func enqueueText(agentID uint, sender types.JID, in services.IncomingMessage) {
 	}
 	now := time.Now()
 	p := &pendingText{tmpl: in, parts: []pendingPart{part}, firstAt: now, dueAt: now.Add(adaptiveDebounceDelay(in.Text))}
+	p.composingUntil, p.recording = customerActivity(agentID, sender.User)
 	pending[key] = p
 	schedulePendingTextLocked(agentID, sender, p)
 }
@@ -373,10 +375,13 @@ func OnWAMessage(agentID uint, sender types.JID, in services.IncomingMessage) {
 		if err := database.DB.Model(&models.ChatHistory{}).
 			Where("agent_id = ? AND wa_msg_id = ?", agentID, strings.TrimSpace(in.WAMsgID)).
 			Count(&existing).Error; err == nil && existing > 0 {
+			storeLiveAdReferral(agentID, num, in)
 			return
 		}
 	}
 
+	noteConversationActivity(agentID, num, 0, false, false)
+	redactOTPQuote(agentID, &in)
 	// Teks dicatat sebelum counter/webhook/AI. Debounce setelah titik ini hanya
 	// menggabungkan input untuk AI, bukan menunda kemunculan bubble di Inbox.
 	if in.MediaType != "" {
@@ -394,6 +399,9 @@ func OnWAMessage(agentID uint, sender types.JID, in services.IncomingMessage) {
 	// Incoming profile names only fill missing CRM names; preserve names saved by CS.
 	if err := ensureIncomingCRMContact(agentID, num, in.PushName); err != nil {
 		log.Printf("Gagal memastikan kontak CRM (agent %d): %v", agentID, err)
+	}
+	if in.MessagePrelogged {
+		storeLiveAdReferral(agentID, num, in)
 	}
 	// Counter realtime menjadi sumber badge yang dapat diaudit. Data history lama
 	// tidak dianggap unread sampai WhatsApp sendiri memberikan state resminya.
@@ -441,7 +449,7 @@ func OnWAMessage(agentID uint, sender types.JID, in services.IncomingMessage) {
 	// Input menu/alur harus utuh & terpisah — jangan lewat debounce (yang menggabung pesan
 	// beruntun jadi "1\n2" sehingga tak cocok ke opsi mana pun). Proses langsung, tapi flush
 	// teks tertunda kontak ini dulu supaya urutannya tetap benar.
-	if in.ActionID != "" || inCheckoutContext(agentID, sender.User, in.ActionID) || inAIFormContext(agentID, sender.User, in.ActionID) || inFlowContext(agentID, sender.User, in.Text) {
+	if in.ActionID != "" || inboxPickIndex(in.Text) > 0 || inCheckoutContext(agentID, sender.User, in.ActionID) || inAIFormContext(agentID, sender.User, in.ActionID) || inFlowContext(agentID, sender.User, in.Text) {
 		flushText(agentID, sender)
 		processMessage(agentID, sender, in)
 		return
@@ -457,6 +465,10 @@ func OnWAMessage(agentID uint, sender types.JID, in services.IncomingMessage) {
 // OnWAOwnMessage menangkap balasan manual dari HP atau WhatsApp Web lain.
 // Kontak langsung dijeda dari AI dan balasan admin ikut menjadi konteks percakapan.
 func OnWAOwnMessage(agentID uint, recipient types.JID, in services.IncomingMessage) {
+	if in.WAMsgID != "" && ignoreEcho(agentID, in.WAMsgID, true) {
+		return
+	}
+	redactOTPQuote(agentID, &in)
 	if isInternalHandoffNotification(agentID, in.WAMsgID) {
 		return
 	}
@@ -528,6 +540,7 @@ func OnWAOwnMessage(agentID uint, recipient types.JID, in services.IncomingMessa
 				updates["mimetype"] = in.Mimetype
 			}
 			_ = database.DB.Model(&existing).Updates(updates).Error
+			reconcileBufferedReceipt(agentID, in.WAMsgID)
 			// last_read/updated pakai seenAt; whats_app_state_at & last_msg_at pakai
 			// timestamp pesan WA — jangan time.Now() agar badge ↻ tidak palsu.
 			_, _ = advanceInboxWAState(agentID, num, msgAt, map[string]any{
@@ -546,6 +559,8 @@ func OnWAOwnMessage(agentID uint, recipient types.JID, in services.IncomingMessa
 	})
 	if result.Error != nil {
 		log.Printf("Gagal mencatat balasan manual perangkat (agent %d, %s): %v", agentID, num, result.Error)
+	} else {
+		reconcileBufferedReceipt(agentID, in.WAMsgID)
 	}
 	touchInboxLastMsg(agentID, num, msgAt)
 	// Balasan dari HP/perangkat tertaut berarti percakapan sudah ditangani di
@@ -626,6 +641,10 @@ func isInternalNotificationRecipient(agent models.Agent, number string) bool {
 
 func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMessage) {
 	num := sender.User
+	currentInput := refreshEditedInput(agentID, num, &in)
+	if !currentInput() {
+		return
+	}
 	if !services.AutomaticRecipientAllowed(num) {
 		return
 	}
@@ -703,7 +722,14 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 		outboundHandoffID = handoff.ID
 		return nil
 	}
+	aiTurn := false
 	replyAllowed := func() bool {
+		if !currentInput() {
+			return false
+		}
+		if aiTurn && (!aiTurnStillConfigured(agent) || (outboundHandoffID == 0 && resolveHandoffState(agentID, num).active)) {
+			return false
+		}
 		return automaticReplyStillAllowed(agentID, num) && (outboundHandoffID == 0 || handoffNoticeStillWaiting(agentID, num, outboundHandoffID))
 	}
 	// logRow mencatat satu baris percakapan beserta lampiran media (bila ada).
@@ -720,6 +746,9 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 		}
 		status, errMsg, nextRetryAt := deliveryFields(sendErr)
 		replyKind, handoffID := models.ChatReplyKindAutomation, uint(0)
+		if aiTurn && strings.TrimSpace(reply) != "" {
+			replyKind = models.ChatReplyKindAI
+		}
 		if strings.TrimSpace(reply) != "" && outboundHandoffID != 0 {
 			replyKind, handoffID = models.ChatReplyKindHandoff, outboundHandoffID
 		}
@@ -790,7 +819,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 					}
 				}
 				if chatID != 0 {
-					services.Go("crm-ai-stage", func() { maybeAssessCRMLeadStage(agentID, num, chatID) })
+					services.WA(agentID).GoForAccount("crm-ai-stage", func() { maybeAssessCRMLeadStage(agentID, num, chatID) })
 				}
 			}
 			if strings.TrimSpace(reply) == "" {
@@ -844,7 +873,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 			touchInboxLastMsg(agentID, num, createdAt)
 			if agent.AIEnabled && strings.TrimSpace(message) != "" {
 				chatID := row.ID
-				services.Go("crm-ai-stage", func() { maybeAssessCRMLeadStage(agentID, num, chatID) })
+				services.WA(agentID).GoForAccount("crm-ai-stage", func() { maybeAssessCRMLeadStage(agentID, num, chatID) })
 			}
 		}
 	}
@@ -867,7 +896,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 			return errAutomaticReplyPaused
 		}
 		markBeforeReply()
-		waMsgID, err := services.WA(agentID).SendAutomaticReplyAndGetID(sender, text, func() error {
+		waMsgID, err := sendAutomaticReplyPart(agentID, sender, text, services.AdaptiveAIReplyDelay(text), func() error {
 			if !replyAllowed() {
 				return errAutomaticReplyPaused
 			}
@@ -935,29 +964,24 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 		logRow(displayText, "", nil)
 		return
 	}
-	earlyHandoffReason := ""
+	// Never let an unrelated menu, active form or keyword shortcut consume
+	// a required transfer. When AI is unavailable, queue the request directly.
 	customHandoffRequired := false
-	if !strings.HasPrefix(in.ActionID, "flow:") {
-		earlyHandoffReason = humanHandoffReason(in.Text)
-		if earlyHandoffReason == "" {
-			if reason := services.CustomHandoffReason(in.Text, agent.HandoffTriggers); reason != "" {
-				if agent.HandoffAnswerFirst && agent.AIEnabled {
-					// AI menjawab fakta yang bisa dipastikan dulu, antrean CS
-					// tetap dibuat lewat RequiredHandoff di jalur AI.
-					customHandoffRequired = true
-				} else {
-					earlyHandoffReason = reason
-				}
-			}
+	routeHandoff := func(allowAnswer bool) bool {
+		reason, answerFirst := configuredHandoff(agent, in.Text, allowAnswer)
+		customHandoffRequired = answerFirst
+		if reason == "" {
+			return false
 		}
-	}
-	if earlyHandoffReason != "" {
-		if err := queueHandoff(displayText, earlyHandoffReason); err != nil {
+		if err := queueHandoff(displayText, reason); err != nil {
 			logRow(displayText, "", nil)
-			return
+			return true
 		}
-		notice := services.ConfiguredHandoffReply(agent.HandoffMessage, earlyHandoffReason, in.PushName, agent.Name, num)
+		notice := holdReply(reason)
 		logRow(displayText, notice, send(notice))
+		return true
+	}
+	if !strings.HasPrefix(in.ActionID, "flow:") && routeHandoff(agent.AIEnabled && withinBusinessHours(agent) && (in.MediaType == "" || in.MediaType == "location" || mediaAnalysisKind == "audio" || mediaAnalysisKind == "document" || mediaAnalysisKind == "video")) {
 		return
 	}
 
@@ -966,12 +990,20 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	if agent.AIEnabled && (mediaAnalysisKind == "audio" || mediaAnalysisKind == "document" || mediaAnalysisKind == "video") {
 		markBeforeReply()
 		_ = services.WA(agentID).Typing(num, true)
+		aiTurn = true
 		readCtx, cancel := context.WithTimeout(context.Background(), 220*time.Second)
 		read, readErr := services.ReadCustomerMedia(readCtx, mediaAnalysisKind, in.FileName, in.Mimetype, in.Data)
 		cancel()
 		_ = services.WA(agentID).Typing(num, false)
+		if !replyAllowed() {
+			logRow(displayText, "", nil)
+			return
+		}
 		if readErr != nil {
 			mediaReadStatus, mediaReadSummary = "failed", readErr.Error()
+			if customHandoffRequired && routeHandoff(false) {
+				return
+			}
 			label := map[string]string{"audio": "Pesan suara", "document": "Dokumen", "video": "Video"}[mediaAnalysisKind]
 			ack := label + " belum bisa saya baca. " + readErr.Error()
 			logRow(displayText, ack, send(ack))
@@ -995,25 +1027,8 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 			logRow(displayText, ack, send(ack))
 			return
 		}
-		if reason := humanHandoffReason(in.Text); reason != "" {
-			if err := queueHandoff(displayText, reason); err != nil {
-				logRow(displayText, "", nil)
-				return
-			}
-			notice := services.ConfiguredHandoffReply(agent.HandoffMessage, reason, in.PushName, agent.Name, num)
-			logRow(displayText, notice, send(notice))
+		if routeHandoff(agent.AIEnabled && withinBusinessHours(agent)) {
 			return
-		}
-		if reason := services.CustomHandoffReason(in.Text, agent.HandoffTriggers); reason != "" && !agent.HandoffAnswerFirst {
-			if err := queueHandoff(displayText, reason); err != nil {
-				logRow(displayText, "", nil)
-				return
-			}
-			notice := services.ConfiguredHandoffReply(agent.HandoffMessage, reason, in.PushName, agent.Name, num)
-			logRow(displayText, notice, send(notice))
-			return
-		} else if reason != "" {
-			customHandoffRequired = true
 		}
 	}
 
@@ -1038,6 +1053,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 		// terhadap analisis gambar tidak tersangkut sebagai pilihan menu.
 		clearFlowSession(agentID, num)
 		if agent.AIEnabled && (mediaAnalysisKind == "image" || mediaAnalysisKind == "sticker") && len(in.Data) > 0 {
+			aiTurn = true
 			visionAttempted = true
 			if !alreadyHandled {
 				if !automaticReplyStillAllowed(agentID, num) {
@@ -1054,6 +1070,11 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 				visionHistory[i], visionHistory[j] = visionHistory[j], visionHistory[i]
 			}
 			result, visionErr := services.AnalyzeCustomerImage(agentID, prompt, tone, in.Text, workflow.Instruction, http.DetectContentType(in.Data), in.Data, visionHistory)
+			if !replyAllowed() {
+				_ = services.WA(agentID).Typing(num, false)
+				logRow(displayText, "", nil)
+				return
+			}
 			if visionErr == nil {
 				ack = result.Reply
 				imageAnalysis = result.Analysis
@@ -1132,7 +1153,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 				}
 				markBeforeReply()
 				sendErr := sendButtons(ack, "Pilih tindak lanjut", mediaButtons)
-				if sendErr != nil && !errors.Is(sendErr, errAutomaticReplyPaused) && !errors.Is(sendErr, services.ErrWASendTimeout) {
+				if canFallbackToText(sendErr) {
 					sendErr = send(ack)
 				}
 				logRow(displayText, ack, sendErr)
@@ -1152,9 +1173,19 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 
 	// Explicit menu navigation takes priority over a suspended collection draft.
 	// Free-form input still falls through to checkout/AI; no draft is discarded.
-	menuResult := handleFlowBeforeCollection(agentID, num, in.Text, in.ActionID)
+	if !currentInput() {
+		return
+	}
+	// A catalog/choice click is read-only and cannot fill an unrelated
+	// active form, clear a menu, or confirm an order as a side effect.
+	pickAnswer, manualPick := resolveInboxPick(agentID, num, in)
+	selection := manualPick || interactiveSelection(in.ActionID)
+	var menuResult flowResult
+	if !selection && !customHandoffRequired {
+		menuResult = handleFlowBeforeCollection(agentID, num, in.Text, in.ActionID)
+	}
 	productResult := productInteractionResult{}
-	if !menuResult.handled {
+	if !selection && !customHandoffRequired && !menuResult.handled {
 		productResult = handleProductInteraction(agentID, num, in.Text, in.ActionID)
 	}
 	productAIContext := productResult.aiContext
@@ -1164,7 +1195,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 				logRow(displayText, "", nil)
 				return
 			}
-			productResult.reply = holdReply("needs_review")
+			productResult.reply = workflowHandoffNotice(productResult.reply, holdReply("needs_review"))
 			productResult.buttons = nil
 		}
 		var productSendErr error
@@ -1175,7 +1206,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 			}
 			markBeforeReply()
 			productSendErr = sendButtons(productResult.reply, "Pilih salah satu", productResult.buttons)
-			if productSendErr != nil && !errors.Is(productSendErr, errAutomaticReplyPaused) && !errors.Is(productSendErr, services.ErrWASendTimeout) {
+			if canFallbackToText(productSendErr) {
 				// Pesan teks tetap memastikan checkout bisa dilanjutkan saat tombol
 				// interaktif ditolak oleh versi WhatsApp penerima.
 				productSendErr = send(productResult.reply)
@@ -1190,7 +1221,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	// 2b. Continue non-product collection only when explicit menu navigation did
 	// not handle the message. Existing booking/consultation drafts remain intact.
 	formResult := aiFormRuntimeResult{}
-	if !menuResult.handled && productAIContext == "" && !strings.HasPrefix(in.ActionID, "flow:") && (inAIFormContext(agentID, num, in.ActionID) || agent.AIEnabled) {
+	if !selection && !customHandoffRequired && agent.AIEnabled && !menuResult.handled && productAIContext == "" && !strings.HasPrefix(in.ActionID, "flow:") {
 		formResult = handleAIFormMessage(agentID, num, in.Text, in.ActionID)
 	}
 	if productAIContext == "" && formResult.handled {
@@ -1199,7 +1230,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 				logRow(displayText, "", nil)
 				return
 			}
-			formResult.reply = aiFormHandoffReply(formResult)
+			formResult.reply = workflowHandoffNotice(formResult.reply, holdReply("needs_review"))
 			formResult.buttons = nil
 		}
 		var formSendErr error
@@ -1210,7 +1241,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 			}
 			markBeforeReply()
 			formSendErr = sendButtons(formResult.reply, "Pilih salah satu", formResult.buttons)
-			if formSendErr != nil && !errors.Is(formSendErr, errAutomaticReplyPaused) && !errors.Is(formSendErr, services.ErrWASendTimeout) {
+			if canFallbackToText(formSendErr) {
 				formSendErr = send(formResult.reply)
 			}
 		} else if strings.TrimSpace(formResult.reply) != "" {
@@ -1257,13 +1288,13 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 				return nil
 			}
 			if len(result.buttons) > 0 {
-				outboundWAMsgID, flowSendErr = services.WA(agentID).SendButtonsWithDelayAndGetID(num, result.reply, "Pilih salah satu", result.buttons, result.delayMin, result.delayMax, guard)
-				if flowSendErr != nil && !errors.Is(flowSendErr, errAutomaticReplyPaused) && !errors.Is(flowSendErr, services.ErrWASendTimeout) {
+				outboundWAMsgID, flowSendErr = sendAutomaticOutbound(agentID, services.Outbound{To: num, Type: "buttons", Text: result.reply, Footer: "Pilih salah satu", Buttons: result.buttons, Delay: flowDelay(result.delayMin, result.delayMax)}, guard)
+				if canFallbackToText(flowSendErr) {
 					outboundWAMsgID, flowSendErr = sendAutomaticReplyPart(agentID, sender, result.fallback, 0, guard)
 					result.reply = result.fallback
 				}
 			} else {
-				outboundWAMsgID, flowSendErr = services.WA(agentID).SendAutomaticReplyWithDelayAndGetID(sender, result.reply, result.delayMin, result.delayMax, guard)
+				outboundWAMsgID, flowSendErr = sendAutomaticReplyPart(agentID, sender, result.reply, flowDelay(result.delayMin, result.delayMax), guard)
 			}
 			if flowSendErr != nil {
 				log.Printf("WA alur gagal mengirim (agent %d, %s): %v", agentID, num, flowSendErr)
@@ -1277,6 +1308,9 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 
 	// 3. Di luar jam kerja -> kirim pesan away (sekali), jangan panggil AI.
 	if !withinBusinessHours(agent) {
+		if customHandoffRequired && routeHandoff(false) {
+			return
+		}
 		away := agent.AwayMessage
 		if away == "" {
 			away = "Mohon maaf, saat ini di luar jam operasional. Pesan kakak sudah kami terima dan akan kami balas pada jam kerja ya 🙏"
@@ -1299,7 +1333,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	if in.WAMsgID != "" {
 		firstMessageIDs = append(firstMessageIDs, in.WAMsgID)
 	}
-	if agent.GreetingEnabled && agent.GreetingMessage != "" && isNewContact(agentID, num, firstMessageIDs...) {
+	if !selection && !customHandoffRequired && agent.GreetingEnabled && agent.GreetingMessage != "" && isNewContact(agentID, num, firstMessageIDs...) {
 		if isGenericGreetingMessage(in.Text) {
 			logRow(displayText, agent.GreetingMessage, send(agent.GreetingMessage))
 			return
@@ -1317,7 +1351,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	}
 
 	// 4b. Auto-reply kata kunci (instan, tanpa AI) -> dicek sebelum AI agar cepat & hemat biaya.
-	if reply, matched := matchAutoReply(agentID, in.Text); productAIContext == "" && formResult.context == "" && matched {
+	if reply, matched := matchAutoReply(agentID, in.Text); !selection && !customHandoffRequired && productAIContext == "" && formResult.context == "" && matched {
 		logRow(displayText, reply, send(reply))
 		return
 	}
@@ -1329,6 +1363,49 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	}
 
 	// 6. Jawaban AI teks biasa.
+	aiTurn = true
+	if !replyAllowed() {
+		logRow(displayText, "", nil)
+		return
+	}
+	if !customHandoffRequired && productAIContext == "" && formResult.context == "" && in.MediaType == "" {
+		if manualPick {
+			markBeforeReply()
+			guard := func() error {
+				current, matched := resolveInboxPick(agentID, num, in)
+				if !matched || current != pickAnswer || !replyAllowed() {
+					return errAutomaticReplyPaused
+				}
+				return nil
+			}
+			var sendErr error
+			outboundWAMsgID, sendErr = sendAutomaticReplyPart(agentID, sender, pickAnswer, 0, guard)
+			logRow(displayText, pickAnswer, sendErr)
+			return
+		}
+		if out := renderInteractive(agent, in.Text, in.ActionID); out != nil {
+			markBeforeReply()
+			out.To = num
+			guard := func() error {
+				if !replyAllowed() || !interactiveStillCurrent(agent, in.Text, in.ActionID, *out) {
+					return errAutomaticReplyPaused
+				}
+				return nil
+			}
+			var sendErr error
+			outboundWAMsgID, sendErr = sendAutomaticOutbound(agentID, *out, guard)
+			if out.Type == "interactive" && canFallbackToText(sendErr) && !errors.Is(sendErr, errPreviousDeliveryUncertain) {
+				outboundWAMsgID, sendErr = sendAutomaticReplyPart(agentID, sender, out.Text, 0, guard)
+			}
+			logRow(displayText, out.Text, sendErr)
+			return
+		}
+		// An obsolete button must not be interpreted as an order or a free-form prompt.
+		if selection {
+			logRow(displayText, "", nil)
+			return
+		}
+	}
 	contextCtx, cancelContext := context.WithTimeout(context.Background(), 5*time.Second)
 	excludeIDs := in.WAMsgIDs
 	if len(excludeIDs) == 0 && in.WAMsgID != "" {
@@ -1353,36 +1430,43 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	if aiUserMsg != in.Text {
 		log.Printf("Link enrich (agent %d, %s): pesan diperkaya konteks link/lokasi", agentID, num)
 	}
-	enhancedPrompt := prompt
-	if formResult.context != "" {
-		enhancedPrompt += "\n\n" + formResult.context
-	}
-	if productAIContext != "" {
-		enhancedPrompt += productAIContext
-	}
-	routingText := aiUserMsg
-	for i := len(history) - 1; i >= 0 && i >= len(history)-4; i-- {
-		routingText += "\n" + history[i].Message + "\n" + history[i].Reply
-	}
-	if formResult.context == "" && productAIContext == "" && !isGenericGreetingMessage(in.Text) {
-		if productRouting := productCheckoutRoutingPrompt(agentID, num, routingText); productRouting != "" {
-			enhancedPrompt += "\n\n" + productRouting
-		}
-		if formRouting := aiFormRoutingPrompt(agentID, num); formRouting != "" {
-			enhancedPrompt += "\n\n" + formRouting
+	aiUserMsg, quoteCurrent := withInboxQuote(agentID, num, in.ReplyTo, aiUserMsg)
+	previousInput := currentInput
+	currentInput = func() bool { return previousInput() && quoteCurrent() && !newerInbound(agentID, num, in.WAMsgID) }
+	routingText := workflowCustomerText(in.Text, history)
+	var workflow services.WorkflowOption
+	var editReply string
+	if !customHandoffRequired && formResult.context == "" && productAIContext == "" {
+		editReply = explicitCodeEdit(agent, num, routingText, false)
+		if editReply == "" {
+			workflow = suggestedWorkflow(agentID, routingText)
 		}
 	}
-	// Shipping: pakai teks ter-enrich agar koordinat/nama lokasi dari Maps ikut terdeteksi bila relevan.
-	shippingCtx := maybeBuildShippingContext(agent, aiUserMsg, history)
+	shippingCtx := ""
+	if editReply == "" && !customHandoffRequired {
+		shippingCtx = maybeBuildShippingContext(agent, in.Text, history)
+	}
 	usedShippingTool := strings.Contains(shippingCtx, "ONGKIR_")
 	turnError := shippingTurnError(shippingCtx)
-	if shippingCtx != "" {
-		enhancedPrompt += "\n\n" + shippingCtx
-	}
 
-	chatResult, err := services.ChatWithKnowledge(agentID, enhancedPrompt, tone, aiUserMsg, history, services.ChatOptions{Sender: num, CustomerAttachment: mediaProcessedAsContext && mediaAnalysisKind != "audio", OperationalEvidence: shippingCtx + "\n" + formResult.context + "\n" + productAIContext, ServiceContext: strings.TrimSpace(formResult.context + "\n" + productAIContext), LatestCustomerMessage: in.Text, SourceMessageID: in.WAMsgID, RequiredHandoff: productResult.requiredHandoff || formResult.requiredHandoff || customHandoffRequired})
+	chatResult := services.ChatResult{Reply: editReply, Trace: services.RetrievalTrace{RetrievalMode: "workflow", AnswerKind: "workflow"}}
+	var err error
+	if editReply == "" {
+		chatResult, err = services.ChatWithKnowledge(agentID, prompt, tone, aiUserMsg, history, services.ChatOptions{Workflow: workflow, Sender: num, CustomerGivenName: inboxGreetingName(agentID, num, in.PushName), CustomerAttachment: mediaProcessedAsContext && mediaAnalysisKind != "audio", ShippingContext: shippingCtx, ServiceContext: strings.TrimSpace(formResult.context + "\n" + productAIContext), LatestCustomerMessage: in.Text, SourceMessageID: in.WAMsgID, RequiredHandoff: productResult.requiredHandoff || formResult.requiredHandoff || customHandoffRequired})
+	}
+	// A customer may start another message while the model is generating.
+	// Give that message a chance to supersede this one before committing.
+	for deadline := time.Now().Add(18 * time.Second); time.Now().Before(deadline); {
+		if until, _ := customerActivity(agentID, num); until.IsZero() || operatorComposing(agentID, num) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 	chatResult.EnforceCurrentKnowledge(context.Background(), agentID)
-	if !automaticReplyStillAllowed(agentID, num) {
+	if customHandoffRequired {
+		chatResult.RequireCustomHandoff()
+	}
+	if !replyAllowed() {
 		logRow(displayText, "", nil)
 		return
 	}
@@ -1400,7 +1484,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 		escalate = true
 		turnError = "ai: provider_unavailable"
 	}
-	reply, escalate, turnError = applyEscalationPolicy(agentID, enhancedPrompt, tone, in.Text, history, reply, escalate, turnError)
+	reply, escalate, turnError = applyEscalationPolicy(agentID, prompt, tone, in.Text, history, reply, escalate, turnError)
 	if escalate {
 		// Notify the customer only after the CS queue has been saved.
 		reply = chatResult.HandoffMessageWithNotice(services.RenderHandoffTemplate(agent.HandoffMessage, in.PushName, agent.Name, num))
@@ -1413,117 +1497,58 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	}
 	reply = strings.TrimSpace(reply)
 	if formResult.context == "" && productAIContext == "" && !escalate {
-		if productStart, ok := handleProductCheckoutDirective(agentID, num, reply, in.Text); ok {
-			productStart = renderProductCheckoutConversation(context.Background(), agent, productStart, in.Text, history, num)
-			if productStart.handoff {
-				if err := queueHandoff(displayText, "needs_review"); err != nil {
-					logRow(displayText, "", nil)
-					return
-				}
-				productStart.reply, productStart.buttons = holdReply("needs_review"), nil
-			}
-			var checkoutSendErr error
-			if len(productStart.buttons) > 0 {
-				if !automaticReplyStillAllowed(agentID, num) {
-					logRow(displayText, "", nil)
-					return
-				}
-				markBeforeReply()
-				checkoutSendErr = sendButtons(productStart.reply, "Isi checkout", productStart.buttons)
-				if checkoutSendErr != nil && !errors.Is(checkoutSendErr, errAutomaticReplyPaused) && !errors.Is(checkoutSendErr, services.ErrWASendTimeout) {
-					checkoutSendErr = send(productStart.reply)
-				}
+		// Both a model directive and a free-form request must pass the same
+		// consent and ownership checks. Render and deliver each result once.
+		productStart, hasProduct := handleProductCheckoutDirective(agentID, num, reply, routingText)
+		var formStart aiFormRuntimeResult
+		hasForm := false
+		if !hasProduct {
+			formStart, hasForm = handleAIFormDirective(agentID, num, reply, routingText)
+		}
+		if !hasProduct && !hasForm {
+			productStart, hasProduct = startProductFromFreeCollection(agentID, num, in.Text, reply)
+		}
+		if !hasProduct && !hasForm {
+			formStart, hasForm = startAIFormFromFreeCollection(agentID, num, in.Text, reply)
+		}
+		if hasProduct || hasForm {
+			var buttons []services.ReplyButton
+			title, summary := "Isi data", ""
+			if hasProduct {
+				productStart = renderProductCheckoutConversation(context.Background(), agent, productStart, in.Text, history, num)
+				reply, buttons, escalate = productStart.reply, productStart.buttons, productStart.handoff
+				title = "Isi pesanan"
 			} else {
-				checkoutSendErr = send(productStart.reply)
+				formStart = renderAIFormConversation(context.Background(), agent, formStart, in.Text, history, false, num)
+				reply, buttons, escalate, summary = formStart.reply, formStart.buttons, formStart.handoff, formStart.handoffSummary
 			}
-			latencyMs := time.Since(turnStart).Milliseconds()
-			logRow(displayText, productStart.reply, checkoutSendErr)
-			logAITurn(agentID, num, displayText, productStart.reply, modelName, knowledgeCount, usedShippingTool, productStart.handoff, turnError, latencyMs, trace)
+			if !replyAllowed() {
+				logRow(displayText, "", nil)
+				return
+			}
+			if escalate {
+				if err := queueHandoff(strings.TrimSpace(displayText+"\n\n"+summary), "needs_review"); err != nil {
+					logRow(displayText, "", nil)
+					return
+				}
+				reply, buttons = workflowHandoffNotice(reply, holdReply("needs_review")), nil
+			}
+			var deliveryErr error
+			if len(buttons) > 0 {
+				markBeforeReply()
+				deliveryErr = sendButtons(reply, title, buttons)
+				if canFallbackToText(deliveryErr) {
+					deliveryErr = send(reply)
+				}
+			} else if strings.TrimSpace(reply) != "" {
+				deliveryErr = send(reply)
+			}
+			logRow(displayText, reply, deliveryErr)
+			logAITurn(agentID, num, displayText, reply, modelName, knowledgeCount, usedShippingTool, escalate, turnError, time.Since(turnStart).Milliseconds(), trace)
 			return
 		}
-		if formStart, ok := handleAIFormDirective(agentID, num, reply, in.Text); ok {
-			formStart = renderAIFormConversation(context.Background(), agent, formStart, in.Text, history, false, num)
-			if formStart.handoff {
-				if err := queueHandoff(displayText+"\n\n"+formStart.handoffSummary, "needs_review"); err != nil {
-					logRow(displayText, "", nil)
-					return
-				}
-				formStart.reply, formStart.buttons = aiFormHandoffReply(formStart), nil
-			}
-			var formSendErr error
-			if len(formStart.buttons) > 0 {
-				if !automaticReplyStillAllowed(agentID, num) {
-					logRow(displayText, "", nil)
-					return
-				}
-				markBeforeReply()
-				formSendErr = sendButtons(formStart.reply, "Isi data", formStart.buttons)
-				if formSendErr != nil && !errors.Is(formSendErr, errAutomaticReplyPaused) && !errors.Is(formSendErr, services.ErrWASendTimeout) {
-					formSendErr = send(formStart.reply)
-				}
-			} else {
-				formSendErr = send(formStart.reply)
-			}
-			latencyMs := time.Since(turnStart).Milliseconds()
-			logRow(displayText, formStart.reply, formSendErr)
-			logAITurn(agentID, num, displayText, formStart.reply, modelName, knowledgeCount, usedShippingTool, false, turnError, latencyMs, trace)
-			return
-		}
-		if productStart, ok := startProductFromFreeCollection(agentID, num, in.Text, routingText, reply); ok {
-			productStart = renderProductCheckoutConversation(context.Background(), agent, productStart, in.Text, history, num)
-			if productStart.handoff {
-				if err := queueHandoff(displayText, "needs_review"); err != nil {
-					logRow(displayText, "", nil)
-					return
-				}
-				productStart.reply, productStart.buttons = holdReply("needs_review"), nil
-			}
-			var checkoutSendErr error
-			if len(productStart.buttons) > 0 {
-				if !automaticReplyStillAllowed(agentID, num) {
-					logRow(displayText, "", nil)
-					return
-				}
-				markBeforeReply()
-				checkoutSendErr = sendButtons(productStart.reply, "Isi checkout", productStart.buttons)
-				if checkoutSendErr != nil && !errors.Is(checkoutSendErr, errAutomaticReplyPaused) && !errors.Is(checkoutSendErr, services.ErrWASendTimeout) {
-					checkoutSendErr = send(productStart.reply)
-				}
-			} else {
-				checkoutSendErr = send(productStart.reply)
-			}
-			latencyMs := time.Since(turnStart).Milliseconds()
-			logRow(displayText, productStart.reply, checkoutSendErr)
-			logAITurn(agentID, num, displayText, productStart.reply, modelName, knowledgeCount, usedShippingTool, productStart.handoff, turnError, latencyMs, trace)
-			return
-		}
-		if formStart, ok := startAIFormFromFreeCollection(agentID, num, in.Text, routingText, reply); ok {
-			formStart = renderAIFormConversation(context.Background(), agent, formStart, in.Text, history, false, num)
-			if formStart.handoff {
-				if err := queueHandoff(displayText+"\n\n"+formStart.handoffSummary, "needs_review"); err != nil {
-					logRow(displayText, "", nil)
-					return
-				}
-				formStart.reply, formStart.buttons = aiFormHandoffReply(formStart), nil
-			}
-			var formSendErr error
-			if len(formStart.buttons) > 0 {
-				if !automaticReplyStillAllowed(agentID, num) {
-					logRow(displayText, "", nil)
-					return
-				}
-				markBeforeReply()
-				formSendErr = sendButtons(formStart.reply, "Isi data", formStart.buttons)
-				if formSendErr != nil && !errors.Is(formSendErr, errAutomaticReplyPaused) && !errors.Is(formSendErr, services.ErrWASendTimeout) {
-					formSendErr = send(formStart.reply)
-				}
-			} else {
-				formSendErr = send(formStart.reply)
-			}
-			latencyMs := time.Since(turnStart).Milliseconds()
-			logRow(displayText, formStart.reply, formSendErr)
-			logAITurn(agentID, num, displayText, formStart.reply, modelName, knowledgeCount, usedShippingTool, false, turnError, latencyMs, trace)
-			return
+		if unconfiguredFormRequest(reply) {
+			reply = serviceClarification
 		}
 	}
 	latencyMs := time.Since(turnStart).Milliseconds()
@@ -1607,7 +1632,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 		}
 		logRow(displayText, "", nil)
 		chunkedLogged = true
-		row.WAMsgID, sendErr = services.WA(agentID).SendAutomaticImageAndGetID(num, reply, row.Mimetype, mediaBytes, func() error {
+		row.WAMsgID, sendErr = sendAutomaticOutbound(agentID, services.Outbound{To: num, Type: "image", Text: reply, MIME: row.Mimetype, Bytes: mediaBytes}, func() error {
 			if !turnReplyAllowed() {
 				return errAutomaticReplyPaused
 			}
@@ -1634,7 +1659,7 @@ func processMessageLocked(agentID uint, sender types.JID, in services.IncomingMe
 	logAITurn(agentID, num, displayText, reply, modelName, knowledgeCount, usedShippingTool, escalate, turnError, latencyMs, trace)
 
 	// Perbarui ringkasan bertahap di background setelah percakapan.
-	services.Go("maybeSummarize", func() { maybeSummarize(agent, num) })
+	services.WA(agentID).GoForAccount("maybeSummarize", func() { maybeSummarize(agent, num) })
 
 }
 
@@ -1683,6 +1708,18 @@ func humanHandoffReason(message string) string {
 	return services.EarlyHandoffReason(message)
 }
 
+// The simulator previews the configured behavior even before AI activation.
+func configuredHandoff(agent models.Agent, message string, allowAnswer bool) (immediate string, answerFirst bool) {
+	if reason := humanHandoffReason(message); reason != "" {
+		return reason, false
+	}
+	reason := services.CustomHandoffReason(message, agent.HandoffTriggers)
+	if reason != "" && agent.HandoffAnswerFirst && allowAnswer {
+		return "", true
+	}
+	return reason, false
+}
+
 func shouldAllowHumanHandoff(message string) bool {
 	return humanHandoffReason(message) != ""
 }
@@ -1700,11 +1737,11 @@ func containsAnyText(value string, needles ...string) bool {
 // jeda "mengetik" alami dari SendMessage — terasa seperti manusia, bukan satu dinding teks.
 // Injectable transport keeps the automatic-origin boundary regression-testable.
 var sendAutomaticReplyPart = func(agentID uint, to types.JID, text string, delay time.Duration, beforeSend func() error) (string, error) {
-	return services.WA(agentID).SendAutomaticReplyPartAndGetID(to.ToNonAD(), text, delay, beforeSend)
+	return sendAutomaticOutbound(agentID, services.Outbound{To: to.ToNonAD().User, Type: "text", Text: text, Delay: delay}, beforeSend)
 }
 
 var sendAutomaticReplyButtons = func(agentID uint, to, body, footer string, buttons []services.ReplyButton, beforeSend func() error) (string, error) {
-	return services.WA(agentID).SendButtonsWithDelayAndGetID(to, body, footer, buttons, 0, 0, beforeSend)
+	return sendAutomaticOutbound(agentID, services.Outbound{To: to, Type: "buttons", Text: body, Footer: footer, Buttons: buttons}, beforeSend)
 }
 
 func sendChunked(agentID uint, to types.JID, text string, delay time.Duration, guard func() bool, observers ...func(part, messageID string, err error)) error {
@@ -1866,21 +1903,9 @@ func logTurn(agentID uint, num, msg, reply string, fromHuman bool, replyTo strin
 
 // --- Cek Ongkir Realtime via RajaOngkir ---
 
-var shippingKeywords = []string{"ongkir", "ongkos kirim", "biaya kirim", "kirim ke", "pengiriman ke", "berapa kirim", "cek ongkir", "ongkos"}
-
-func detectShippingIntent(msg string) bool {
-	lower := strings.ToLower(msg)
-	for _, kw := range shippingKeywords {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
-}
-
 func extractDestinationCity(msg string) string {
-	msg = strings.ToLower(msg)
-	patterns := []string{"ke ", "tujuan ", "ongkir ", "kirim "}
+	msg = " " + strings.ToLower(msg)
+	patterns := []string{" ke ", " tujuan ", " ongkir ", " kirim "}
 	stopWords := map[string]bool{
 		"berapa": true, "kak": true, "ya": true, "dong": true, "sih": true, "nih": true,
 		"brp": true, "gan": true, "min": true, "bro": true, "bang": true, "mas": true,
@@ -1912,12 +1937,11 @@ func extractDestinationCity(msg string) string {
 				if start >= len(words) {
 					return ""
 				}
-				candidate := words[start]
-				// Ambil kata kedua kalau bukan stop word
-				if start+1 < len(words) && !stopWords[words[start+1]] {
-					candidate = words[start] + " " + words[start+1]
+				end := start
+				for end < len(words) && !stopWords[words[end]] {
+					end++
 				}
-				return strings.TrimSpace(candidate)
+				return strings.Join(words[start:end], " ")
 			}
 		}
 	}
@@ -1929,43 +1953,34 @@ func cleanShippingWord(w string) string {
 }
 
 func maybeBuildShippingContext(agent models.Agent, msg string, history []models.ChatHistory) string {
-	if agent.OriginCityID == 0 {
+	if agent.OriginCityID == 0 || nonPostalTarget.MatchString(msg) {
 		return ""
 	}
-
-	hasIntent := detectShippingIntent(msg)
-	destText := ""
-	if hasIntent {
-		destText = extractDestinationCity(msg)
-	} else {
-		if !lastReplyAskedShippingFollowup(history) {
-			return ""
-		}
-		lower := strings.ToLower(msg)
-		for _, qw := range []string{"kenapa", "kok", "gimana", "bagaimana", "apa ", "apakah", "lama", "banget", "resp", "respon"} {
-			if strings.Contains(lower, qw) {
-				return ""
-			}
-		}
-		cleaned := strings.TrimSpace(msg)
-		for _, suffix := range []string{" kak", " gan", " min", " bro", " bang", " mas", " mbak", " mba", " ya", " dong"} {
-			cleaned = strings.TrimSuffix(cleaned, suffix)
-			cleaned = strings.TrimSpace(cleaned)
-		}
-		if len(cleaned) >= 3 {
-			destText = cleaned
-		}
+	explicit := detectShippingIntent(msg)
+	past, ok := previousAssistantTurn(history)
+	if !explicit && (!ok || !shippingFollowup(past)) {
+		return ""
+	}
+	destText := shippingDestination(msg, explicit)
+	if destText == "" && !explicit {
+		return ""
+	}
+	name, eligible, mixed := shippingProductScope(agent.ID, msg, past.Message)
+	if name != "" && destText != "" && (productNameMentioned(destText, name) || productNameMentioned(name, destText)) {
+		destText = ""
+	}
+	if mixed {
+		return "ONGKIR_NEED_PRODUCT: Cara penyerahan berbeda antarproduk. Pastikan dulu produk yang dimaksud."
+	}
+	if !eligible {
+		return ""
 	}
 	if destText == "" {
-		if hasIntent {
-			return "\n\nONGKIR_NEED_DESTINATION: Customer tanya ongkir tapi belum menyebut kota/kabupaten tujuan. JANGAN eskalasi. Tanya singkat: \"Boleh info kota/kabupaten tujuannya, kak?\""
-		}
-		return ""
+		return "ONGKIR_NEED_DESTINATION: Perlu nama kota atau kabupaten tujuan untuk mengecek ongkir. Jangan minta alamat lengkap."
 	}
-
 	cities := services.ResolveCity(destText)
 	if len(cities) == 0 {
-		return "\n\nONGKIR_NOTFOUND: Kota \"" + destText + "\" tidak ditemukan. JANGAN eskalasi. Bilang ke customer: \"Maaf kak, kota \"" + destText + "\" belum tersedia di sistem kami. Boleh sebutkan kota/kabupaten yang lebih spesifik ya.\""
+		return "ONGKIR_NOTFOUND: Tujuan belum cocok. Tanyakan kota atau kecamatan untuk memperjelas tujuan."
 	}
 	if len(cities) > 1 {
 		// Ambiguous — kasih pilihan ke AI
@@ -1974,7 +1989,7 @@ func maybeBuildShippingContext(agent models.Agent, msg string, history []models.
 		for i, c := range cities {
 			sb.WriteString(fmt.Sprintf("%d. %s (%s)\n", i+1, c.FullName, c.Province))
 		}
-		sb.WriteString("Tanyakan customer pilih yang mana (balas dengan nomor).\n")
+		sb.WriteString("Minta pelanggan menyebutkan nama kota atau kecamatan tujuan yang sesuai.\n")
 		return sb.String()
 	}
 
@@ -1990,11 +2005,10 @@ func maybeBuildShippingContext(agent models.Agent, msg string, history []models.
 
 	results, err := services.CheckShippingCost(agent.OriginCityID, city.RajaOngkirID, weight, couriers)
 	if err != nil {
-		// API gagal (rate limit / error) — kasih konteks ke AI biar jawab jujur, bukan eskalasi.
-		return "\n\nONGKIR_ERROR: Cek ongkir realtime sedang gangguan. JANGAN eskalasi. Bilang ke customer: \"Maaf kak, cek ongkir realtime sedang gangguan. Boleh kirim detail pesanan (produk + alamat), nanti kami bantu cek manual ya.\""
+		return "ONGKIR_ERROR: Pengecekan ongkir sedang terkendala. Belum ada tarif yang bisa dipastikan."
 	}
 	if len(results) == 0 {
-		return "\n\nONGKIR_EMPTY: RajaOngkir tidak mengembalikan tarif untuk tujuan ini. JANGAN eskalasi. Bilang ke customer: \"Maaf kak, ongkir ke " + city.FullName + " belum muncul dari sistem. Boleh kirim detail pesanan + alamat lengkap, nanti kami bantu cek manual ya.\""
+		return "ONGKIR_EMPTY: Tarif tujuan ini belum tersedia. Jangan simpulkan wilayah ini tidak terlayani."
 	}
 
 	var sb strings.Builder
@@ -2009,24 +2023,8 @@ func maybeBuildShippingContext(agent models.Agent, msg string, history []models.
 		}
 		sb.WriteString(fmt.Sprintf("%s %s: %s (estimasi %s hari)\n", r.Courier, r.Service, formatRupiah(r.Cost), estimate))
 	}
-	sb.WriteString("\nAturan: data ONGKIR_REALTIME ini adalah sumber resmi untuk menjawab pertanyaan ongkir. Jawab langsung dengan daftar tarif di atas, jangan mengarang ekspedisi atau harga lain, jangan eskalasi, dan sebutkan bahwa tarif adalah estimasi dan bisa berubah.")
+	sb.WriteString("Tarif adalah perkiraan berdasarkan berat di atas dan dapat berubah.")
 	return sb.String()
-}
-
-func lastReplyAskedShippingFollowup(history []models.ChatHistory) bool {
-	for i := len(history) - 1; i >= 0 && i >= len(history)-3; i-- {
-		reply := strings.ToLower(history[i].Reply)
-		if reply == "" {
-			continue
-		}
-		if strings.Contains(reply, "ongkir") && (strings.Contains(reply, "kota") || strings.Contains(reply, "tujuan") || strings.Contains(reply, "alamat")) {
-			return true
-		}
-		if strings.Contains(reply, "kota/kabupaten") || strings.Contains(reply, "pilih yang mana") || strings.Contains(reply, "sebutkan kota") {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeCouriers(raw string) []string {
@@ -2114,6 +2112,9 @@ func ResumeHandoff(c *gin.Context) {
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		if err := cancelPendingAIReplies(tx, agentID, sender); err != nil {
+			return err
+		}
 		if err := tx.Where("agent_id = ? AND sender = ?", agentID, sender).Delete(&models.Handoff{}).Error; err != nil {
 			return err
 		}
@@ -2125,39 +2126,6 @@ func ResumeHandoff(c *gin.Context) {
 	}
 	publishInboxEvent(agentID, sender, "handoff")
 	c.JSON(200, gin.H{"message": "Percakapan dikembalikan ke AI"})
-}
-
-// OnDeviceLinked menyimpan device JID & nomor saat agent berhasil login via QR.
-func OnDeviceLinked(agentID uint, jid, number string) {
-	var a models.Agent
-	if database.DB.First(&a, agentID).Error != nil {
-		return
-	}
-	currentNumber := normalizedWhatsAppAccount(number)
-	previousNumber := normalizedWhatsAppAccount(a.InboxOwnerNumber)
-	if previousNumber == "" {
-		previousNumber = normalizedWhatsAppAccount(a.Number)
-	}
-	if whatsappAccountChanged(previousNumber, currentNumber) {
-		resetResult, err := resetAgentInboxData(agentID)
-		if err != nil {
-			log.Printf("Gagal membersihkan Inbox agent %d saat berganti nomor %s -> %s: %v", agentID, previousNumber, currentNumber, err)
-		} else {
-			log.Printf(
-				"Inbox agent %d direset karena nomor berganti %s -> %s (%d chat, %d media)",
-				agentID, previousNumber, currentNumber, resetResult.DeletedChats, resetResult.DeletedMedia,
-			)
-			publishInboxEvent(agentID, "", "reset")
-		}
-	}
-	a.DeviceJID = jid
-	a.Number = currentNumber
-	a.InboxOwnerNumber = currentNumber
-	if err := database.DB.Save(&a).Error; err != nil {
-		log.Printf("Gagal menyimpan device agent %d: %v", agentID, err)
-		return
-	}
-	log.Printf("Agent %d ter-link ke nomor %s", agentID, currentNumber)
 }
 
 // StartAgents menyambungkan ulang semua agent yang sudah punya device saat startup.
@@ -2173,31 +2141,16 @@ func StartAgents() {
 		// Migrasi single-number lama: agent default (id 1) adopsi device yang sudah ter-link.
 		if a.ID == 1 && a.DeviceJID == "" {
 			if jid := services.FirstDeviceJID(); jid != "" {
-				a.DeviceJID = jid
-				if idx := strings.IndexAny(jid, ":@"); idx >= 0 {
-					a.Number = jid[:idx]
-				}
-				if err := database.DB.Save(&a).Error; err != nil {
-					log.Printf("Gagal migrasi device agent %d: %v", a.ID, err)
-				}
+				a.DeviceJID = jid // verified against the session store before connecting
 			}
 		}
 		if a.DeviceJID != "" {
 			go func(ag models.Agent) {
 				defer services.RecoverGo("agentReconnect")
-				status, err := services.WA(ag.ID).Connect(ag.DeviceJID)
+				_, err := services.WA(ag.ID).Connect(ag.DeviceJID)
 				if err != nil {
 					log.Printf("Agent %d gagal connect: %v", ag.ID, err)
 					return
-				}
-				// Lengkapi cache nomor kalau belum ada.
-				if status == "connected" && ag.Number == "" {
-					if num, _ := services.WA(ag.ID).GetInfo(); num != "" {
-						ag.Number = num
-						if err := database.DB.Save(&ag).Error; err != nil {
-							log.Printf("Gagal menyimpan nomor agent %d: %v", ag.ID, err)
-						}
-					}
 				}
 			}(a)
 		}
@@ -2244,8 +2197,12 @@ func AgentStatuses(c *gin.Context) {
 	c.JSON(200, gin.H{"data": out})
 }
 
-func newWorkspaceAgent(tenantID uint, name string) models.Agent {
-	return models.Agent{TenantID: tenantID, Name: name, SystemPrompt: services.DefaultAssistantInstructions, Tone: "ramah", AIEnabled: false, AgenticEnabled: true, ResponseLength: "balanced"}
+func validateAssistantInstructions(c *gin.Context, prompt string) bool {
+	if len([]rune(prompt)) > services.AssistantInstructionsLimit {
+		c.JSON(400, gin.H{"error": "Instruksi asisten maksimal 6.000 karakter. Pindahkan harga, kebijakan, dan rincian produk ke Pengetahuan atau Produk."})
+		return false
+	}
+	return true
 }
 
 func CreateAgent(c *gin.Context) {
@@ -2260,6 +2217,9 @@ func CreateAgent(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Format data tidak valid"})
 		return
 	}
+	if !validateAssistantInstructions(c, req.SystemPrompt) {
+		return
+	}
 	if strings.TrimSpace(req.Name) == "" {
 		c.JSON(400, gin.H{"error": "Nama CS wajib diisi"})
 		return
@@ -2269,7 +2229,7 @@ func CreateAgent(c *gin.Context) {
 	}
 	// Balasan AI sengaja default OFF untuk nomor baru — user wajib setup (knowledge/persona)
 	// dulu lalu mengaktifkannya manual. (Tanpa tag default DB, false ikut ter-insert eksplisit.)
-	a := newWorkspaceAgent(tid, strings.TrimSpace(req.Name))
+	a := models.NewWorkspaceAgent(tid, strings.TrimSpace(req.Name))
 	if strings.TrimSpace(req.SystemPrompt) != "" {
 		a.SystemPrompt = req.SystemPrompt
 	}
@@ -2282,6 +2242,14 @@ func CreateAgent(c *gin.Context) {
 	c.JSON(201, gin.H{"data": a})
 }
 
+var errAssistantSettingsChanged = errors.New("assistant settings changed")
+
+func sameAssistantSettings(a, b models.Agent) bool {
+	return a.Name == b.Name && a.Tone == b.Tone && a.SystemPrompt == b.SystemPrompt && a.ResponseLength == b.ResponseLength && a.AIEnabled == b.AIEnabled &&
+		a.HandoffTriggers == b.HandoffTriggers && a.HandoffMessage == b.HandoffMessage && a.HandoffAnswerFirst == b.HandoffAnswerFirst && a.HandoffPauseMinutes == b.HandoffPauseMinutes &&
+		a.OriginCityID == b.OriginCityID && a.OriginCityName == b.OriginCityName && a.DefaultWeightGram == b.DefaultWeightGram && a.EnabledCouriers == b.EnabledCouriers
+}
+
 func UpdateAgent(c *gin.Context) {
 	id, ok := resolveAgent(c)
 	if !ok {
@@ -2292,37 +2260,42 @@ func UpdateAgent(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "Agent tidak ditemukan"})
 		return
 	}
+	before := a
 	var req struct {
-		Name                 string  `json:"name"`
-		ResponseLength       *string `json:"response_length"`
-		AgenticEnabled       *bool   `json:"agentic_enabled"`
-		SystemPrompt         *string `json:"system_prompt"`
-		Tone                 string  `json:"tone"`
-		AIEnabled            *bool   `json:"ai_enabled"`
-		AutoRead             *bool   `json:"auto_read"`
-		AIReplyDelayMin      *int    `json:"ai_reply_delay_min"`
-		AIReplyDelayMax      *int    `json:"ai_reply_delay_max"`
-		GreetingEnabled      *bool   `json:"greeting_enabled"`
-		GreetingMessage      *string `json:"greeting_message"`
-		BusinessHoursEnabled *bool   `json:"business_hours_enabled"`
-		BusinessStart        *string `json:"business_start"`
-		BusinessEnd          *string `json:"business_end"`
-		AwayMessage          *string `json:"away_message"`
-		OnboardingStep       *int    `json:"onboarding_step"`
-		OnboardingCompleted  *bool   `json:"onboarding_completed"`
-		HandoffTriggers      *string `json:"handoff_triggers"`
-		HandoffMessage       *string `json:"handoff_message"`
-		HandoffAnswerFirst   *bool   `json:"handoff_answer_first"`
-		HandoffPauseMinutes  *int    `json:"handoff_pause_minutes"`
+		Name                   string  `json:"name"`
+		UseDefaultInstructions bool    `json:"use_default_instructions"`
+		ResponseLength         *string `json:"response_length"`
+		AgenticEnabled         *bool   `json:"agentic_enabled"`
+		SystemPrompt           *string `json:"system_prompt"`
+		Tone                   string  `json:"tone"`
+		AIEnabled              *bool   `json:"ai_enabled"`
+		AutoRead               *bool   `json:"auto_read"`
+		AIReplyDelayMin        *int    `json:"ai_reply_delay_min"`
+		AIReplyDelayMax        *int    `json:"ai_reply_delay_max"`
+		GreetingEnabled        *bool   `json:"greeting_enabled"`
+		GreetingMessage        *string `json:"greeting_message"`
+		BusinessHoursEnabled   *bool   `json:"business_hours_enabled"`
+		BusinessStart          *string `json:"business_start"`
+		BusinessEnd            *string `json:"business_end"`
+		AwayMessage            *string `json:"away_message"`
+		OnboardingStep         *int    `json:"onboarding_step"`
+		OnboardingCompleted    *bool   `json:"onboarding_completed"`
+		HandoffTriggers        *string `json:"handoff_triggers"`
+		HandoffMessage         *string `json:"handoff_message"`
+		HandoffAnswerFirst     *bool   `json:"handoff_answer_first"`
+		HandoffPauseMinutes    *int    `json:"handoff_pause_minutes"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": "Format data tidak valid"})
 		return
 	}
+	// Progress updates must not overwrite concurrent edits to other settings.
+	fields := []string{"AgenticEnabled"}
 	if req.ResponseLength != nil {
 		switch *req.ResponseLength {
 		case "short", "balanced", "detailed":
 			a.ResponseLength = *req.ResponseLength
+			fields = append(fields, "ResponseLength")
 		default:
 			c.JSON(400, gin.H{"error": "Panjang jawaban tidak valid"})
 			return
@@ -2331,27 +2304,46 @@ func UpdateAgent(c *gin.Context) {
 	// Legacy clients may still send this flag. Agentic is always enabled.
 	a.AgenticEnabled = true
 	if req.Name != "" {
-		a.Name = req.Name
+		a.Name = strings.TrimSpace(req.Name)
+		fields = append(fields, "Name")
+		if a.Name == "" {
+			c.JSON(400, gin.H{"error": "Isi nama asisten."})
+			return
+		}
+	}
+	useDefault := req.UseDefaultInstructions && req.SystemPrompt == nil && strings.TrimSpace(a.SystemPrompt) == "" && !a.AIEnabled
+	if useDefault {
+		a.SystemPrompt = services.DefaultAssistantInstructions
+		fields = append(fields, "SystemPrompt")
 	}
 	if req.SystemPrompt != nil {
+		if !validateAssistantInstructions(c, *req.SystemPrompt) {
+			return
+		}
 		a.SystemPrompt = *req.SystemPrompt
+		fields = append(fields, "SystemPrompt")
 	}
 	if req.Tone != "" {
 		a.Tone = req.Tone
+		fields = append(fields, "Tone")
 	}
 	if req.AIEnabled != nil {
 		a.AIEnabled = *req.AIEnabled
+		fields = append(fields, "AIEnabled")
 	}
 	if req.AutoRead != nil {
 		a.AutoRead = *req.AutoRead
+		fields = append(fields, "AutoRead")
 	}
 	if req.AIReplyDelayMin != nil || req.AIReplyDelayMax != nil {
 		minDelay, maxDelay := a.AIReplyDelayMin, a.AIReplyDelayMax
 		if req.AIReplyDelayMin != nil {
 			minDelay = *req.AIReplyDelayMin
+			fields = append(fields, "AIReplyDelayMin")
 		}
 		if req.AIReplyDelayMax != nil {
 			maxDelay = *req.AIReplyDelayMax
+			fields = append(fields, "AIReplyDelayMax")
 		}
 		if minDelay < 0 || minDelay > 30 || maxDelay < minDelay || maxDelay > 30 {
 			c.JSON(400, gin.H{"error": "Jeda balasan AI harus antara 0-30 detik dan jeda maksimal tidak boleh lebih kecil"})
@@ -2361,21 +2353,27 @@ func UpdateAgent(c *gin.Context) {
 	}
 	if req.GreetingEnabled != nil {
 		a.GreetingEnabled = *req.GreetingEnabled
+		fields = append(fields, "GreetingEnabled")
 	}
 	if req.GreetingMessage != nil {
 		a.GreetingMessage = *req.GreetingMessage
+		fields = append(fields, "GreetingMessage")
 	}
 	if req.BusinessHoursEnabled != nil {
 		a.BusinessHoursEnabled = *req.BusinessHoursEnabled
+		fields = append(fields, "BusinessHoursEnabled")
 	}
 	if req.BusinessStart != nil {
 		a.BusinessStart = *req.BusinessStart
+		fields = append(fields, "BusinessStart")
 	}
 	if req.BusinessEnd != nil {
 		a.BusinessEnd = *req.BusinessEnd
+		fields = append(fields, "BusinessEnd")
 	}
 	if req.AwayMessage != nil {
 		a.AwayMessage = *req.AwayMessage
+		fields = append(fields, "AwayMessage")
 	}
 	if req.OnboardingStep != nil {
 		if *req.OnboardingStep < 0 || *req.OnboardingStep > 5 {
@@ -2383,9 +2381,11 @@ func UpdateAgent(c *gin.Context) {
 			return
 		}
 		a.OnboardingStep = *req.OnboardingStep
+		fields = append(fields, "OnboardingStep")
 	}
 	if req.OnboardingCompleted != nil {
 		a.OnboardingCompleted = *req.OnboardingCompleted
+		fields = append(fields, "OnboardingCompleted")
 	}
 	if req.HandoffTriggers != nil {
 		if len([]rune(*req.HandoffTriggers)) > 2000 {
@@ -2393,6 +2393,7 @@ func UpdateAgent(c *gin.Context) {
 			return
 		}
 		a.HandoffTriggers = strings.TrimSpace(*req.HandoffTriggers)
+		fields = append(fields, "HandoffTriggers")
 	}
 	if req.HandoffMessage != nil {
 		if len([]rune(*req.HandoffMessage)) > 500 {
@@ -2400,9 +2401,11 @@ func UpdateAgent(c *gin.Context) {
 			return
 		}
 		a.HandoffMessage = strings.TrimSpace(*req.HandoffMessage)
+		fields = append(fields, "HandoffMessage")
 	}
 	if req.HandoffAnswerFirst != nil {
 		a.HandoffAnswerFirst = *req.HandoffAnswerFirst
+		fields = append(fields, "HandoffAnswerFirst")
 	}
 	if req.HandoffPauseMinutes != nil {
 		if *req.HandoffPauseMinutes < 0 || *req.HandoffPauseMinutes > 10080 {
@@ -2410,6 +2413,7 @@ func UpdateAgent(c *gin.Context) {
 			return
 		}
 		a.HandoffPauseMinutes = *req.HandoffPauseMinutes
+		fields = append(fields, "HandoffPauseMinutes")
 	}
 	if req.AIEnabled != nil && *req.AIEnabled {
 		ready, err := services.CheckAIReadiness(c.Request.Context(), a)
@@ -2417,12 +2421,51 @@ func UpdateAgent(c *gin.Context) {
 			c.JSON(503, gin.H{"error": "Kesiapan AI belum bisa diperiksa. Coba lagi."})
 			return
 		}
+		if strings.TrimSpace(a.Number) == "" {
+			ready.Ready = false
+			ready.Checks = append(ready.Checks, services.AIReadinessCheck{Code: "connection", Label: "WhatsApp tersambung", Required: true, Detail: "Hubungkan WhatsApp."})
+			c.JSON(409, gin.H{"error": "Hubungkan nomor WhatsApp sebelum mengaktifkan AI.", "readiness": ready})
+			return
+		}
 		if !ready.Ready {
 			c.JSON(409, gin.H{"error": "Selesaikan persiapan dan uji jawaban serta pengalihan di Simulasi sebelum mengaktifkan AI.", "readiness": ready})
 			return
 		}
 	}
-	if err := database.DB.Save(&a).Error; err != nil {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		// Serialize changes with pairing. A pending activation or setup progress
+		// request must not overwrite a later profile, account change or AI pause.
+		var current models.Agent
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, id).Error; err != nil {
+			return err
+		}
+		if current.AIAccountRevision != before.AIAccountRevision {
+			return services.ErrWAAccountChanged
+		}
+		if req.AIEnabled != nil && *req.AIEnabled && (current.Number != before.Number || !sameAssistantSettings(current, before)) {
+			return errAssistantSettingsChanged
+		}
+		if useDefault && (current.AIEnabled || strings.TrimSpace(current.SystemPrompt) != "") {
+			return errAssistantSettingsChanged
+		}
+		if err := tx.Model(&a).Select(fields).Updates(&a).Error; err != nil {
+			return err
+		}
+		if req.AIEnabled != nil && !a.AIEnabled {
+			if err := cancelPendingAIReplies(tx, a.ID, ""); err != nil {
+				return err
+			}
+			if err := cancelAIProductDrafts(tx, a.ID); err != nil {
+				return err
+			}
+			return cancelAIFormSessions(tx, a.ID, 0)
+		}
+		return nil
+	}); err != nil {
+		if errors.Is(err, services.ErrWAAccountChanged) || errors.Is(err, errAssistantSettingsChanged) {
+			c.JSON(409, gin.H{"error": "Nomor atau pengaturan berubah. Muat ulang lalu periksa kembali."})
+			return
+		}
 		log.Printf("Gagal menyimpan agent %d: %v", a.ID, err)
 		c.JSON(500, gin.H{"error": "Gagal menyimpan data"})
 		return
@@ -2519,22 +2562,16 @@ func DeleteAgent(c *gin.Context) {
 	}
 	// Bebaskan sesi WA dari memori (client, goroutine, file sesi) agar tidak bocor.
 	services.RemoveWA(id)
-	// Bersihkan data milik agent agar tidak jadi baris yatim di DB.
-	database.DB.Where("agent_id = ?", id).Delete(&models.Knowledge{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.ChatHistory{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.Contact{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.Handoff{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.HandoffNotification{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.AutoReply{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.ConversationMemory{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.ConversationWork{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.FollowUpTask{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.FollowUpReminderReceipt{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.FollowUpNotificationDelivery{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.FollowUpNotificationSetting{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.PinnedMessage{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.CrawlJob{})
-	database.DB.Where("agent_id = ?", id).Delete(&models.CrawlPage{})
+	mediaSamples.Delete(id)
+	clearAccountCaches(id)
+	// Active and archived histories must be removed together.
+	for _, model := range append(accountInboxModels(),
+		&models.InboxArchiveBatch{}, &models.OutboundJob{}, &models.WebhookDelivery{}, &models.GatewayDelivery{},
+		&models.OTPCode{}, &models.WADeviceHealth{}, &models.Knowledge{}, &models.Contact{}, &models.AutoReply{},
+		&models.CrawlJob{}, &models.CrawlPage{},
+	) {
+		database.DB.Where("agent_id = ?", id).Delete(model)
+	}
 	// Hapus juga relasi CS→agent. Tanpa ini, nomor yang dihapus meninggalkan
 	// assignment yatim yang muncul di form CS sebagai "Nomor X" tanpa checkbox
 	// dan memblokir penyimpanan ("terdapat nomor WhatsApp yang tidak valid").

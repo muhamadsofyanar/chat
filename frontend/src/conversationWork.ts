@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "./services/api";
@@ -15,7 +15,6 @@ export type ConversationWork = {
 };
 export type ConversationWorkData = {
   data: ConversationWork[];
-  operators: { id: number; name: string }[];
   current_user_id: number;
   can_manage: boolean;
   sla_minutes: number;
@@ -48,8 +47,7 @@ export function useConversationWorkActions(agentId: number) {
   const change = useMutation({
     mutationFn: async (body: {
       sender: string;
-      action: "claim" | "transfer" | "resolve";
-      assigned_user_id?: number;
+      action: "claim" | "resolve";
       version: number;
     }) =>
       (
@@ -87,15 +85,4 @@ export function matchesWorkFilter(
   if (filter === "overdue") return row?.status === "open" && row.overdue;
   if (filter === "resolved") return row?.status === "resolved";
   return true;
-}
-
-export function workTiming(row: ConversationWork | undefined, now: number) {
-  if (row?.status === "resolved") return "Selesai";
-  if (!row?.waiting_since)
-    return row?.assigned_user_id ? "Sedang ditangani" : "Belum ditugaskan";
-  if (!row.due_at) return "Menunggu balasan";
-  const minutes = Math.ceil((Date.parse(row.due_at) - now) / 60_000);
-  return minutes > 0
-    ? `Balas dalam ${minutes} mnt`
-    : `Terlambat ${Math.max(1, -minutes)} mnt`;
 }

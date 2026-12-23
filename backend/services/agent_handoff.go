@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -18,15 +18,15 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-const DefaultHandoffReply = "Saya teruskan pertanyaan ini ke tim untuk dikonfirmasi ya, Kak."
+const DefaultHandoffReply = "Saya teruskan pertanyaan ini ke tim agar bisa dipastikan."
 
 // These notices remain available when the provider or its review budget is unavailable.
 func HandoffFallbackReply(reason string) string {
 	switch reason {
 	case "customer_request":
-		return "Baik, saya teruskan percakapan ini ke CS ya, Kak."
+		return "Baik, saya hubungkan dengan tim CS."
 	case "sensitive_issue":
-		return "Permintaan ini perlu ditinjau langsung oleh tim. Saya teruskan percakapannya ya, Kak."
+		return "Saya teruskan ke tim untuk ditinjau lebih lanjut."
 	default:
 		return DefaultHandoffReply
 	}
@@ -285,5 +285,20 @@ transfer_clear=true jika draf jelas meminta bantuan/konfirmasi/pengecekan kepada
 			return false, fmt.Errorf("invalid handoff review")
 		}
 		return verdict.Contextual && verdict.Safe && verdict.TransferClear, nil
+	}
+}
+
+// RequireCustomHandoff keeps a configured owner rule authoritative. Preserve
+// a checked partial answer, but never credit a technical failure as a test.
+func (r *ChatResult) RequireCustomHandoff() {
+	if !r.Escalate {
+		if r.Trace.ResponseValidated && r.Trace.AnswerKind == "answer" {
+			r.handoffAnswer = r.Reply
+		}
+		r.Escalate, r.Reply = true, ""
+	}
+	switch r.HandoffReason {
+	case "", "customer_request", "insufficient_evidence", "sensitive_issue":
+		r.HandoffReason = "custom_trigger"
 	}
 }

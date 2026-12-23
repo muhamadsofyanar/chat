@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -23,15 +23,21 @@ import (
 // InboxEvent adalah sinyal invalidasi ringan. Payload percakapan tetap diambil
 // melalui endpoint Inbox biasa, sehingga stream tidak membawa isi chat/sensitif.
 type InboxEvent struct {
-	AgentID   uint   `json:"agent_id"`
-	Sender    string `json:"sender"`
-	Kind      string `json:"kind"`
-	MessageID string `json:"message_id,omitempty"`
-	Active    bool   `json:"active,omitempty"`
-	Revision  uint64 `json:"revision"`
+	Actor       string `json:"actor,omitempty"`
+	RemainingMS int64  `json:"remaining_ms,omitempty"`
+	Member      string `json:"member,omitempty"`
+	Recording   bool   `json:"recording,omitempty"`
+	AgentID     uint   `json:"agent_id"`
+	Sender      string `json:"sender"`
+	Kind        string `json:"kind"`
+	MessageID   string `json:"message_id,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
+	Active      bool   `json:"active,omitempty"`
+	Revision    uint64 `json:"revision"`
 }
 
 type inboxEventHub struct {
+	activity    *inboxActivityCache
 	mu          sync.RWMutex
 	subscribers map[uint]map[chan InboxEvent]struct{}
 	history     map[uint][]InboxEvent
@@ -41,6 +47,7 @@ type inboxEventHub struct {
 const inboxEventHistoryLimit = 256
 
 var inboxEvents = inboxEventHub{
+	activity:    &liveTyping,
 	subscribers: make(map[uint]map[chan InboxEvent]struct{}),
 	history:     make(map[uint][]InboxEvent),
 }
@@ -128,11 +135,24 @@ func (h *inboxEventHub) dispatch(event InboxEvent, replayable bool) InboxEvent {
 	if event.Kind == "" {
 		event.Kind = "conversation"
 	}
+	// Preserve the original arrival time through stream replay so reconnects
+	// refresh history without raising fresh alerts for old messages.
+	if event.Kind == "incoming" && event.CreatedAt == "" {
+		event.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 
+	var account string
+	if h.activity != nil && event.Kind == "typing" && event.Active {
+		account = services.WA(event.AgentID).Account()
+	}
 	h.mu.Lock()
 	// Allocation and dispatch share the lock, so concurrent accounts cannot
 	// publish revision N+1 before N and defeat the browser's replay cursor.
 	event.Revision = h.revision.Add(1)
+	// Keep the reconnect snapshot in the same order as the live stream.
+	if h.activity != nil && (event.Kind == "typing" || event.Kind == "incoming") {
+		h.activity.change(event, account)
+	}
 	if replayable {
 		if h.history == nil {
 			h.history = make(map[uint][]InboxEvent)
@@ -173,30 +193,49 @@ func publishInboxEvent(agentID uint, sender, kind string) {
 
 // publishIncomingInboxEvent adalah satu-satunya sinyal yang boleh memicu bunyi
 // di browser. Event lain (receipt, sync, pesan keluar) tetap hanya me-refresh UI.
-func publishIncomingInboxEvent(agentID uint, sender, messageID string) {
+func publishIncomingInboxEvent(agentID uint, sender, messageID string, participant ...string) {
 	if agentID == 0 {
 		return
 	}
-	inboxEvents.publish(agentID, sender, "incoming", messageID)
+	event := InboxEvent{AgentID: agentID, Sender: sender, Kind: "incoming", MessageID: messageID}
+	if len(participant) > 0 {
+		event.Actor = inboxActor(agentID, sender, participant[0])
+	}
+	inboxEvents.dispatch(event, true)
 }
 
-func publishInboxTypingEvent(agentID uint, sender string, active bool) {
+func publishInboxTypingEvent(agentID uint, sender string, active bool, detail services.ChatActivity) {
 	if agentID == 0 || strings.TrimSpace(sender) == "" {
 		return
 	}
 	inboxEvents.publishTransient(InboxEvent{
-		AgentID: agentID,
-		Sender:  sender,
-		Kind:    "typing",
-		Active:  active,
+		AgentID: agentID, Sender: sender, Kind: "typing", Active: active,
+		Member: detail.Member, Actor: inboxActor(agentID, sender, detail.Participant), Recording: detail.Recording,
 	})
+}
+
+func OnChannelUpdate(agentID uint, channel string) {
+	inboxEvents.publishTransient(InboxEvent{AgentID: agentID, Sender: channel, Kind: "channel_update"})
+}
+
+// OnWAInboxPresence refreshes only the open contact, never the message list.
+func OnWAInboxPresence(agentID uint, sender string) {
+	if agentID != 0 && sender != "" {
+		inboxEvents.publishTransient(InboxEvent{AgentID: agentID, Sender: sender, Kind: "presence"})
+	}
 }
 
 // OnWAChatPresence menerima composing/paused asli dari WhatsApp. Event ini
 // sengaja transient: tidak menyentuh DB dan tidak memicu refresh percakapan.
-func OnWAChatPresence(agentID uint, sender string, active bool) {
-	updatePendingChatPresence(agentID, sender, active)
-	publishInboxTypingEvent(agentID, sender, active)
+func OnWAChatPresence(agentID uint, sender string, active bool, details ...services.ChatActivity) {
+	var detail services.ChatActivity
+	if len(details) > 0 {
+		detail = details[0]
+	}
+	if !services.IsGroupJID(sender) {
+		updatePendingChatPresence(agentID, sender, active, detail.Recording)
+	}
+	publishInboxTypingEvent(agentID, sender, active, detail)
 }
 
 // OnWAMessageRevoked menyinkronkan "hapus untuk semua orang" dari pelanggan,
@@ -250,6 +289,7 @@ func OnWAMessageRevoked(agentID uint, messageID string) {
 		seenSenders[sender] = struct{}{}
 		logIfErr(services.InvalidateConversationMemory(database.DB, agentID, sender), "gagal membatalkan memori pesan yang dicabut")
 		inboxEvents.publish(agentID, sender, "revoke", messageID)
+		dispatchRevokeWebhook(agentID, sender, messageID)
 	}
 }
 
@@ -292,6 +332,14 @@ func InboxIncomingCursor(c *gin.Context) {
 		Select("id", "sender", "wa_msg_id", "created_at").
 		Where("agent_id = ? AND live_incoming = ?", agentID, true)
 
+	writeCursor := func(cursor uint, rows []incomingRow, more bool) {
+		data := gin.H{"cursor": cursor, "events": rows, "has_more": more}
+		if c.Query("include_typing") == "1" {
+			c.Header("Cache-Control", "private, no-store")
+			data["typing"] = liveTyping.snapshot([]uint{agentID})
+		}
+		c.JSON(http.StatusOK, gin.H{"data": data})
+	}
 	if !hasAfterID {
 		var latest incomingRow
 		result := base.Order("id DESC").Limit(1).Find(&latest)
@@ -299,9 +347,7 @@ func InboxIncomingCursor(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Gagal membaca cursor notifikasi"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"data": gin.H{
-			"cursor": latest.ID, "events": []incomingRow{}, "has_more": false,
-		}})
+		writeCursor(latest.ID, []incomingRow{}, false)
 		return
 	}
 
@@ -322,9 +368,7 @@ func InboxIncomingCursor(c *gin.Context) {
 	if len(rows) > 0 {
 		cursor = rows[len(rows)-1].ID
 	}
-	c.JSON(http.StatusOK, gin.H{"data": gin.H{
-		"cursor": cursor, "events": rows, "has_more": hasMore,
-	}})
+	writeCursor(cursor, rows, hasMore)
 }
 
 // InboxEvents membuka stream SSE terautentikasi per-agent. Endpoint berada di
@@ -406,11 +450,10 @@ func serveInboxEvents(c *gin.Context, agentIDs []uint) {
 		// Jangan melompati event replay: klien akan memajukan cursor satu per satu.
 		readyRevision = afterRevision
 	}
-	ready, _ := json.Marshal(InboxEvent{
-		AgentID:  agentID,
-		Kind:     "ready",
-		Revision: readyRevision,
-	})
+	ready, _ := json.Marshal(struct {
+		InboxEvent
+		Typing []InboxEvent `json:"typing,omitempty"`
+	}{InboxEvent{AgentID: agentID, Kind: "ready", Revision: readyRevision}, liveTyping.snapshot(agentIDs)})
 	_, _ = fmt.Fprintf(c.Writer, "id: %d\nevent: inbox\ndata: %s\n\n", readyRevision, ready)
 	flusher.Flush()
 
@@ -421,6 +464,9 @@ func serveInboxEvents(c *gin.Context, agentIDs []uint) {
 		case event, open := <-events:
 			if !open || (event.AgentID != 0 && !mayContinueInboxStream(c, event.AgentID)) || (event.AgentID == 0 && !mayContinueInboxStreams(c, agentIDs)) {
 				return
+			}
+			if event.Kind == "channel_update" && !isTenantAdmin(c) {
+				continue
 			}
 			data, err := json.Marshal(event)
 			if err != nil {

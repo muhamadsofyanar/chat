@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package models
 
@@ -10,16 +10,17 @@ import (
 
 // Agent merepresentasikan satu sesi WhatsApp yang tertaut — satu CS/AI per nomor.
 type Agent struct {
-	Permissions    *WorkspacePermissions `gorm:"-" json:"permissions,omitempty"`
-	ID             uint                  `gorm:"primaryKey" json:"id"`
-	TenantID       uint                  `gorm:"index;not null" json:"tenant_id"`
-	Name           string                `json:"name"`
-	SystemPrompt   string                `gorm:"type:text" json:"system_prompt"`
-	Tone           string                `gorm:"default:ramah" json:"tone"`
-	ResponseLength string                `gorm:"size:16;default:balanced" json:"response_length"`
-	AgenticEnabled bool                  `gorm:"not null;default:true" json:"agentic_enabled"`
-	AIEnabled      bool                  `gorm:"not null" json:"ai_enabled"` // master switch balasan AI — default OFF, diaktifkan user setelah setup
-	AutoRead       bool                  `gorm:"not null;default:false" json:"auto_read"`
+	InteractiveConfig string                `gorm:"type:text" json:"-"`
+	Permissions       *WorkspacePermissions `gorm:"-" json:"permissions,omitempty"`
+	ID                uint                  `gorm:"primaryKey" json:"id"`
+	TenantID          uint                  `gorm:"index;not null" json:"tenant_id"`
+	Name              string                `json:"name"`
+	SystemPrompt      string                `gorm:"type:text" json:"system_prompt"`
+	Tone              string                `gorm:"default:ramah" json:"tone"`
+	ResponseLength    string                `gorm:"size:16;default:balanced" json:"response_length"`
+	AgenticEnabled    bool                  `gorm:"not null;default:true" json:"agentic_enabled"`
+	AIEnabled         bool                  `gorm:"not null" json:"ai_enabled"` // master switch balasan AI — default OFF, diaktifkan user setelah setup
+	AutoRead          bool                  `gorm:"not null;default:false" json:"auto_read"`
 	// Legacy API/storage fields. Automatic replies now use AdaptiveAIReplyDelay;
 	// retaining these columns avoids destructive migrations on older installs.
 	AIReplyDelayMin    int    `gorm:"not null;default:4" json:"ai_reply_delay_min"`
@@ -60,6 +61,7 @@ type Agent struct {
 	// diserialkan ke JSON (json:"-") — hanya ditampilkan tersamar / sekali saat dibuat.
 	APIKey        string `gorm:"index;size:80" json:"-"`
 	WebhookURL    string `gorm:"type:text" json:"webhook_url"`
+	WebhookEvents string `gorm:"size:512" json:"-"`
 	WebhookSecret string `gorm:"size:80" json:"-"`
 
 	HandoffNotifyEnabled bool   `gorm:"not null;default:false" json:"-"`
@@ -76,9 +78,11 @@ type Agent struct {
 	HandoffAnswerFirst  bool   `gorm:"not null;default:false" json:"handoff_answer_first"`
 	HandoffPauseMinutes int    `gorm:"not null;default:0" json:"handoff_pause_minutes"`
 
-	// Penuntun pertama kali pakai (SetupWizard frontend). Step 0=belum mulai,
-	// 1=WhatsApp, 2=model AI, 3=bisnis, 4=uji, 5=aktifkan. Completed menandai wizard selesai
-	// agar tidak muncul lagi; data lama tanpa kolom terisi 0/false via default.
+	// Pairing the same number keeps simulation results. Switching accounts
+	// requires a new review even if the previous number later comes back.
+	AIAccountRevision uint64 `gorm:"not null;default:0" json:"-"`
+
+	// Penuntun awal. 0 belum mulai, 1 WhatsApp, 2 model, 3 sumber, 4 uji, 5 tinjau.
 	OnboardingStep      int  `gorm:"not null;default:0" json:"onboarding_step"`
 	OnboardingCompleted bool `gorm:"not null;default:false" json:"onboarding_completed"`
 
@@ -99,59 +103,86 @@ const ChatReplyKindAI = "ai_answer"
 const ChatReplyKindAutomation = "automation"
 
 type ChatHistory struct {
-	Call                    *CallLog   `gorm:"column:call_log;serializer:json;type:text" json:"call,omitempty"`
-	ParticipantJID          string     `gorm:"size:64" json:"participant_jid,omitempty"` // Original sender identity for native quotes, including groups/LID.
-	ParticipantName         string     `gorm:"size:128" json:"participant_name,omitempty"`
-	ID                      uint       `gorm:"primaryKey;index:idx_chat_agent_live_cursor,priority:3" json:"id"`
-	AgentID                 uint       `gorm:"index;index:idx_chat_agent_live_cursor,priority:1;index:idx_chat_agent_wa_msg,priority:1;index:idx_chat_agent_sender_time,priority:1" json:"agent_id"`
-	Sender                  string     `gorm:"index;size:32;index:idx_chat_agent_sender_time,priority:2" json:"sender"`
-	Message                 string     `json:"message"`
-	Reply                   string     `json:"reply"`
-	ReplyKind               string     `gorm:"size:24;not null;default:''" json:"reply_kind,omitempty"`
-	HandoffID               uint       `gorm:"not null;default:0" json:"handoff_id,omitempty"` // Links a notice to its original handoff, including failed sends.
-	FromHuman               bool       `gorm:"not null;default:false" json:"from_human"`
-	LiveIncoming            bool       `gorm:"not null;default:false;index:idx_chat_agent_live_cursor,priority:2" json:"-"`
-	MediaType               string     `gorm:"size:16" json:"media_type"`
-	VoiceNote               bool       `gorm:"not null;default:false" json:"voice_note"`
-	MediaPath               string     `json:"-"`
-	MediaMetadata           []byte     `gorm:"type:blob" json:"-"`
-	AIImageJSON             string     `gorm:"type:text" json:"-"`       // Validated source revision for automatic image delivery/retries.
-	AIEvidenceJSON          string     `gorm:"type:mediumtext" json:"-"` // Scoped evidence fingerprints for text/caption retries.
-	FlowImageJSON           string     `gorm:"type:text" json:"-"`       // Scoped flow revision and image bytes for deterministic reply retries.
-	MediaFetchStatus        string     `gorm:"size:24" json:"media_fetch_status,omitempty"`
-	FileName                string     `json:"file_name"`
-	Mimetype                string     `json:"mimetype"`
-	MediaText               string     `gorm:"type:mediumtext" json:"-"` // Private customer attachment text, never published business knowledge.
-	MediaReadStatus         string     `gorm:"size:24" json:"media_read_status,omitempty"`
-	MediaReadSummary        string     `gorm:"type:text" json:"media_read_summary,omitempty"`
-	MediaReadNote           string     `gorm:"type:text" json:"media_read_note,omitempty"`
-	MediaReadModel          string     `gorm:"size:120" json:"media_read_model,omitempty"`
-	ImageAnalysis           string     `gorm:"type:text" json:"image_analysis,omitempty"`
-	ImageAnalysisStatus     string     `gorm:"size:24;index" json:"image_analysis_status,omitempty"` // completed, failed
-	ImageAnalysisModel      string     `gorm:"size:120" json:"image_analysis_model,omitempty"`
-	ImageAnalysisConfidence float64    `json:"image_analysis_confidence,omitempty"`
-	ImageAnalysisAnswer     string     `gorm:"type:text" json:"image_analysis_answer,omitempty"`
-	ImageAnalysisProductID  uint       `gorm:"index" json:"image_analysis_product_id,omitempty"`
-	ImageAnalysisNeedsHuman bool       `gorm:"not null;default:false;index" json:"image_analysis_needs_human,omitempty"`
-	WAMsgID                 string     `gorm:"size:64;index:idx_chat_agent_wa_msg,priority:2" json:"wa_msg_id"`
-	ReplyTo                 string     `json:"reply_to"`
-	ReplyText               string     `gorm:"size:200" json:"reply_text"`
-	Revoked                 bool       `gorm:"default:false" json:"revoked"`
-	DeliveryStatus          string     `gorm:"size:24;index;default:sent" json:"delivery_status"` // sent, delivered, read, read_inferred, played, uncertain, pending_retry, failed_send
-	SendError               string     `gorm:"type:text" json:"send_error,omitempty"`
-	RetryCount              int        `gorm:"not null;default:0" json:"retry_count"`
-	NextRetryAt             *time.Time `gorm:"index" json:"next_retry_at,omitempty"`
-	CreatedAt               time.Time  `gorm:"index:idx_chat_agent_sender_time,priority:3" json:"created_at"`
-	MediaAvailable          bool       `gorm:"-" json:"media_available"`
+	// Per-recipient timestamps stay private and expire with their parent message.
+	InboxReceipts    string            `gorm:"type:mediumtext" json:"-"`
+	ParticipantPhone string            `gorm:"-" json:"participant_phone,omitempty"`
+	MentionNames     map[string]string `gorm:"-" json:"mention_names,omitempty"`
+
+	AudioSeconds            uint32         `gorm:"-" json:"audio_seconds,omitempty"`
+	AudioWaveform           []byte         `gorm:"-" json:"audio_waveform,omitempty"`
+	AudioPlayedAt           *time.Time     `json:"audio_played_at,omitempty"`
+	LinkPreviewDisabled     bool           `json:"link_preview_disabled,omitempty"`
+	EditedAt                *time.Time     `json:"edited_at,omitempty"`
+	Forwarded               bool           `gorm:"default:false" json:"forwarded,omitempty"`
+	InteractiveJSON         string         `gorm:"type:text" json:"-"`
+	PollJSON                string         `gorm:"type:text" json:"poll_json,omitempty"`
+	PollVotes               string         `gorm:"type:mediumtext" json:"-"`
+	Starred                 *bool          `json:"starred,omitempty"`
+	StarChangedAt           *time.Time     `json:"-"`
+	Call                    *CallLog       `gorm:"column:call_log;serializer:json;type:text" json:"call,omitempty"`
+	ParticipantJID          string         `gorm:"size:64" json:"participant_jid,omitempty"` // Original sender identity for native quotes, including groups/LID.
+	ParticipantName         string         `gorm:"size:128" json:"participant_name,omitempty"`
+	ID                      uint           `gorm:"primaryKey;index:idx_chat_agent_live_cursor,priority:3" json:"id"`
+	AgentID                 uint           `gorm:"index;index:idx_chat_agent_live_cursor,priority:1;index:idx_chat_agent_wa_msg,priority:1;index:idx_chat_agent_sender_time,priority:1" json:"agent_id"`
+	Sender                  string         `gorm:"index;size:32;index:idx_chat_agent_sender_time,priority:2" json:"sender"`
+	Message                 string         `json:"message"`
+	Reply                   string         `json:"reply"`
+	ReplyKind               string         `gorm:"size:24;not null;default:''" json:"reply_kind,omitempty"`
+	HandoffID               uint           `gorm:"not null;default:0" json:"handoff_id,omitempty"` // Links a notice to its original handoff, including failed sends.
+	FromHuman               bool           `gorm:"not null;default:false" json:"from_human"`
+	LiveIncoming            bool           `gorm:"not null;default:false;index:idx_chat_agent_live_cursor,priority:2" json:"-"`
+	MediaType               string         `gorm:"size:16" json:"media_type"`
+	VoiceNote               bool           `gorm:"not null;default:false" json:"voice_note"`
+	MediaPath               string         `json:"-"`
+	MediaMetadata           []byte         `gorm:"type:blob" json:"-"`
+	AIImageJSON             string         `gorm:"type:text" json:"-"`       // Validated source revision for automatic image delivery/retries.
+	AIEvidenceJSON          string         `gorm:"type:mediumtext" json:"-"` // Scoped evidence fingerprints for text/caption retries.
+	FlowImageJSON           string         `gorm:"type:text" json:"-"`       // Scoped flow revision and image bytes for deterministic reply retries.
+	MediaFetchStatus        string         `gorm:"size:24" json:"media_fetch_status,omitempty"`
+	FileName                string         `json:"file_name"`
+	Mimetype                string         `json:"mimetype"`
+	MediaText               string         `gorm:"type:mediumtext" json:"-"` // Private customer attachment text, never published business knowledge.
+	MediaReadStatus         string         `gorm:"size:24" json:"media_read_status,omitempty"`
+	MediaReadSummary        string         `gorm:"type:text" json:"media_read_summary,omitempty"`
+	MediaReadNote           string         `gorm:"type:text" json:"media_read_note,omitempty"`
+	MediaReadModel          string         `gorm:"size:120" json:"media_read_model,omitempty"`
+	ImageAnalysis           string         `gorm:"type:text" json:"image_analysis,omitempty"`
+	ImageAnalysisStatus     string         `gorm:"size:24;index" json:"image_analysis_status,omitempty"` // completed, failed
+	ImageAnalysisModel      string         `gorm:"size:120" json:"image_analysis_model,omitempty"`
+	ImageAnalysisConfidence float64        `json:"image_analysis_confidence,omitempty"`
+	ImageAnalysisAnswer     string         `gorm:"type:text" json:"image_analysis_answer,omitempty"`
+	ImageAnalysisProductID  uint           `gorm:"index" json:"image_analysis_product_id,omitempty"`
+	ImageAnalysisNeedsHuman bool           `gorm:"not null;default:false;index" json:"image_analysis_needs_human,omitempty"`
+	WAMsgID                 string         `gorm:"size:64;index:idx_chat_agent_wa_msg,priority:2" json:"wa_msg_id"`
+	ReplyTo                 string         `json:"reply_to"`
+	ReplyText               string         `gorm:"size:200" json:"reply_text"`
+	Revoked                 bool           `gorm:"default:false" json:"revoked"`
+	DeliveryStatus          string         `gorm:"size:24;index;default:sent" json:"delivery_status"` // sent, delivered, read, read_inferred, played, uncertain, pending_retry, failed_send
+	SendError               string         `gorm:"type:text" json:"send_error,omitempty"`
+	RetryCount              int            `gorm:"not null;default:0" json:"retry_count"`
+	NextRetryAt             *time.Time     `gorm:"index" json:"next_retry_at,omitempty"`
+	CreatedAt               time.Time      `gorm:"index:idx_chat_agent_sender_time,priority:3" json:"created_at"`
+	MediaAvailable          bool           `gorm:"-" json:"media_available"`
+	MediaSize               uint64         `gorm:"-" json:"media_size,omitempty"`
 	Reactions               []ReactionView `gorm:"-" json:"reactions,omitempty"`
-	MediaDownloadable       bool       `gorm:"-" json:"media_downloadable"`
+	AdReferral              *AdReferral    `gorm:"-" json:"ad_referral,omitempty"`
+	MediaDownloadable       bool           `gorm:"-" json:"media_downloadable"`
+	MediaRecoverable        bool           `gorm:"-" json:"media_recoverable,omitempty"`
 }
 
 // InboxReadState menyimpan posisi baca operator di Inbox, terpisah dari read receipt WhatsApp.
 type InboxReadState struct {
-	ID      uint   `gorm:"primaryKey" json:"id"`
-	AgentID uint   `gorm:"uniqueIndex:idx_inbox_read_agent_sender;index:idx_inbox_read_agent_last,priority:1;not null" json:"agent_id"`
-	Sender  string `gorm:"uniqueIndex:idx_inbox_read_agent_sender;size:32;not null" json:"sender"`
+	GroupLeft       bool   `gorm:"default:false;not null" json:"-"`
+	MembershipAt    int64  `json:"-"`
+	GroupAddedBy    string `gorm:"size:64" json:"-"` // Sender of the latest confirmed WhatsApp group addition.
+	ExpirySeconds   uint32 `json:"-"`
+	ExpiryChangedAt int64  `json:"-"`
+	// Only explicit Inbox saves can supply a local alias. Automatic CRM
+	// entries often contain an unverified profile name from the sender.
+	InboxContactID uint   `json:"-"`
+	ID             uint   `gorm:"primaryKey" json:"id"`
+	AgentID        uint   `gorm:"uniqueIndex:idx_inbox_read_agent_sender;index:idx_inbox_read_agent_last,priority:1;not null" json:"agent_id"`
+	Sender         string `gorm:"uniqueIndex:idx_inbox_read_agent_sender;size:32;not null" json:"sender"`
 	// Names supplied by WhatsApp for groups and service chats survive reconnects.
 	ChatName   string     `gorm:"size:255" json:"-"`
 	LastReadAt *time.Time `json:"last_read_at,omitempty"`

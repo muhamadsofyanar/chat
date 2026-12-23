@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -70,6 +70,9 @@ func loadOrBuildBrief(agentID uint, sender string, force bool) (services.Convers
 	var mem models.ConversationMemory
 	if err := database.DB.Where("agent_id = ? AND sender = ?", agentID, sender).First(&mem).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return services.ConversationBrief{}, err
+	}
+	if !services.MemoryIsCurrent(mem) {
+		mem.Summary = ""
 	}
 	var work models.ConversationWork
 	if err := database.DB.Where("agent_id = ? AND sender = ?", agentID, sender).First(&work).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

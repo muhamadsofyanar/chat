@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 // Builds a review-only Windows runtime package. Member data and secrets never
 // enter this ZIP. License signatures are mandatory; Authenticode is unavailable.
@@ -127,39 +127,42 @@ async function packageRuntime(stage, target, version) {
   return { target, checksum, files: files.length + 1 };
 }
 
+export async function prepareWindows(stage, target, version) {
+  const vendorArchive = path.join(output, vendorFilename);
+  console.log('Memeriksa MariaDB resmi...');
+  await downloadVendor(vendorArchive);
+  console.log('Membangun frontend...');
+  execFileSync('npm', ['--prefix', 'frontend', 'run', 'build'], { cwd: root, stdio: 'inherit' });
+  const runtime = path.join(stage, 'runtime');
+  fs.mkdirSync(path.join(runtime, 'frontend'), { recursive: true });
+  fs.cpSync(path.join(root, 'frontend', 'dist'), path.join(runtime, 'frontend', 'dist'), { recursive: true });
+  console.log('Membangun program Windows...');
+  buildGo('./backend', path.join(runtime, 'chatloop-server.exe'));
+  buildGo('./cmd/member-launcher', path.join(stage, 'ChatLoop.exe'), true);
+  fs.mkdirSync(path.join(runtime, 'mariadb'), { recursive: true });
+  console.log('Memasukkan database lokal...');
+  await extractVendor(vendorArchive, path.join(runtime, 'mariadb'));
+  for (const name of ['mariadbd.exe', 'mariadb-install-db.exe', 'mariadb.exe', 'mariadb-admin.exe']) {
+    if (!fs.existsSync(path.join(runtime, 'mariadb', 'bin', name))) throw new Error(`Program MariaDB tidak ditemukan: ${name}`);
+  }
+  fs.mkdirSync(path.join(stage, 'docs'));
+  fs.copyFileSync(path.join(root, 'docs', 'EULA.md'), path.join(stage, 'docs', 'EULA.md'));
+  fs.copyFileSync(path.join(root, 'docs', 'INSTALL-WINDOWS-MEMBER.md'), path.join(stage, 'MULAI-DI-WINDOWS.md'));
+  const result = await packageRuntime(stage, target, version);
+  await verifyWindowsPreview(result.target);
+  return result;
+}
+
 async function main() {
   if (process.argv.length > 2) throw new Error('Paket ini hanya membuat preview; tidak menerima opsi rilis.');
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
   fs.mkdirSync(output, { recursive: true });
-  const vendorArchive = path.join(output, vendorFilename);
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'chatloop-windows-build-'));
   const target = path.join(output, `chatloop-windows-${version}-preview-r${previewRevision}.zip`);
   fs.rmSync(target, { force: true });
   fs.rmSync(`${target}.sha256`, { force: true });
   try {
-    console.log('Memeriksa MariaDB resmi...');
-    await downloadVendor(vendorArchive);
-    console.log('Membangun frontend...');
-    execFileSync('npm', ['--prefix', 'frontend', 'run', 'build'], { cwd: root, stdio: 'inherit' });
-    const runtime = path.join(stage, 'runtime');
-    fs.mkdirSync(path.join(runtime, 'frontend'), { recursive: true });
-    fs.cpSync(path.join(root, 'frontend', 'dist'), path.join(runtime, 'frontend', 'dist'), { recursive: true });
-    console.log('Membangun program Windows...');
-    buildGo('./backend', path.join(runtime, 'chatloop-server.exe'));
-    buildGo('./cmd/member-launcher', path.join(stage, 'ChatLoop.exe'), true);
-    fs.mkdirSync(path.join(runtime, 'mariadb'), { recursive: true });
-    console.log('Memasukkan database lokal...');
-    await extractVendor(vendorArchive, path.join(runtime, 'mariadb'));
-    for (const name of ['mariadbd.exe', 'mariadb-install-db.exe', 'mariadb.exe', 'mariadb-admin.exe']) {
-      if (!fs.existsSync(path.join(runtime, 'mariadb', 'bin', name))) throw new Error(`Program MariaDB tidak ditemukan: ${name}`);
-    }
-    fs.mkdirSync(path.join(stage, 'docs'));
-    fs.copyFileSync(path.join(root, 'docs', 'EULA.md'), path.join(stage, 'docs', 'EULA.md'));
-    fs.copyFileSync(path.join(root, 'docs', 'INSTALL-WINDOWS-MEMBER.md'), path.join(stage, 'MULAI-DI-WINDOWS.md'));
-    const updateGuide = `UPDATE-v${version}.md`;
-    fs.copyFileSync(path.join(root, 'docs', updateGuide), path.join(stage, 'docs', updateGuide));
-    const result = await packageRuntime(stage, target, version);
-    await verifyWindowsPreview(result.target);
+    const result = await prepareWindows(stage, target, version);
     console.log(`Preview siap: ${result.target} (${result.files} file, SHA-256 ${result.checksum})`);
   } catch (error) {
     fs.rmSync(target, { force: true });
@@ -168,4 +171,6 @@ async function main() {
   } finally { fs.rmSync(stage, { recursive: true, force: true }); }
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => { console.error(error.message); process.exitCode = 1; });
+}

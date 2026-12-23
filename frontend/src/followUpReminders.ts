@@ -1,6 +1,6 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api from './services/api';
 import { swalActionToast, swalToast } from './services/swal';
@@ -22,7 +22,10 @@ export function reminderTimeLabel(due: string, serverNow: string) {
 export function useFollowUpReminders(userKey: string, onOpen: (item?: FollowUpReminder) => void, onSound: () => void) {
   const qc = useQueryClient();
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
-  const callbacks = useRef({ onOpen, onSound }); callbacks.current = { onOpen, onSound };
+  const callbacks = useRef({ onOpen, onSound });
+  useLayoutEffect(() => {
+    callbacks.current = { onOpen, onSound };
+  }, [onOpen, onSound]);
   const busy = useRef(false);
   const active = useRef<object | null>(null);
   const toastCleanup = useRef<(() => void) | undefined>(undefined);

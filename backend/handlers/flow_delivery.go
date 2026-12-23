@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -91,7 +91,7 @@ func validateFlowImageRetry(row models.ChatHistory, data []byte) error {
 }
 
 var sendFlowImage = func(agentID uint, sender, caption, mime string, data []byte, guard func() error) (string, error) {
-	return services.WA(agentID).SendAutomaticImageAndGetID(sender, caption, mime, data, guard)
+	return sendAutomaticOutbound(agentID, services.Outbound{To: sender, Type: "image", Text: caption, MIME: mime, Bytes: data}, guard)
 }
 
 func deliverFlowImageReply(agentID uint, sender string, result flowResult, handoffID uint, allowed func() bool) error {
@@ -144,8 +144,8 @@ func deliverFlowImageReply(agentID uint, sender string, result flowResult, hando
 				return sendErr
 			}
 		} else if len(part.Buttons) > 0 {
-			row.WAMsgID, sendErr = services.WA(agentID).SendButtonsWithDelayAndGetID(sender, part.Text, "Pilih salah satu", part.Buttons, 0, 0, guard)
-			if sendErr != nil && !errors.Is(sendErr, errAutomaticReplyPaused) && !errors.Is(sendErr, services.ErrWASendTimeout) {
+			row.WAMsgID, sendErr = sendAutomaticReplyButtons(agentID, sender, part.Text, "Pilih salah satu", part.Buttons, guard)
+			if canFallbackToText(sendErr) {
 				row.Reply = part.Fallback
 				row.WAMsgID, sendErr = sendAutomaticReplyPart(agentID, types.NewJID(sender, types.DefaultUserServer), row.Reply, 0, guard)
 			}
@@ -153,7 +153,7 @@ func deliverFlowImageReply(agentID uint, sender string, result flowResult, hando
 			row.WAMsgID, sendErr = sendAutomaticReplyPart(agentID, types.NewJID(sender, types.DefaultUserServer), part.Text, 0, guard)
 		}
 		persistAutomaticReplyPayload(row, handoffID, sendErr)
-		if errors.Is(sendErr, errAutomaticReplyPaused) {
+		if recipientRejected(sendErr) || errors.Is(sendErr, errAutomaticReplyPaused) || errors.Is(sendErr, services.ErrWASendTimeout) {
 			return sendErr
 		}
 		if firstErr == nil {

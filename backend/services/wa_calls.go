@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/proto/waWeb"
@@ -169,7 +170,7 @@ func (w *waInstance) storeLiveCall(message HistoricalMessage) {
 	}
 }
 
-func (w *waInstance) handleCallMessage(event *events.Message) bool {
+func (w *waInstance) handleCallMessage(event *events.Message, sources ...*whatsmeow.Client) bool {
 	web := event.SourceWebMsg
 	if unwrapHistoryMessage(event.Message).GetCallLogMesssage() == nil {
 		switch web.GetMessageStubType() {
@@ -202,6 +203,9 @@ func (w *waInstance) handleCallMessage(event *events.Message) bool {
 		probe.Sender = sender
 		probe.WAMsgID = callHistoryID(sender, event.Info.ID)
 		w.storeLiveCall(probe)
+		if len(sources) > 0 {
+			w.confirmInboxMissed(sources[0], probe)
+		}
 	}
 	return true
 }

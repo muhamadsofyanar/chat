@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package models
 
@@ -21,30 +21,29 @@ type GroupGuardConfig struct {
 	// Aturan deteksi.
 	BlockLinks     bool   `gorm:"not null;default:true" json:"block_links"`
 	BlockPhones    bool   `gorm:"not null;default:false" json:"block_phones"`
-	BlockWords     string `gorm:"type:text" json:"block_words"`          // dipisah baris/koma
-	FloodCount     int    `gorm:"not null;default:0" json:"flood_count"` // 0 = mati
+	BlockWords     string `gorm:"type:text" json:"block_words"`           // dipisah baris/koma
+	FloodCount     int    `gorm:"not null;default:0" json:"flood_count"`  // 0 = mati
 	FloodWindowSec int    `gorm:"not null;default:10" json:"flood_window_sec"`
-	AllowNumbers   string `gorm:"type:text" json:"allow_numbers"` // nomor dikecualikan (dipisah baris/koma)
+	AllowNumbers   string `gorm:"type:text" json:"allow_numbers"`         // nomor dikecualikan (dipisah baris/koma)
 
-	AllowDomains string    `gorm:"type:text" json:"allow_domains"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // GroupModerationLog = catatan tiap aksi/deteksi moderasi (audit + feed konfirmasi).
 type GroupModerationLog struct {
-	ID         uint      `gorm:"primaryKey" json:"id"`
-	AgentID    uint      `gorm:"index;not null" json:"agent_id"`
-	GroupJID   string    `gorm:"column:group_jid;size:64;index" json:"group_jid"`
-	GroupName  string    `gorm:"size:128" json:"group_name"`
-	Sender     string    `gorm:"size:32" json:"sender"`              // nomor pengirim (untuk tampil)
-	SenderJID  string    `gorm:"column:sender_jid;size:64" json:"-"` // JID asli (untuk kick/revoke)
-	SenderName string    `gorm:"size:128" json:"sender_name"`
-	WAMsgID    string    `gorm:"size:64" json:"-"`            // id pesan WA (untuk revoke)
-	Action     string    `gorm:"size:16;index" json:"action"` // flagged, deleted, kicked, warned, dismissed
-	Reason     string    `gorm:"size:128" json:"reason"`
-	Excerpt    string    `gorm:"size:280" json:"excerpt"`
-	Status     string    `gorm:"size:16;index;default:done" json:"status"` // pending (tunggu konfirmasi), done, dismissed
-	ActedBy    string    `gorm:"size:32" json:"acted_by"`                  // "auto" atau user id
+	ID         uint   `gorm:"primaryKey" json:"id"`
+	AgentID    uint   `gorm:"index;not null" json:"agent_id"`
+	GroupJID   string `gorm:"column:group_jid;size:64;index" json:"group_jid"`
+	GroupName  string `gorm:"size:128" json:"group_name"`
+	Sender     string `gorm:"size:32" json:"sender"`      // nomor pengirim (untuk tampil)
+	SenderJID  string `gorm:"column:sender_jid;size:64" json:"-"`           // JID asli (untuk kick/revoke)
+	SenderName string `gorm:"size:128" json:"sender_name"`
+	WAMsgID    string `gorm:"size:64" json:"-"`           // id pesan WA (untuk revoke)
+	Action     string `gorm:"size:16;index" json:"action"`  // flagged, deleted, kicked, warned, dismissed
+	Reason     string `gorm:"size:128" json:"reason"`
+	Excerpt    string `gorm:"size:280" json:"excerpt"`
+	Status     string `gorm:"size:16;index;default:done" json:"status"` // pending (tunggu konfirmasi), done, dismissed
+	ActedBy    string `gorm:"size:32" json:"acted_by"`                  // "auto" atau user id
 	CreatedAt  time.Time `json:"created_at"`
 }

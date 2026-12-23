@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -103,6 +103,8 @@ func StartHandoffNotifications(ctx context.Context) {
 	}()
 }
 
+const handoffDue = "(status = ? AND next_attempt_at <= ?) OR (status = ? AND locked_until <= ?)"
+
 type handoffNotificationSender func(context.Context, models.HandoffNotification) error
 
 func sendHandoffNotification(ctx context.Context, row models.HandoffNotification) error {
@@ -113,9 +115,9 @@ func sendHandoffNotification(ctx context.Context, row models.HandoffNotification
 // send the same job concurrently. Stale workers cannot overwrite a newer result.
 func processHandoffNotifications(ctx context.Context, now time.Time, send handoffNotificationSender) {
 	db := database.DB
-	const due = "(status = ? AND next_attempt_at <= ?) OR (status = ? AND locked_until <= ?)"
+
 	var rows []models.HandoffNotification
-	if err := db.Where(due, "pending", now, "sending", now).Order("id asc").Limit(20).Find(&rows).Error; err != nil {
+	if err := db.Where(handoffDue, "pending", now, "sending", now).Order("id asc").Limit(20).Find(&rows).Error; err != nil {
 		log.Printf("handoff notification queue unavailable: %v", err)
 		return
 	}
@@ -123,79 +125,86 @@ func processHandoffNotifications(ctx context.Context, now time.Time, send handof
 		if ctx.Err() != nil {
 			return
 		}
-		token, err := internalNotificationID()
-		if err != nil {
-			return
-		}
-		until := time.Now().Add(2 * time.Minute)
-		lease := db.Model(&models.HandoffNotification{}).Where("id = ?", row.ID).Where(due, "pending", now, "sending", now).Updates(map[string]any{"status": "sending", "locked_until": until, "lock_token": token})
-		if lease.Error != nil || lease.RowsAffected == 0 {
-			continue
-		}
-		owned := func() *gorm.DB {
-			return db.Model(&models.HandoffNotification{}).Where("id = ? AND status = ? AND lock_token = ?", row.ID, "sending", token)
-		}
-		cancel := func(reason string) {
-			_ = owned().Updates(map[string]any{"status": "cancelled", "last_error": reason, "next_attempt_at": nil, "locked_until": nil}).Error
-		}
-		var handoff models.Handoff
-		err = db.Where("id = ? AND agent_id = ?", row.HandoffID, row.AgentID).First(&handoff).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && handoff.Status != "waiting") {
-			cancel("Percakapan sudah ditangani atau dikembalikan ke AI")
-			continue
-		}
-		var agent models.Agent
-		if err == nil {
-			err = db.First(&agent, row.AgentID).Error
-		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			cancel("Nomor layanan sudah dihapus")
-			continue
-		}
-		if err == nil && (!agent.HandoffNotifyEnabled || agent.HandoffNotifyNumber != row.Recipient || handoff.Sender == row.Recipient) {
-			cancel("Pengaturan notifikasi berubah")
-			continue
-		}
-		if err == nil {
-			err = validateCSNotificationDestination(db, row.Recipient)
-		}
-		// Refresh ownership after reading configuration, just before the send.
-		var active int64
-		if err == nil {
-			err = owned().Count(&active).Error
-		}
-		if err == nil && active == 0 {
-			continue
-		}
-		if err == nil {
-			sendCtx, stop := context.WithTimeout(ctx, 40*time.Second)
-			err = send(sendCtx, row)
-			stop()
-		}
-		if ctx.Err() != nil {
-			return
-		} // lease recovery retains the original message ID
-		attempts := row.Attempts + 1
-		updates := map[string]any{"attempts": attempts, "locked_until": nil, "next_attempt_at": nil, "last_error": ""}
-		if err == nil {
-			updates["status"], updates["sent_at"] = "sent", time.Now()
-		} else {
-			updates["last_error"] = "Notifikasi belum terkirim. Periksa koneksi WhatsApp dan nomor CS."
-			if attempts >= maxHandoffNotificationAttempts {
-				updates["status"] = "failed"
-			} else {
-				updates["status"] = "pending"
-				next := now.Add(time.Minute * time.Duration(1<<min(attempts-1, 4)))
-				updates["next_attempt_at"] = next
-			}
-		}
-		if updateErr := owned().Updates(updates).Error; updateErr != nil {
-			log.Printf("handoff notification %d status could not be saved: %v", row.ID, updateErr)
-		}
+		processHandoffNotification(ctx, now, send, row)
 	}
 	// Retain delivery diagnostics for seven days, without keeping internal copies
 	// of customer messages indefinitely. Pending work is never pruned here.
 	if err := db.Where("created_at < ? AND status IN ?", now.Add(-7*24*time.Hour), []string{"sent", "failed", "cancelled"}).Delete(&models.HandoffNotification{}).Error; err != nil {
 		log.Print(fmt.Errorf("handoff notification cleanup: %w", err))
+	}
+}
+
+func processHandoffNotification(ctx context.Context, now time.Time, send handoffNotificationSender, row models.HandoffNotification) {
+	defer services.WA(row.AgentID).HoldAccount()()
+	db := database.DB
+
+	token, err := internalNotificationID()
+	if err != nil {
+		return
+	}
+	until := time.Now().Add(2 * time.Minute)
+	lease := db.Model(&models.HandoffNotification{}).Where("id = ? AND agent_id = ? AND message_id = ?", row.ID, row.AgentID, row.MessageID).Where(handoffDue, "pending", now, "sending", now).Updates(map[string]any{"status": "sending", "locked_until": until, "lock_token": token})
+	if lease.Error != nil || lease.RowsAffected == 0 {
+		return
+	}
+	owned := func() *gorm.DB {
+		return db.Model(&models.HandoffNotification{}).Where("id = ? AND status = ? AND lock_token = ?", row.ID, "sending", token)
+	}
+	cancel := func(reason string) {
+		_ = owned().Updates(map[string]any{"status": "cancelled", "last_error": reason, "next_attempt_at": nil, "locked_until": nil}).Error
+	}
+	var handoff models.Handoff
+	err = db.Where("id = ? AND agent_id = ?", row.HandoffID, row.AgentID).First(&handoff).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && handoff.Status != "waiting") {
+		cancel("Percakapan sudah ditangani atau dikembalikan ke AI")
+		return
+	}
+	var agent models.Agent
+	if err == nil {
+		err = db.First(&agent, row.AgentID).Error
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		cancel("Nomor layanan sudah dihapus")
+		return
+	}
+	if err == nil && (!agent.HandoffNotifyEnabled || agent.HandoffNotifyNumber != row.Recipient || handoff.Sender == row.Recipient) {
+		cancel("Pengaturan notifikasi berubah")
+		return
+	}
+	if err == nil {
+		err = validateCSNotificationDestination(db, row.Recipient)
+	}
+	// Refresh ownership after reading configuration, just before the send.
+	var active int64
+	if err == nil {
+		err = owned().Count(&active).Error
+	}
+	if err == nil && active == 0 {
+		return
+	}
+	if err == nil {
+		sendCtx, stop := context.WithTimeout(ctx, 40*time.Second)
+		err = send(sendCtx, row)
+		stop()
+	}
+	if ctx.Err() != nil {
+		return
+	} // lease recovery retains the original message ID
+	attempts := row.Attempts + 1
+	updates := map[string]any{"attempts": attempts, "locked_until": nil, "next_attempt_at": nil, "last_error": ""}
+	if err == nil {
+		updates["status"], updates["sent_at"] = "sent", time.Now()
+	} else {
+		updates["last_error"] = "Notifikasi belum terkirim. Periksa koneksi WhatsApp dan nomor CS."
+		if recipientRejected(err) || attempts >= maxHandoffNotificationAttempts {
+			updates["status"] = "failed"
+		} else {
+			updates["status"] = "pending"
+			next := now.Add(time.Minute * time.Duration(1<<min(attempts-1, 4)))
+			updates["next_attempt_at"] = next
+		}
+	}
+	if updateErr := owned().Updates(updates).Error; updateErr != nil {
+		log.Printf("handoff notification %d status could not be saved: %v", row.ID, updateErr)
 	}
 }

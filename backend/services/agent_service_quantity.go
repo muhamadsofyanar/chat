@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -22,8 +22,13 @@ func customerServiceQuantity(text, priceEvidence string) (int64, bool) {
 		category string
 	}
 	var counts []count
+	invalid := false
 	for _, match := range serviceQuantityPattern.FindAllStringSubmatchIndex(text, -1) {
 		if serviceCapacitySuffix.MatchString(text[match[1]:]) || serviceCapacityPrefix.MatchString(text[:match[0]]) {
+			continue
+		}
+		if !exactCountSpan(text, match[2], match[3]) {
+			invalid = true
 			continue
 		}
 		n, ok := ParseCustomerCount(text[match[2]:match[3]])
@@ -41,11 +46,14 @@ func customerServiceQuantity(text, priceEvidence string) (int64, bool) {
 		counts = append(counts, count{int64(n), category})
 	}
 	if len(counts) == 0 {
-		if match := serviceCollectivePattern.FindStringSubmatch(text); len(match) > 0 {
-			n, ok := ParseCustomerCount(match[1])
+		if match := serviceCollectivePattern.FindStringSubmatchIndex(text); len(match) > 0 {
+			if !exactCountSpan(text, match[2], match[3]) {
+				return 0, true
+			}
+			n, ok := ParseCustomerCount(text[match[2]:match[3]])
 			return int64(n), ok
 		}
-		return 0, false
+		return 0, invalid
 	}
 	scopes := map[string]bool{}
 	for _, category := range servicePersonCategory.FindAllString(strings.ToLower(priceEvidence), -1) {

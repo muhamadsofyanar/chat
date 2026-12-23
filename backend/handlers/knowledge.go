@@ -1,10 +1,9 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"strings"
 	"wa-assistant/backend/database"
@@ -70,8 +69,7 @@ func GenerateKnowledge(c *gin.Context) {
 	c.JSON(201, gin.H{"data": created, "knowledge": len(created)})
 }
 
-// ImportKnowledge mengimpor banyak Q&A sekaligus (format JSON) ke knowledge agent,
-// lalu menghitung embedding-nya. Upsert berdasarkan (agent_id, question).
+// ImportKnowledge stores review drafts, preserving published facts until approval.
 func ImportKnowledge(c *gin.Context) {
 	aid, ok := resolveAgent(c)
 	if !ok {
@@ -89,25 +87,27 @@ func ImportKnowledge(c *gin.Context) {
 		return
 	}
 
-	created, updated := 0, 0
+	created, updated, skipped := 0, 0, 0
 	writer := newKnowledgeUpserter(aid)
 	for _, it := range req.Items {
-		before := writer.byQuestion[canonicalKnowledgeQuestion(it.Question)]
+		before := len(writer.rows)
+		revision := writer.findDuplicate(it.Question, it.Answer) != nil
 		_, covered, err := writer.save(it.Question, it.Answer, it.Tags, "import", "")
 		if err != nil {
 			c.JSON(500, gin.H{"error": "Knowledge belum bisa diimpor"})
 			return
 		}
-		if !covered {
+		if !covered || len(writer.rows) == before {
+			skipped++
 			continue
 		}
-		if before != nil {
+		if revision {
 			updated++
 		} else {
 			created++
 		}
 	}
-	c.JSON(200, gin.H{"created": created, "updated": updated})
+	c.JSON(200, gin.H{"created": created, "updated": updated, "skipped": skipped})
 }
 
 // SetupWizardReq = input profil bisnis dari user.
@@ -158,7 +158,7 @@ func buildFallbackFAQ(req SetupWizardReq) []services.QAPair {
 	return items
 }
 
-// SetupWizard — satu form profil bisnis, auto-generate System Prompt + Knowledge.
+// SetupWizard prepares reviewable drafts. The assistant profile is managed separately.
 func SetupWizard(c *gin.Context) {
 	aid, ok := resolveAgent(c)
 	if !ok {
@@ -186,29 +186,13 @@ func SetupWizard(c *gin.Context) {
 	}
 	profile := wizardProfileText(req)
 
-	// 1. Persona dan FAQ memakai provider yang sama dengan chat utama.
-	systemPrompt, personaErr := services.GenerateBusinessPersona(fmt.Sprintf("Nama bisnis: %s\nJenis bisnis: %s\nNama asisten: %s\nTulis identitas dan cara melayani saja. Jangan menambahkan harga, kebijakan, jam, atau fakta bisnis yang belum ditinjau.", req.BizName, req.BizType, req.CSName))
-	if personaErr != nil {
-		log.Printf("[SetupWizard] persona AI gagal, pakai fallback faktual: %v", personaErr)
+	// Never promote unreviewed facts or instructions into the live assistant.
+	// Retain the saved prompt in the response for older clients.
+	var agent models.Agent
+	if err := database.DB.Select("id", "system_prompt").First(&agent, aid).Error; err != nil {
+		c.JSON(500, gin.H{"error": "Profil asisten belum bisa dimuat"})
+		return
 	}
-	if systemPrompt == "" {
-		systemPrompt = fallbackWizardPersona(req)
-	}
-	if systemPrompt != "" {
-		if err := database.DB.Model(&models.Agent{}).Where("id = ?", aid).Update("system_prompt", systemPrompt).Error; err != nil {
-			c.JSON(500, gin.H{"error": "Persona belum bisa disimpan"})
-			return
-		}
-	}
-
-	// Satu sumber nama: nama asisten dari wizard juga menjadi label nomor di dashboard.
-	if req.CSName != "" {
-		if err := database.DB.Model(&models.Agent{}).Where("id = ?", aid).Update("name", req.CSName).Error; err != nil {
-			c.JSON(500, gin.H{"error": "Nama asisten belum bisa disimpan"})
-			return
-		}
-	}
-
 	items, err := services.GenerateFAQFromText(profile, "pelanggan bisnis "+req.BizName, 15)
 	if err != nil {
 		log.Printf("[SetupWizard] FAQ AI gagal, pakai fallback faktual: %v", err)
@@ -219,15 +203,15 @@ func SetupWizard(c *gin.Context) {
 	writer := newKnowledgeUpserter(aid)
 	sourceBytes, _ := json.MarshalIndent(req, "", "  ")
 	writer.excerpt = string(sourceBytes)
-	created := 0
+	var materials []models.Knowledge
 	for _, item := range items {
-		_, covered, saveErr := writer.save(item.Question, item.Answer, item.Tags, "wizard", "")
+		material, covered, saveErr := writer.save(item.Question, item.Answer, item.Tags, "wizard", "")
 		if saveErr != nil {
 			c.JSON(500, gin.H{"error": "FAQ Setup Cepat belum bisa disimpan"})
 			return
 		}
 		if covered {
-			created++
+			materials = append(materials, material)
 		}
 	}
 	services.InvalidateKB(aid)
@@ -235,9 +219,10 @@ func SetupWizard(c *gin.Context) {
 	// Customer memory is independent of a knowledge draft; preserve it.
 
 	c.JSON(200, gin.H{
-		"message":       "Setup selesai. Persona dan FAQ awal sudah diperbarui.",
-		"system_prompt": systemPrompt,
-		"knowledge":     created,
+		"message":       "Tinjau draf sebelum menerbitkan.",
+		"system_prompt": agent.SystemPrompt,
+		"knowledge":     len(materials),
+		"data":          materials,
 	})
 }
 
@@ -260,20 +245,4 @@ func wizardProfileText(req SetupWizardReq) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-func fallbackWizardPersona(req SetupWizardReq) string {
-	name := req.CSName
-	if name == "" {
-		name = "asisten customer service"
-	}
-	parts := []string{fmt.Sprintf("Kamu adalah %s untuk %s.", name, req.BizName)}
-	if req.Products != "" {
-		parts = append(parts, "Bantu pelanggan memahami dan memilih dari produk atau layanan berikut: "+req.Products+".")
-	}
-	if req.OrderFlow != "" {
-		parts = append(parts, "Ikuti alur pemesanan ini: "+req.OrderFlow+".")
-	}
-	parts = append(parts, "Gunakan hanya fakta dari basis pengetahuan, jangan mengarang harga, stok, promo, kebijakan, atau janji layanan. Jika informasi spesifik tidak tersedia, nyatakan belum ada data dan alihkan untuk pemeriksaan manusia.")
-	return strings.Join(parts, " ")
 }

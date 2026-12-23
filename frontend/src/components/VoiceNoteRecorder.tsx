@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useRef, useState } from 'react';
 import { IconButton, Tooltip, Typography } from '@mui/material';
@@ -16,7 +16,8 @@ type Recorder = {
   stop: () => void;
 };
 
-export default function VoiceNoteRecorder({ onRecorded, disabled = false }: {
+export default function VoiceNoteRecorder({ onRecorded, onRecording, disabled = false }: {
+  onRecording?: (active: boolean) => void;
   onRecorded: (file: File, seconds: number) => void;
   disabled?: boolean;
 }) {
@@ -27,6 +28,15 @@ export default function VoiceNoteRecorder({ onRecorded, disabled = false }: {
   const startedAtRef = useRef(0);
   const cancelRef = useRef(false);
   const busyRef = useRef(false);
+
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    if (!recording || disabled || !onRecording) return;
+    onRecording(true);
+    const pulse = window.setInterval(() => onRecording(true), 5000);
+    return () => { window.clearInterval(pulse); onRecording(false); };
+  }, [disabled, recording, onRecording]);
 
   const release = () => {
     streamRef.current?.getTracks().forEach(track => track.stop());
@@ -40,19 +50,28 @@ export default function VoiceNoteRecorder({ onRecorded, disabled = false }: {
     const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - startedAtRef.current) / 1000)), 500);
     return () => window.clearInterval(timer);
   }, [recording]);
-  useEffect(() => () => {
-    cancelRef.current = true;
-    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
-    streamRef.current?.getTracks().forEach(track => track.stop());
-  }, []);
+  useEffect(() => {
+    mounted.current = !disabled;
+    return () => {
+      mounted.current = false;
+      cancelRef.current = true;
+      if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+      streamRef.current?.getTracks().forEach(track => track.stop());
+    };
+  }, [disabled]);
 
   const start = async () => {
-    if (busyRef.current || recording) return;
+    if (busyRef.current || recorderRef.current || recording || !mounted.current) return;
     busyRef.current = true;
+    let microphoneReady = false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mounted.current) { stream.getTracks().forEach(track => track.stop()); return; }
       streamRef.current = stream;
-      const module = await import('opus-media-recorder');
+      microphoneReady = true;
+      // The package's CommonJS entry requires Node's global. Use its browser bundle.
+      const module = await import('opus-media-recorder/OpusMediaRecorder.umd.js');
+      if (!mounted.current || !stream.active) { release(); return; }
       const OpusMediaRecorder = module.default;
       const base = import.meta.env.BASE_URL;
       const recorder = new OpusMediaRecorder(stream, { mimeType: 'audio/ogg' }, {
@@ -62,7 +81,7 @@ export default function VoiceNoteRecorder({ onRecorded, disabled = false }: {
       const chunks: Blob[] = [];
       cancelRef.current = false;
       recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-      recorder.onerror = () => { swalToast('Rekaman audio gagal. Coba lagi.', 'error'); release(); };
+      recorder.onerror = () => { cancelRef.current = true; swalToast('Rekaman audio gagal. Coba lagi.', 'error'); release(); };
       recorder.onstop = () => {
         const duration = Math.max(1, Math.ceil((Date.now() - startedAtRef.current) / 1000));
         if (!cancelRef.current && chunks.length) {
@@ -78,13 +97,15 @@ export default function VoiceNoteRecorder({ onRecorded, disabled = false }: {
       setRecording(true);
     } catch {
       release();
-      swalToast('Mikrofon belum tersedia. Izinkan akses mikrofon di browser, lalu coba lagi.', 'error');
+      swalToast(microphoneReady ? 'Perekam belum siap. Muat ulang halaman dan coba lagi.' :
+        'Mikrofon belum tersedia. Izinkan akses mikrofon di browser, lalu coba lagi.', 'error');
     } finally {
       busyRef.current = false;
     }
   };
   const stop = (discard: boolean) => {
     cancelRef.current = discard;
+    setRecording(false);
     if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
     else release();
   };

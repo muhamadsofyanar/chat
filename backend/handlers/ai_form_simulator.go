@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -20,6 +20,8 @@ type aiFormSimulation struct {
 	Data      map[string]string `json:"data"`
 	StepIndex int               `json:"step_index"`
 	Status    string            `json:"status"`
+	Schema    string            `json:"schema,omitempty"`
+	Review    string            `json:"review,omitempty"`
 }
 
 func simulateAIForm(ctx context.Context, agent models.Agent, state *aiFormSimulation, message string, initial bool, histories ...[]models.ChatHistory) (aiFormRuntimeResult, *aiFormSimulation) {
@@ -37,11 +39,19 @@ func simulateAIForm(ctx context.Context, agent models.Agent, state *aiFormSimula
 		return aiFormRuntimeResult{handled: true, reply: "Layanan ini tidak tersedia. Mulai ulang simulasi untuk mencoba layanan lain."}, nil
 	}
 	steps := parseAIFormSteps(form)
+	schema := draftFingerprint(form.ID, form.Name, form.Goal, steps)
+	if state.ProductID > 0 {
+		schema = checkoutSchema(product)
+	}
+	if state.Schema != "" && state.Schema != schema {
+		return aiFormRuntimeResult{handled: true, reply: "Data yang diperlukan berubah. Mulai ulang simulasi."}, nil
+	}
+	state.Schema = schema
 	validate := func(step aiFormStepConfig, value string) (string, bool) {
 		if state.ProductID > 0 {
-			return checkoutAnswerValue(checkoutStepConfig{Key: step.Key, Label: step.Label, Type: step.Type, Required: step.Required, Options: step.Options}, value, "", 0)
+			return checkoutAnswerValue(checkoutStepConfig{Key: step.Key, Label: step.Label, Type: step.Type, Required: step.Required, Options: step.Options}, value)
 		}
-		return aiFormAnswerValue(step, value, "", 0)
+		return aiFormAnswerValue(step, value)
 	}
 	data := map[string]string{}
 	for _, step := range steps {
@@ -63,14 +73,28 @@ func simulateAIForm(ctx context.Context, agent models.Agent, state *aiFormSimula
 		}
 	}
 	state.Data = data
+	productReview := func() aiFormRuntimeResult {
+		raw, _ := json.Marshal(data)
+		state.Review = checkoutReview(product, string(raw))
+		shown := checkoutConfirmation(models.ProductCheckoutSession{DataJSON: string(raw)}, product, parseCheckoutSteps(product), true)
+		return aiFormRuntimeResult{handled: true, reply: shown.reply}
+	}
 	normalized := strings.ToLower(strings.TrimSpace(message))
 	if normalized == "batal" {
 		return aiFormRuntimeResult{handled: true, reply: "Pengisian dibatalkan. Tidak ada permintaan yang dicatat."}, nil
 	}
 	missing := nextMissingAIFormField(steps, data)
 	if state.Status == "confirming" && missing == len(steps) && isAIFormConfirmationMessage(message) {
-		return aiFormRuntimeResult{handled: true, reply: "Simulasi: data layanan sudah lengkap dan dikonfirmasi. Tidak ada permintaan sungguhan yang dibuat.", handoff: form.Handoff}, nil
+		if state.ProductID > 0 {
+			previous := state.Review
+			result := productReview()
+			if previous != state.Review {
+				return result, state
+			}
+		}
+		return aiFormRuntimeResult{handled: true, reply: "Simulasi selesai. Data sudah dikonfirmasi. Tidak ada permintaan sungguhan yang dibuat.", handoff: form.Handoff}, nil
 	}
+	state.Review = ""
 	if normalized == "ubah data" {
 		state.Status = "collecting"
 		state.StepIndex = len(steps)
@@ -104,7 +128,7 @@ func simulateAIForm(ctx context.Context, agent models.Agent, state *aiFormSimula
 			}
 		}
 	}
-	if extraction.Handoff {
+	if extraction.Handoff && extraction.Question == "" {
 		return aiFormRuntimeResult{handled: true, reply: humanFacingHoldReply, handoff: true}, state
 	}
 	markIncompleteConversationFields(steps, data, extraction)
@@ -120,7 +144,12 @@ func simulateAIForm(ctx context.Context, agent models.Agent, state *aiFormSimula
 	encoded, _ := json.Marshal(data)
 	session := models.AIFormSession{DataJSON: string(encoded), StepIndex: state.StepIndex, Status: state.Status}
 	if state.Status == "confirming" && extraction.Question == "" && !extraction.Pause {
+		if state.ProductID > 0 {
+			return productReview(), state
+		}
 		return aiFormConfirmation(session, form, steps, true), state
 	}
-	return aiFormConversationResult(session, form, steps, extraction.Pause || extraction.Question != ""), state
+	result := aiFormConversationResult(session, form, steps, extraction.Pause || extraction.Question != "")
+	result.requiredHandoff = extraction.Handoff
+	return result, state
 }

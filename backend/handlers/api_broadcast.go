@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"wa-assistant/backend/database"
+	"wa-assistant/backend/gateway"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 
@@ -17,8 +18,6 @@ import (
 
 // apiBroadcastReq = body untuk POST /api/v1/broadcasts (broadcast massal via API).
 type apiBroadcastReq struct {
-	TargetType   string                    `json:"target_type"`
-	PresetName   string                    `json:"preset_name"`
 	Message      string                    `json:"message"`
 	Recipients   []broadcastGuardRecipient `json:"recipients"`
 	MinDelay     int                       `json:"min_delay"`
@@ -44,38 +43,20 @@ func APICreateBroadcast(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "message wajib diisi."})
 		return
 	}
-	target := strings.TrimSpace(req.TargetType)
-	if target == "" {
-		target = "number"
-	}
-	if target != "number" && target != "group" {
-		c.JSON(400, gin.H{"error": "target_type tidak valid"})
-		return
-	}
-	if target == "group" && len(req.AgentIDs) > 0 {
-		c.JSON(400, gin.H{"error": "Rotasi nomor tidak didukung untuk grup"})
-		return
-	}
-	if req.PresetName != "" {
-		if target != "group" || len(req.Recipients) > 0 {
-			c.JSON(400, gin.H{"error": "Gunakan preset grup atau recipients, bukan keduanya"})
-			return
-		}
-		var preset models.GroupPreset
-		if database.DB.Where("agent_id = ? AND name = ?", id, strings.TrimSpace(req.PresetName)).First(&preset).Error != nil {
-			c.JSON(404, gin.H{"error": "Preset tidak ditemukan"})
-			return
-		}
-		for _, jid := range preset.Groups {
-			req.Recipients = append(req.Recipients, broadcastGuardRecipient{Number: jid})
-		}
-	}
 	if len(req.Recipients) == 0 {
 		c.JSON(400, gin.H{"error": "recipients wajib diisi."})
 		return
 	}
 	if len(req.Recipients) > 1000 {
 		c.JSON(400, gin.H{"error": "Maksimal 1000 penerima per broadcast."})
+		return
+	}
+	request, err := gateway.NewRequest(id, "broadcasts", strings.TrimSpace(c.GetHeader("Idempotency-Key")), req)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	if replayBroadcast(c, id, request) {
 		return
 	}
 	if !services.WA(id).IsConnected() {
@@ -113,24 +94,7 @@ func APICreateBroadcast(c *gin.Context) {
 		return
 	}
 
-	var recips []broadcastGuardRecipient
-	if target == "group" {
-		seen := map[string]bool{}
-		for _, r := range req.Recipients {
-			r.Number = strings.TrimSpace(r.Number)
-			if !services.IsGroupJID(r.Number) {
-				c.JSON(400, gin.H{"error": "Grup tidak valid atau bukan anggota"})
-				return
-			}
-			if !seen[r.Number] {
-				seen[r.Number] = true
-				recips = append(recips, r)
-			}
-		}
-		// Membership and posting permission are checked per recipient by the worker.
-	} else {
-		recips = normalizeGuardRecipients(req.Recipients)
-	}
+	recips := normalizeGuardRecipients(req.Recipients)
 	if len(recips) == 0 {
 		c.JSON(400, gin.H{"error": "Tidak ada nomor valid."})
 		return
@@ -143,8 +107,16 @@ func APICreateBroadcast(c *gin.Context) {
 	minD, maxD := normalizeBroadcastDelay(req.MinDelay, req.MaxDelay)
 	restEvery, restDuration := normalizeBroadcastRest(req.RestEvery, req.RestDuration)
 
+	if broadcastBlocked(pool, false) {
+		c.JSON(409, gin.H{"error": services.ErrWARestricted.Error()})
+		return
+	}
+	if reason := poolBlastHold(database.DB, pool); reason != "" {
+		c.JSON(409, gin.H{"error": reason.Error(), "pause_reason": reason})
+		return
+	}
 	b := models.Broadcast{
-		TargetType:   target,
+		RequestKeyHash: request.KeyHash, RequestHash: request.PayloadHash,
 		TenantID:     tid,
 		AgentID:      id,
 		Message:      req.Message,
@@ -175,12 +147,37 @@ func APICreateBroadcast(c *gin.Context) {
 		}
 		return tx.Create(&rows).Error
 	}); err != nil {
+		if replayBroadcast(c, id, request) {
+			return
+		}
 		c.JSON(500, gin.H{"error": "Broadcast belum bisa dibuat."})
 		return
 	}
 
 	startBroadcastWorker(b.ID, id, minD, maxD)
 	c.JSON(200, gin.H{"id": b.ID, "total": b.Total, "status": b.Status})
+}
+
+func replayBroadcast(c *gin.Context, agentID uint, req gateway.Request) bool {
+	if req.KeyHash == nil {
+		return false
+	}
+	var b models.Broadcast
+	q := database.DB.Select("id", "status", "total", "request_hash").Where("agent_id = ? AND request_key_hash = ?", agentID, *req.KeyHash).Limit(1).Find(&b)
+	if q.Error != nil {
+		c.JSON(500, gin.H{"error": "Data broadcast tidak dapat diperiksa."})
+		return true
+	}
+	if q.RowsAffected == 0 {
+		return false
+	}
+	if b.RequestHash != req.PayloadHash {
+		c.JSON(409, gin.H{"error": gateway.ErrConflict.Error()})
+		return true
+	}
+	c.Header("Idempotency-Replayed", "true")
+	c.JSON(200, gin.H{"id": b.ID, "total": b.Total, "status": b.Status})
+	return true
 }
 
 // APIBroadcastStatus mengembalikan progres sebuah broadcast (untuk polling via API).
@@ -193,7 +190,7 @@ func APIBroadcastStatus(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{
 		"id": b.ID, "status": b.Status, "total": b.Total,
-		"sent": b.Sent, "failed": b.Failed, "skipped": b.Skipped,
+		"sent": b.Sent, "failed": b.Failed, "skipped": b.Skipped, "uncertain": b.Uncertain,
 		"message": b.Message, "created_at": b.CreatedAt, "updated_at": b.UpdatedAt,
 	})
 }
@@ -244,7 +241,7 @@ func APICancelBroadcast(c *gin.Context) {
 		return
 	}
 	switch broadcast.Status {
-	case models.BroadcastDone, models.BroadcastFailed, models.BroadcastCancelled:
+	case models.BroadcastDone, models.BroadcastFailed, models.BroadcastCancelled, models.BroadcastExpired:
 		c.JSON(409, gin.H{"error": "Broadcast sudah selesai dan tidak bisa dibatalkan."})
 		return
 	}

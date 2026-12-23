@@ -1,16 +1,20 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"wa-assistant/backend/database"
 	"wa-assistant/backend/models"
+	"wa-assistant/backend/services"
 
 	"github.com/gin-gonic/gin"
 )
@@ -84,6 +88,62 @@ var (
 type templateMediaError struct{ message string }
 
 func (e *templateMediaError) Error() string { return e.message }
+
+func InboxQuickReplies(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	device := services.WA(id)
+	rows, synced := device.QuickReplies()
+	c.Header("Cache-Control", "private, no-store")
+	c.JSON(200, gin.H{"data": rows, "synced": synced, "connected": device.IsConnected()})
+}
+
+func SyncInboxQuickReplies(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	if err := services.WA(id).SyncQuickReplies(c.Request.Context()); err != nil {
+		c.JSON(502, gin.H{"error": "Belum bisa menyinkronkan balasan cepat. Periksa koneksi WhatsApp Business."})
+		return
+	}
+	InboxQuickReplies(c)
+}
+
+var quickReplyShortcut = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,25}$`)
+
+func CreateInboxQuickReply(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Shortcut string `json:"shortcut"`
+		Message  string `json:"message"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"error": "Periksa pintasan dan isi pesan."})
+		return
+	}
+	shortcut := strings.TrimPrefix(strings.TrimSpace(req.Shortcut), "/")
+	body := strings.TrimSpace(req.Message)
+	if !quickReplyShortcut.MatchString(shortcut) || body == "" || utf8.RuneCountInString(body) > 4096 {
+		c.JSON(400, gin.H{"error": "Isi pintasan tanpa spasi (maks. 25 karakter) dan pesan (maks. 4.096 karakter)."})
+		return
+	}
+	err := services.WA(id).CreateQuickReply(c.Request.Context(), shortcut, body)
+	if errors.Is(err, services.ErrShortcutExists) {
+		c.JSON(409, gin.H{"error": "Pintasan sudah ada di WhatsApp. Gunakan nama lain."})
+		return
+	}
+	if err != nil {
+		c.JSON(502, gin.H{"error": "Penyimpanan belum dikonfirmasi. Sinkronkan WhatsApp sebelum mencoba lagi."})
+		return
+	}
+	InboxQuickReplies(c)
+}
 
 func ListTemplates(c *gin.Context) {
 	id, ok := resolveAgent(c)
@@ -208,7 +268,7 @@ func DownloadTemplateMedia(c *gin.Context) {
 		return
 	}
 	var t models.Template
-	if database.DB.Where("agent_id = ?", id).First(&t, c.Param("tid")).Error != nil || t.MediaPath == "" {
+	if database.DB.Where("agent_id = ? AND id = ?", id, c.Param("tid")).First(&t).Error != nil || t.MediaPath == "" {
 		c.JSON(404, gin.H{"error": "Lampiran template tidak ditemukan"})
 		return
 	}

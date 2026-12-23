@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -57,19 +57,4 @@ func normalizeGuardRecipients(in []broadcastGuardRecipient) []broadcastGuardReci
 		out = append(out, broadcastGuardRecipient{Number: number, Name: strings.TrimSpace(r.Name), Variables: r.Variables})
 	}
 	return out
-}
-
-// activeConsentSet = himpunan nomor yang punya consent aktif untuk kategori tertentu.
-// Dipakai worker broadcast untuk menghormati consent broadcast lama (kategori kosong = no-op).
-func activeConsentSet(agentID uint, category string, numbers []string) map[string]bool {
-	set := map[string]bool{}
-	if category == "" || len(numbers) == 0 {
-		return set
-	}
-	var rows []models.ContactConsent
-	database.DB.Where("agent_id = ? AND category = ? AND number IN ? AND revoked_at IS NULL", agentID, category, numbers).Find(&rows)
-	for _, row := range rows {
-		set[row.Number] = true
-	}
-	return set
 }

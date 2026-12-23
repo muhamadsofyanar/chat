@@ -1,9 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { Box, Button, CircularProgress, ListItemButton, Paper, Popper, Stack, Typography } from '@mui/material';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
-import { useTemplates } from '../../hooks';
+import type { InboxTemplates } from './useInboxTemplates';
+import { TemplateActions } from './InboxTemplates';
 import { loadTemplateAttachment } from '../../services/templateAttachment';
 import { swalToast } from '../../services/swal';
 import type { Template } from '../../types';
@@ -25,20 +26,26 @@ function readShortcut(input: HTMLTextAreaElement): TemplateShortcut | null {
   };
 }
 
-export function useTemplateShortcuts({ agentId, inputRef, onPick }: {
+export function useTemplateShortcuts({ agentId, templates, onAdd, inputRef, onPick }: {
+  templates: InboxTemplates;
+  onAdd: (title: string) => void;
   agentId: number;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onPick: (body: string, attachment: File | undefined, shortcut: TemplateShortcut) => void;
 }) {
-  const templates = useTemplates(agentId);
   const [shortcut, setShortcut] = useState<TemplateShortcut | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [loadingId, setLoadingId] = useState<number | null>(null);
   const request = useRef<AbortController | null>(null);
   const dismissed = useRef<{ value: string; cursor: number } | null>(null);
   const listId = useId();
-  const matches = (templates.data || []).filter(template => !shortcut?.query
-    || `${template.title}\n${template.body}`.toLocaleLowerCase().includes(shortcut.query));
+  const query = shortcut?.query;
+  const matches = query ? templates.data.filter(template =>
+    `${template.title}\n${template.body}`.toLocaleLowerCase().includes(query)) : templates.data;
+  if (query) {
+    const exact = (t: Template) => t.title.replace(/^\//, '').toLocaleLowerCase() === query;
+    matches.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+  }
   const selectedIndex = Math.min(activeIndex, Math.max(0, matches.length - 1));
   const activeId = shortcut && matches.length ? `${listId}-${matches[selectedIndex].id}` : undefined;
 
@@ -65,6 +72,7 @@ export function useTemplateShortcuts({ agentId, inputRef, onPick }: {
     request.current?.abort();
     request.current = null;
     setLoadingId(null);
+    if (next && !shortcut) void templates.refresh();
     setShortcut(next);
     setActiveIndex(0);
   };
@@ -116,10 +124,10 @@ export function useTemplateShortcuts({ agentId, inputRef, onPick }: {
       modifiers={[{ name: 'offset', options: { offset: [0, 12] } }, { name: 'preventOverflow', options: { padding: 12 } }]}
       sx={{ zIndex: theme => theme.zIndex.modal + 1, width: { xs: 'calc(100vw - 24px)', sm: 360 }, maxWidth: 'calc(100vw - 24px)' }}>
       <Paper variant="outlined" onMouseDown={event => event.preventDefault()}
-        sx={{ borderRadius: 1.5, overflow: 'hidden', boxShadow: 4 }}>
+        sx={{ borderRadius: '18px', overflow: 'hidden', boxShadow: 4 }}>
         <Stack direction="row" sx={{ px: 1.5, py: 1, justifyContent: 'space-between', alignItems: 'center', borderBottom: 1, borderColor: 'divider' }}>
           <Typography sx={{ fontSize: 13, fontWeight: 700 }}>Template pesan</Typography>
-          <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>↑↓ pilih · Enter · Esc tutup</Typography>
+          <Typography sx={{ fontSize: 11, color: 'text.secondary', display: { xs: 'none', sm: 'block' } }}>↑↓ pilih · Enter · Esc tutup</Typography>
         </Stack>
         <Box id={listId} role="listbox" aria-label="Template pesan" aria-busy={templates.isPending || loadingId !== null}
           sx={{ maxHeight: 'min(300px, 40dvh)', overflowY: 'auto', overscrollBehavior: 'contain', py: 0.5 }}>
@@ -134,7 +142,7 @@ export function useTemplateShortcuts({ agentId, inputRef, onPick }: {
             </Box>
           ) : !matches.length ? (
             <Typography role="status" sx={{ px: 1.5, py: 1, fontSize: 13, color: 'text.secondary' }}>
-              {templates.data?.length ? 'Template tidak ditemukan.' : 'Belum ada template. Buat di menu Template.'}
+              {templates.data?.length ? 'Template tidak ditemukan.' : 'Belum ada template.'}
             </Typography>
           ) : matches.map((template, index) => (
             <ListItemButton key={template.id} id={`${listId}-${template.id}`} role="option" tabIndex={-1}
@@ -142,6 +150,7 @@ export function useTemplateShortcuts({ agentId, inputRef, onPick }: {
               onClick={() => void pick(template)} sx={{ display: 'block', px: 1.5, py: 1 }}>
               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                 <Typography noWrap sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 600 }}>{template.title}</Typography>
+                {template.id < 0 && <Typography variant="caption" color="text.secondary">WhatsApp</Typography>}
                 {template.file_name && <AttachFileIcon sx={{ fontSize: 16, color: 'text.secondary' }} titleAccess="Ada lampiran" />}
                 {loadingId === template.id && <CircularProgress size={14} />}
               </Stack>
@@ -151,12 +160,23 @@ export function useTemplateShortcuts({ agentId, inputRef, onPick }: {
             </ListItemButton>
           ))}
         </Box>
+        <TemplateActions templates={templates} onAdd={() => {
+          close();
+          onAdd(shortcut?.value.slice(shortcut.start + 1, shortcut.end) || '');
+        }} />
       </Paper>
     </Popper>
   );
 
   return {
     popup, close, syncInput, handleKeyDown,
+    reopen: () => {
+      const input = inputRef.current;
+      if (!input) return;
+      dismissed.current = null;
+      input.focus({ preventScroll: true });
+      syncInput(input);
+    },
     inputProps: {
       'aria-autocomplete': 'list' as const,
       'aria-controls': shortcut ? listId : undefined,

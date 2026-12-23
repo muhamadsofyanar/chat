@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -40,7 +40,7 @@ function Editor({ agentId, data }: { agentId: number; data: Payload }) {
     <TextField label="Nomor WhatsApp khusus tim CS" value={draft.number || ''} required={draft.enabled} disabled={save.isPending} onChange={event => setDraft({ ...draft, number: event.target.value })} placeholder="+65 8123 4567 atau +62 812…" helperText="Sertakan kode negara untuk nomor luar. Nomor pribadi tim, berbeda dari nomor asisten dan nomor untuk menguji chatbot. AI tidak membalas otomatis ke nomor penerima notifikasi aktif." slotProps={{ htmlInput: { maxLength: 32, inputMode: 'tel' } }} />
     <TextField label="Alamat dashboard (opsional)" value={draft.dashboard_url || ''} disabled={save.isPending} onChange={event => setDraft({ ...draft, dashboard_url: event.target.value })} placeholder="https://chat.contoh.id/app" helperText="Gunakan alamat yang dapat dibuka dari HP. Kosongkan jika hanya memakai localhost." slotProps={{ htmlInput: { maxLength: 450 } }} />
     <Typography variant="caption" color="text.secondary">Berlaku untuk waktu pengingat setelah pengaturan disimpan. Nomor layanan harus tersambung. Pengingat di dashboard tetap aktif tanpa pengaturan ini.</Typography>
-    <Button type="submit" variant="contained" disabled={save.isPending} sx={{ alignSelf: 'flex-start' }}>{save.isPending ? 'Menyimpan...' : 'Simpan notifikasi'}</Button>
+    <Button type="submit" variant="contained" disabled={save.isPending} sx={{ minHeight: 44, alignSelf: 'flex-start' }}>{save.isPending ? 'Menyimpan...' : 'Simpan notifikasi'}</Button>
    </Stack>
   </Collapse>
  </Paper>;

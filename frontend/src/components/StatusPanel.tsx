@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Divider, IconButton, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
@@ -12,6 +12,8 @@ import SendOutlinedIcon from '@mui/icons-material/SendOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import { useStatuses, useCreateStatus, useCancelStatus } from '../hooks';
 import PageHeader from './PageHeader';
+import ScheduleLimits from './common/ScheduleLimits';
+import { defaultLateMinutes, scheduleWindow, windowTime } from './broadcast/scheduleDraft';
 import WhatsAppEditor from './WhatsAppEditor';
 import { swalConfirm, swalToast } from '../services/swal';
 import type { ScheduledStatus } from '../types';
@@ -31,6 +33,7 @@ export default function StatusPanel({ agentId, connected = false }: { agentId: n
   const [mediaError, setMediaError] = useState('');
   const [mode, setMode] = useState<'now' | 'schedule'>('now');
   const [runAt, setRunAt] = useState(localScheduleValue);
+  const [lateMinutes, setLateMinutes] = useState(defaultLateMinutes);
   const [now, setNow] = useState(Date.now);
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -71,12 +74,17 @@ export default function StatusPanel({ agentId, connected = false }: { agentId: n
     submitGuard.current = true;
     setConfirming(true);
     try {
-      const accepted = await swalConfirm(mode === 'now' ? 'Posting status sekarang?' : `Jadwalkan untuk ${formatStatusDate(iso!)}?`, 'Status akan mengikuti pengaturan privasi WhatsApp nomor ini.');
+      const startBy = scheduleWindow(iso || undefined, lateMinutes).startBy;
+      const accepted = await swalConfirm(mode === 'now' ? 'Posting status sekarang?' : `Jadwalkan untuk ${formatStatusDate(iso!)}?`,
+        startBy ? `Jika belum dikirim sebelum ${windowTime(startBy)}, status akan dilewati.` : 'Status akan mengikuti pengaturan privasi WhatsApp nomor ini.');
       if (!accepted) return;
       const payload = new FormData();
       payload.append('text', content);
       if (file) payload.append('file', file);
-      if (iso) payload.append('run_at', iso);
+      if (iso) {
+        payload.append('run_at', iso);
+        payload.append('late_minutes', String(lateMinutes));
+      }
       await create.mutateAsync(payload);
       setText(''); setLink(''); clearFile();
       swalToast(mode === 'now' ? 'Status masuk antrean. Pantau hasilnya di riwayat.' : 'Jadwal status tersimpan.');
@@ -125,7 +133,9 @@ export default function StatusPanel({ agentId, connected = false }: { agentId: n
             <Box><Typography sx={{ fontSize: 14, fontWeight: 600, mb: 1.25 }}>2. Waktu tayang</Typography>
               <ToggleButtonGroup exclusive value={mode} onChange={(_, next: 'now' | 'schedule' | null) => { if (next) { setMode(next); setError(''); } }} disabled={busy} fullWidth aria-label="Waktu tayang" sx={{ '& .MuiToggleButton-root': { gap: 1, minHeight: 48 } }}><ToggleButton value="now">Sekarang</ToggleButton><ToggleButton value="schedule"><ScheduleOutlinedIcon fontSize="small" />Jadwalkan</ToggleButton></ToggleButtonGroup>
               {mode === 'schedule' && <TextField fullWidth type="datetime-local" label="Tanggal & waktu" value={runAt} disabled={busy} onChange={e => { setRunAt(e.target.value); setError(''); }} slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: localScheduleValue(new Date(now + 60000)) } }} helperText={`Zona waktu perangkat: ${timeZone}.`} sx={{ mt: 2 }} />}
-              <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 1.25, lineHeight: 1.6 }}>{mode === 'schedule' ? 'Server harus aktif untuk menjalankan jadwal. Jika WhatsApp offline, status menunggu sampai tersambung kembali.' : connected ? 'Status masuk antrean pengiriman segera setelah Anda konfirmasi.' : 'WhatsApp belum tersambung. Sambungkan nomor atau pilih Jadwalkan.'}</Typography>
+              {mode === 'schedule' ?
+                <Box sx={{ mt: 2 }}><ScheduleLimits startISO={scheduleISO(runAt) || undefined} lateMinutes={lateMinutes} onChange={setLateMinutes} disabled={busy} /></Box> :
+                <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 1.25, lineHeight: 1.6 }}>{connected ? 'Status masuk antrean setelah konfirmasi dan dilewati jika belum terkirim dalam 15 menit.' : 'WhatsApp belum tersambung. Sambungkan nomor atau pilih Jadwalkan.'}</Typography>}
             </Box>
             {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
             <Button type="submit" variant="contained" size="large" disabled={busy || (mode === 'now' && !connected)} startIcon={busy ? <CircularProgress size={18} color="inherit" /> : mode === 'now' ? <SendOutlinedIcon /> : <ScheduleOutlinedIcon />} sx={{ minHeight: 50, alignSelf: { xs: 'stretch', sm: 'flex-start' }, minWidth: { sm: 200 } }}>{busy ? 'Memproses…' : mode === 'now' ? 'Posting status' : 'Simpan jadwal'}</Button>

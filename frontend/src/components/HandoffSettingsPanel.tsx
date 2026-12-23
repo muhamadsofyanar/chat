@@ -1,6 +1,6 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Alert, Box, Button, FormControl, FormControlLabel, InputLabel, MenuItem, Paper, Select, Stack, Switch, TextField, Typography } from '@mui/material';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
 import SupportAgentIcon from '@mui/icons-material/SupportAgent';
@@ -16,23 +16,15 @@ const PAUSE_OPTIONS = [
   { value: 10080, label: '7 hari' },
 ];
 
-export default function HandoffSettingsPanel({ agent }: { agent?: Agent }) {
-  const agentId = agent?.id || 0;
-  const save = useSaveAgent(agentId);
-  const [triggers, setTriggers] = useState('');
-  const [message, setMessage] = useState('');
-  const [answerFirst, setAnswerFirst] = useState(false);
-  const [pause, setPause] = useState(0);
+// Dashboard mounts this editor per number. Initialise from the selected
+// agent once so a background refresh cannot overwrite unsaved changes.
+export default function HandoffSettingsPanel({ agent }: { agent: Agent }) {
+  const save = useSaveAgent(agent.id);
+  const [triggers, setTriggers] = useState(agent.handoff_triggers || '');
+  const [message, setMessage] = useState(agent.handoff_message || '');
+  const [answerFirst, setAnswerFirst] = useState(agent.handoff_answer_first || false);
+  const [pause, setPause] = useState(agent.handoff_pause_minutes || 0);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    setTriggers(agent?.handoff_triggers || '');
-    setMessage(agent?.handoff_message || '');
-    setAnswerFirst(agent?.handoff_answer_first || false);
-    setPause(agent?.handoff_pause_minutes || 0);
-  }, [agentId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  if (!agent) return null;
 
   const dirty = triggers !== (agent.handoff_triggers || '') || message !== (agent.handoff_message || '')
     || answerFirst !== (agent.handoff_answer_first || false) || pause !== (agent.handoff_pause_minutes || 0);

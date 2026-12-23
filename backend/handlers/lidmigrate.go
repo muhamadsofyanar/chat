@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -43,6 +43,7 @@ func migrateLIDSenders(agentID uint) {
 	for lid, pn := range mapping {
 		// Riwayat chat: SELALU ubah, jangan hapus — itu pesan asli (tak ada batasan unik).
 		database.DB.Model(&models.ChatHistory{}).Where("agent_id = ? AND sender = ?", agentID, lid).Update("sender", pn)
+		logIfErr(database.DB.Model(&models.AdReferral{}).Where("agent_id = ? AND sender = ?", agentID, lid).Update("sender", pn).Error, "gagal memindahkan asal iklan kontak")
 		// Tabel status: gabungkan bila baris nomor telepon sudah ada (hindari bentrok unik).
 		mergeLIDState(&models.Handoff{}, "sender", agentID, lid, pn)
 		mergeLIDState(&models.OptOut{}, "sender", agentID, lid, pn)

@@ -1,10 +1,13 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ParseCustomerCount normalizes an exact count, not a sentence or an estimate.
@@ -79,4 +82,54 @@ func ParseCustomerCount(value string) (int, bool) {
 	}
 	n, ok := belowThousand(words)
 	return n, ok && n > 0
+}
+
+var (
+	countBadPrefix   = regexp.MustCompile(`(?i)(?:[+−–—/\-]|\d[.,:]|\b(?:rp\.?|idr|pukul|jam|tanggal|tgl|nomor|no\.?|usia|umur|sekitar|kisaran|kira-kira|kurang lebih|mungkin|atau|sampai|hingga|s/d|s\.d\.|bukan|belum|tidak|jangan|batal|nggak|gak|ga|tak|atau pun)(?:\s+(?:mau|jadi|pakai|pesan|beli|untuk|sebanyak|ambil|order|dulu|yang|perlu|usah)){0,3}|\b` + countWord + `)\s*$`)
+	countBadSuffix   = regexp.MustCompile(`(?i)^(?:[.,:]\d|\s*(?:[-–—−/+%]|(?:atau|sampai|hingga|s/d|s\.d\.|juta|jt|ribu|rb|rupiah|persen|setengah|koma|\d|\b` + countWord + `)\b))`)
+	countReplacement = regexp.MustCompile(`(?i)^\s*(?:[\p{L}]+\s*)?[,;]?\s*(?:(?:eh|ralat|koreksi|tapi|ubah|ganti|menjadi|jadi)\s*[:,]?\s*){1,3}(?:` + countQuote + `)\b`)
+)
+
+func insideWord(s string, start, end int) bool {
+	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || r == '_' }
+	before, _ := utf8.DecodeLastRuneInString(s[:start])
+	first, _ := utf8.DecodeRuneInString(s[start:end])
+	last, _ := utf8.DecodeLastRuneInString(s[start:end])
+	after, _ := utf8.DecodeRuneInString(s[end:])
+	return isWord(before) && isWord(first) || isWord(last) && isWord(after)
+}
+
+// A quoted fragment must describe a whole count. Check its surroundings too:
+// "dua" in "dua puluh", "2" in "12", a range, negation or a later correction
+// cannot authorize an order quantity. start/end are byte offsets in the source.
+func exactCountSpan(source string, start, end int) bool {
+	if start < 0 || end <= start || end > len(source) || insideWord(source, start, end) {
+		return false
+	}
+	prefix := source[max(0, start-120):start]
+	suffix := source[end:min(len(source), end+120)]
+	return !countBadPrefix.MatchString(prefix) && !countBadSuffix.MatchString(suffix) && !countReplacement.MatchString(suffix)
+}
+
+func customerQuote(source, quote string, number bool) bool {
+	if quote == "" {
+		return false
+	}
+	for pos := 0; pos < len(source); {
+		index := strings.Index(source[pos:], quote)
+		if index < 0 {
+			return false
+		}
+		start := pos + index
+		end := start + len(quote)
+		if number {
+			if exactCountSpan(source, start, end) {
+				return true
+			}
+		} else if !insideWord(source, start, end) {
+			return true
+		}
+		pos = end
+	}
+	return false
 }

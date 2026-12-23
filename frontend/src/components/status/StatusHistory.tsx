@@ -1,8 +1,8 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
+import WorkspaceIllustration from "../common/WorkspaceIllustration";
 import { useState } from 'react';
 import { Alert, Box, Button, Chip, CircularProgress, Collapse, MenuItem, Paper, Skeleton, Stack, TextField, Typography } from '@mui/material';
-import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined';
 import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined';
@@ -13,10 +13,10 @@ import WhatsAppText from '../inbox/WhatsAppText';
 import { formatStatusDate } from './statusForm';
 
 type Props = { now: number; items: ScheduledStatus[]; loading: boolean; fetching: boolean; failed: boolean; connected: boolean; cancelling: boolean; onRefresh: () => void; onCancel: (item: ScheduledStatus) => void };
-const labels: Record<string, string> = { scheduled: 'Terjadwal', running: 'Sedang dikirim', done: 'Diterima WhatsApp', failed: 'Gagal', cancelled: 'Dibatalkan', interrupted: 'Perlu diperiksa' };
-const colors = { scheduled: 'warning', running: 'info', done: 'success', failed: 'error', cancelled: 'default', interrupted: 'warning' } as const;
-const filters = [{ value: 'all', label: 'Semua status' }, { value: 'queue', label: 'Antrean' }, { value: 'done', label: 'Diterima WhatsApp' }, { value: 'attention', label: 'Perlu perhatian' }, { value: 'cancelled', label: 'Dibatalkan' }];
-function matches(status: string, filter: string) { return filter === 'all' || (filter === 'queue' ? ['scheduled', 'running'].includes(status) : filter === 'attention' ? ['failed', 'interrupted'].includes(status) : status === filter); }
+const labels: Record<string, string> = { expired: 'Kedaluwarsa', scheduled: 'Terjadwal', running: 'Sedang dikirim', done: 'Terposting', failed: 'Gagal', cancelled: 'Dibatalkan', interrupted: 'Perlu diperiksa' };
+const colors = { expired: 'warning', scheduled: 'warning', running: 'info', done: 'success', failed: 'error', cancelled: 'default', interrupted: 'warning' } as const;
+const filters = [{ value: 'all', label: 'Semua status' }, { value: 'queue', label: 'Antrean' }, { value: 'done', label: 'Terposting' }, { value: 'attention', label: 'Perlu perhatian' }, { value: 'expired', label: 'Kedaluwarsa' }, { value: 'cancelled', label: 'Dibatalkan' }];
+function matches(status: string, filter: string) { return filter === 'all' || (filter === 'queue' ? ['scheduled', 'running'].includes(status) : filter === 'attention' ? ['failed', 'interrupted', 'expired'].includes(status) : status === filter); }
 
 function HistoryRow({ item, now, connected, cancelling, onCancel }: { item: ScheduledStatus } & Pick<Props, 'now' | 'connected' | 'cancelling' | 'onCancel'>) {
   const [expanded, setExpanded] = useState(false);
@@ -33,9 +33,15 @@ function HistoryRow({ item, now, connected, cancelling, onCancel }: { item: Sche
           <WhatsAppText text={item.text || `${media} tanpa caption`} />
         </Box>
         {longText && <Button size="small" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} sx={{ px: 0, mt: .5 }}>{expanded ? 'Ringkas isi' : 'Lihat isi lengkap'}</Button>}
-        <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'text.secondary' }}>{item.status === 'done' ? `Diterima WhatsApp ${formatStatusDate(item.updated_at || item.run_at)}` : `Jadwal ${formatStatusDate(item.run_at)}`}</Typography>
-        <Collapse in={['failed', 'interrupted'].includes(item.status)}><Alert severity={item.status === 'interrupted' ? 'warning' : 'error'} sx={{ mt: 1.5 }}>{item.error || (item.status === 'interrupted' ? 'Periksa Status di WhatsApp sebelum membuat kiriman ulang.' : 'Pengiriman belum berhasil.')}</Alert></Collapse>
-        {due && !connected && <Typography variant="caption" sx={{ display: 'block', mt: .5, color: 'warning.dark' }}>Jadwal tetap tersimpan dan dilanjutkan setelah WhatsApp tersambung.</Typography>}
+        <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'text.secondary' }}>{item.status === 'done' ? `Terposting ${formatStatusDate(item.updated_at || item.run_at)}` : `Jadwal ${formatStatusDate(item.run_at)}`}</Typography>
+        <Collapse mountOnEnter unmountOnExit in={['failed', 'interrupted'].includes(item.status)}><Alert severity={item.status === 'interrupted' ? 'warning' : 'error'} sx={{ mt: 1.5 }}>{item.error || (item.status === 'interrupted' ? 'Periksa Status di WhatsApp sebelum membuat kiriman ulang.' : 'Pengiriman belum berhasil.')}</Alert></Collapse>
+        {item.status === 'scheduled' && item.start_by &&
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .5 }}>
+            {due && !connected ? 'Menunggu WhatsApp hingga ' : 'Kirim sebelum '}{formatStatusDate(item.start_by)}
+          </Typography>}
+        {item.status === 'expired' && <Typography variant="body2" color="text.secondary" sx={{ mt: .75 }}>
+          {item.error || 'Batas waktu terlewat. Status tidak dikirim.'}
+        </Typography>}
       </Box>
       {item.status === 'scheduled' && <Button size="small" variant="outlined" color="inherit" aria-label={`Batalkan status ${item.id}`} disabled={cancelling} onClick={() => onCancel(item)} startIcon={cancelling ? <CircularProgress size={14} /> : <CloseIcon fontSize="small" />} sx={{ flexShrink: 0, minWidth: 0, px: { xs: 1, sm: 1.5 } }}>Batalkan</Button>}
     </Stack>
@@ -58,6 +64,6 @@ export default function StatusHistory(props: Props) {
     {props.failed ? <Alert severity="error" sx={{ mx: 2, mb: 2 }}>Riwayat belum dapat dimuat. Tekan Perbarui riwayat untuk mencoba lagi.</Alert>
       : props.loading ? <Stack spacing={1} sx={{ p: 3 }}><Skeleton height={64} /><Skeleton height={64} /></Stack>
       : visible.length ? visible.map(item => <HistoryRow key={item.id} item={item} {...props} />)
-      : <Stack sx={{ py: 5, px: 3, alignItems: 'center', textAlign: 'center', gap: 1, borderTop: '1px solid', borderColor: 'divider' }}><ScheduleOutlinedIcon sx={{ color: 'text.disabled', fontSize: 32 }} /><Typography sx={{ fontWeight: 600 }}>{props.items.length ? 'Belum ada status pada filter ini' : 'Belum ada status'}</Typography><Typography variant="body2" color="text.secondary">{props.items.length ? 'Pilih filter lain untuk melihat status Anda.' : 'Status yang dibuat akan tampil di sini bersama jadwal dan hasil pengirimannya.'}</Typography></Stack>}
+      : <Stack sx={{ py: 5, px: 3, alignItems: 'center', textAlign: 'center', gap: 1, borderTop: '1px solid', borderColor: 'divider' }}><WorkspaceIllustration kind={props.items.length ? 'search' : 'knowledge'} size={168} /><Typography sx={{ fontWeight: 600 }}>{props.items.length ? 'Belum ada status pada filter ini' : 'Belum ada status'}</Typography><Typography variant="body2" color="text.secondary">{props.items.length ? 'Pilih filter lain untuk melihat status Anda.' : 'Status yang dibuat akan tampil di sini bersama jadwal dan hasil pengirimannya.'}</Typography></Stack>}
   </Paper>;
 }

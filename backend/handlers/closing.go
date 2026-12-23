@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -317,7 +317,7 @@ func previewClosing(agentID uint, agent models.Agent, history []models.ChatHisto
 // buildExtractorPrompt membuat prompt untuk AI extractor.
 func buildExtractorPrompt(agentID uint, sender string, agent models.Agent, form models.ClosingForm) string {
 	var chats []models.ChatHistory
-	database.DB.Where("agent_id = ? AND sender = ?", agentID, sender).
+	database.DB.Where("agent_id = ? AND sender = ? AND COALESCE(revoked,false) = false", agentID, sender).
 		Order("created_at desc").Limit(30).Find(&chats)
 
 	var sb strings.Builder
@@ -326,7 +326,7 @@ func buildExtractorPrompt(agentID uint, sender string, agent models.Agent, form 
 	sb.WriteString("\n\nNomor WhatsApp pelanggan (pengirim chat ini): " + sender + " — pakai untuk field bertipe phone bila pelanggan tidak menyebut nomor lain.\n")
 	sb.WriteString("\nRingkasan percakapan sebelumnya:\n")
 	var mem models.ConversationMemory
-	if database.DB.Where("agent_id = ? AND sender = ?", agentID, sender).First(&mem).Error == nil && mem.Summary != "" {
+	if database.DB.Where("agent_id = ? AND sender = ?", agentID, sender).First(&mem).Error == nil && services.MemoryIsCurrent(mem) {
 		sb.WriteString(mem.Summary)
 	}
 	sb.WriteString("\n\nPercakapan (urut lama->baru):\n")

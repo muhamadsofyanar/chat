@@ -1,10 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import { Alert, Box, Button, Collapse, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import type { ResponseMode } from './responseStyles';
+import { ASSISTANT_INSTRUCTION_LIMIT, instructionLimitError, type ResponseMode } from './responseStyles';
 
 type Props = {
   name: string; tone: string; responseLength: ResponseMode; prompt: string;
@@ -20,7 +20,9 @@ export default function AssistantPersonaPanel(p: Props) {
   const [previousPrompt, setPreviousPrompt] = useState<string | null>(null);
   const disabled = p.loading || p.saving;
   const standard = !!p.defaultPrompt && p.prompt === p.defaultPrompt;
-  const expanded = editing || !!p.promptError;
+  const lengthError = instructionLimitError(p.prompt);
+  const promptError = lengthError || p.promptError;
+  const expanded = editing || !!promptError;
   const generate = () => {
     if (!p.defaultPrompt) return;
     setPreviousPrompt(p.prompt);
@@ -67,8 +69,13 @@ export default function AssistantPersonaPanel(p: Props) {
               Instruksi otomatis siap. Simpan profil untuk menerapkannya.
             </Alert>}
             <TextField id="assistant-instructions" multiline minRows={6} maxRows={14} fullWidth size="small" label="Instruksi asisten" value={p.prompt} disabled={disabled}
-              onChange={e => p.onPrompt(e.target.value)} error={!!p.promptError}
-              helperText={p.promptError || 'Nama mengikuti kolom Nama asisten. Informasi bisnis, harga, dan kebijakan diisi pada Pengetahuan atau Produk.'}
+              onChange={e => p.onPrompt(e.target.value)} error={!!promptError}
+              helperText={<>
+                {promptError || 'Gunakan instruksi untuk sapaan dan cara melayani. Simpan harga, fitur, dan kebijakan di Pengetahuan atau Produk.'}
+                <Box component="span" sx={{ display: 'block', textAlign: 'right', mt: .5 }}>
+                  {Array.from(p.prompt).length.toLocaleString('id-ID')} / {ASSISTANT_INSTRUCTION_LIMIT.toLocaleString('id-ID')} karakter
+                </Box>
+              </>}
               sx={{ '& textarea': { lineHeight: 1.65 } }} />
           </Box>
         </Collapse>
@@ -77,7 +84,7 @@ export default function AssistantPersonaPanel(p: Props) {
         <Typography variant="body2" role="status" color={p.dirty ? 'warning.main' : 'text.secondary'}>
           {p.loading ? 'Memuat profil…' : p.dirty ? 'Belum disimpan' : 'Tersimpan'}
         </Typography>
-        <Button variant="contained" onClick={p.onSave} disabled={disabled || !p.dirty}>{p.saving ? 'Menyimpan…' : 'Simpan profil'}</Button>
+        <Button variant="contained" onClick={p.onSave} disabled={disabled || !p.dirty || !!lengthError}>{p.saving ? 'Menyimpan…' : 'Simpan profil'}</Button>
       </Stack>
     </Stack>
   </Paper>;

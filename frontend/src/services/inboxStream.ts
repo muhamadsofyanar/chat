@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import type { InboxRealtimeEvent } from '../types';
 
@@ -25,17 +25,29 @@ function dispatch(event: InboxRealtimeEvent) {
   if (event.agent_id) {
     for (const listener of listeners.get(event.agent_id) || []) listener.event(event);
   } else {
-    for (const [id, group] of listeners) for (const listener of group) listener.event({ ...event, agent_id: id });
+    for (const [id, group] of listeners) {
+      const payload = { ...event, agent_id: id, typing: event.typing?.filter(entry => entry.agent_id === id) };
+      for (const listener of group) listener.event(payload);
+    }
   }
 }
 
-function scheduleRestart() {
+function resumeStream() {
+  if (listeners.size && !inboxStreamHealthy()) scheduleRestart();
+}
+
+function pauseStream() {
   clearTimeout(restartTimer);
   controller?.abort();
   setHealthy(false);
+}
+
+function scheduleRestart() {
+  pauseStream();
   // React mounts all account subscriptions in the same turn. Coalesce them.
   restartTimer = setTimeout(() => {
     if (!listeners.size) { lastRevision = 0; return; }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     controller = new AbortController();
     void consume(controller);
   }, 80);
@@ -79,7 +91,7 @@ async function consume(owner: AbortController) {
       try {
         while (!attempt.signal.aborted) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || attempt.signal.aborted || owner.signal.aborted || controller !== owner) break;
           lastPacketAt = Date.now();
           buffer += decoder.decode(value, { stream: true });
           buffer = buffer.replace(/\r\n/g, '\n');
@@ -99,7 +111,7 @@ async function consume(owner: AbortController) {
               setHealthy(true);
               // Reconnect may follow a server restart or an exhausted replay
               // buffer. Refresh active data without sounding old notifications.
-              dispatch({ agent_id: 0, sender: '', kind: 'reset', revision });
+              dispatch({ agent_id: 0, sender: '', kind: 'reset', revision, ...(event.typing && { typing: event.typing }) });
               continue;
             }
             if (revision > 0 && revision <= lastRevision) continue;
@@ -123,6 +135,11 @@ async function consume(owner: AbortController) {
 }
 
 export function subscribeInboxEvents(agentID: number, event: Listener['event'], health: Listener['health']) {
+  if (!listeners.size && typeof window !== 'undefined') {
+    window.addEventListener('online', resumeStream);
+    window.addEventListener('offline', pauseStream);
+    window.addEventListener('pageshow', resumeStream);
+  }
   let group = listeners.get(agentID);
   const isNew = !group;
   if (!group) { group = new Set(); listeners.set(agentID, group); }
@@ -135,5 +152,10 @@ export function subscribeInboxEvents(agentID: number, event: Listener['event'], 
     active = false;
     group.delete(listener);
     if (!group.size) { listeners.delete(agentID); scheduleRestart(); }
+    if (!listeners.size && typeof window !== 'undefined') {
+      window.removeEventListener('online', resumeStream);
+      window.removeEventListener('offline', pauseStream);
+      window.removeEventListener('pageshow', resumeStream);
+    }
   };
 }

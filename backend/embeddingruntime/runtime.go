@@ -1,10 +1,11 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 // Package embeddingruntime manages the local model independently of WhatsApp.
 package embeddingruntime
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -39,7 +40,7 @@ type Info struct {
 var status = struct {
 	sync.RWMutex
 	info Info
-}{info: Info{Model: Model, State: "starting", Message: "Menyiapkan pencarian pengetahuan lokal.", Dimensions: 768, Local: true}}
+}{info: Info{Model: Model, State: "idle", Message: standbyMessage, Dimensions: 768, Local: true}}
 
 func Status() Info { status.RLock(); defer status.RUnlock(); return status.info }
 func setState(state, message string) {
@@ -59,11 +60,7 @@ func Run(ctx context.Context, ready func(baseURL, token string), stopped func())
 			setState("stopped", "Pencarian lokal berhenti.")
 			return
 		}
-		message := "Pencarian lokal belum siap. Sistem mencoba lagi otomatis; periksa koneksi internet dan ruang penyimpanan."
-		if err != nil && strings.Contains(err.Error(), "unsupported platform") {
-			message = "Embedding lokal memerlukan Windows x64, macOS, atau Linux glibc x64/ARM64."
-		}
-		setState("error", message)
+		setState("error", workerErrorMessage(err, "Sistem akan mencoba lagi otomatis."))
 		timer := time.NewTimer(30 * time.Second)
 		select {
 		case <-ctx.Done():
@@ -72,6 +69,13 @@ func Run(ctx context.Context, ready func(baseURL, token string), stopped func())
 		case <-timer.C:
 		}
 	}
+}
+
+func workerErrorMessage(err error, retry string) string {
+	if err != nil && strings.Contains(err.Error(), "unsupported platform") {
+		return "Embedding lokal memerlukan Windows x64, macOS, atau Linux glibc x64/ARM64."
+	}
+	return "Pencarian lokal belum siap. Periksa koneksi internet dan ruang penyimpanan. " + retry
 }
 
 func runOnce(ctx context.Context, ready func(string, string)) error {
@@ -96,12 +100,16 @@ func runOnce(ctx context.Context, ready func(string, string)) error {
 	if err != nil {
 		return err
 	}
+	script, err := provisionWorker(directory)
+	if err != nil {
+		return err
+	}
 	secret := make([]byte, 32)
 	if _, err = rand.Read(secret); err != nil {
 		return err
 	}
 	token := hex.EncodeToString(secret)
-	cmd := processutil.CommandContext(ctx, node, filepath.Join(directory, "worker.mjs"))
+	cmd := processutil.CommandContext(ctx, node, script)
 	cmd.Dir = directory
 	cmd.Env = append(runtimeEnv(node), "CHATLOOP_EMBEDDING_TOKEN="+token, "CHATLOOP_EMBEDDING_CACHE="+filepath.Join(root, "models"))
 	cmd.Stderr = io.Discard
@@ -113,13 +121,17 @@ func runOnce(ctx context.Context, ready func(string, string)) error {
 	if err != nil {
 		return err
 	}
-	defer stdin.Close()
 	if err = cmd.Start(); err != nil {
+		_ = stdin.Close()
 		return err
 	}
-	defer cmd.Process.Kill()
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done := make(chan struct{})
+	var waitErr error
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		<-done
+	}()
 	ports := make(chan int, 1)
 	go func() {
 		scanner := bufio.NewScanner(stdout)
@@ -141,21 +153,23 @@ func runOnce(ctx context.Context, ready func(string, string)) error {
 				}
 			}
 		}
+		waitErr = cmd.Wait()
+		close(done)
 	}()
 	select {
 	case <-setupCtx.Done():
 		return setupCtx.Err()
-	case err = <-done:
-		return fmt.Errorf("embedding worker ended: %v", err)
+	case <-done:
+		return fmt.Errorf("embedding worker ended: %v", waitErr)
 	case port := <-ports:
-		ready(fmt.Sprintf("http://127.0.0.1:%d/v1", port), token)
 		setState("ready", "EmbeddingGemma 2 aktif di mesin ini, tanpa API key embedding.")
+		ready(fmt.Sprintf("http://127.0.0.1:%d/v1", port), token)
 	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case err = <-done:
-		return fmt.Errorf("embedding worker ended: %v", err)
+	case <-done:
+		return fmt.Errorf("embedding worker ended: %v", waitErr)
 	}
 }
 
@@ -170,23 +184,80 @@ func runtimeEnv(node string) []string {
 	return env
 }
 
+// Version the small JS entry point separately. Changing CPU limits or other
+// worker logic must not reinstall hundreds of megabytes of native libraries.
+func provisionWorker(directory string) (string, error) {
+	source, err := assets.ReadFile("assets/worker.mjs")
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(source)
+	path := filepath.Join(directory, fmt.Sprintf("worker-%x.mjs", digest[:8]))
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, source) {
+		return path, nil
+	}
+	file, err := os.CreateTemp(directory, ".worker-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(source)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return "", writeErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return path, os.Rename(file.Name(), path)
+}
+
 func provisionDependencies(ctx context.Context, root, node, npm string) (string, error) {
 	lock, err := assets.ReadFile("assets/package-lock.json")
 	if err != nil {
 		return "", err
 	}
-	worker, _ := assets.ReadFile("assets/worker.mjs")
-	digest := sha256.Sum256(append(lock, worker...))
+	digest := sha256.Sum256(lock)
 	destination := filepath.Join(root, fmt.Sprintf("runtime-%x", digest[:8]))
 	if _, err := os.Stat(filepath.Join(destination, ".ready")); err == nil {
 		return destination, nil
+	}
+	// Older runtime directories were keyed by both the lockfile and worker.
+	// Reuse an intact install with identical pinned dependencies in place.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "runtime-") {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		if _, err := os.Stat(filepath.Join(dir, ".ready")); err != nil {
+			continue
+		}
+		previous, err := os.ReadFile(filepath.Join(dir, "package-lock.json"))
+		if err != nil || !bytes.Equal(previous, lock) {
+			continue
+		}
+		worker, err := os.ReadFile(filepath.Join(dir, "worker.mjs"))
+		if err != nil {
+			continue
+		}
+		legacy := sha256.Sum256(append(previous, worker...))
+		if entry.Name() != fmt.Sprintf("runtime-%x", legacy[:8]) {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(dir, "node_modules", "@huggingface", "transformers")); err == nil && info.IsDir() {
+			return dir, nil
+		}
 	}
 	stage, err := os.MkdirTemp(root, ".install-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(stage)
-	for _, name := range []string{"package.json", "package-lock.json", "worker.mjs"} {
+	for _, name := range []string{"package.json", "package-lock.json"} {
 		data, err := assets.ReadFile("assets/" + name)
 		if err != nil {
 			return "", err

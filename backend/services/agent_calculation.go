@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -40,7 +40,7 @@ var rupiahGroupingPattern = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{3})+$`)
 const countWord = `(?:satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|belas|puluh|ratus|seratus|ribu|seribu)`
 const countQuote = `(?:[0-9]{1,3}|` + countWord + `(?:\s+` + countWord + `){0,7})`
 
-var orderQuantityPattern = regexp.MustCompile(`(?i)\b(` + countQuote + `)\s*(?:pcs|buah|unit|item|paket|lembar|biji)\b|\b(?:jumlah|qty|beli|pesan|ambil|order|jadi|menjadi)\s*[:=]?\s*(` + countQuote + `)\b|\b(` + countQuote + `)\s+yang\b`)
+var orderQuantityPattern = regexp.MustCompile(`(?i)\b(` + countQuote + `)\s*(?:pcs|buah|unit|item|paket|lembar|biji)\b|\b(?:jumlah|qty|beli|pesan|ambil|order|jadi|menjadi)\s*[:=]?\s*(` + countQuote + `)\b|\b(` + countQuote + `)\s+yang\b|\b(?:kalau|kalo|jika|buat|untuk)\s+(` + countQuote + `)\s+(?:(?:jadi|total(?:nya)?|subtotal(?:nya)?|habis(?:nya)?|harganya)\s+)?(?:berapa|brp)\b`)
 
 func hasRupiahPrice(source string, price int64) bool {
 	for _, match := range rupiahAmountPattern.FindAllStringSubmatch(source, -1) {
@@ -93,10 +93,17 @@ func (s *agentTurnState) hasCustomerPriceQuantity(quantity int64, productID uint
 				continue
 			}
 			pattern := regexp.MustCompile(`(?i)\b(` + countQuote + `)\s+(?:(?:pcs|buah|unit|item|paket|lembar|biji)\s+)?` + regexp.QuoteMeta(name) + `\b|\b` + regexp.QuoteMeta(name) + `\s*(?::|=|sebanyak|jumlah)?\s*(` + countQuote + `)\b`)
-			for _, match := range pattern.FindAllStringSubmatch(text, -1) {
-				for _, value := range match[1:] {
-					if n, valid := ParseCustomerCount(value); valid {
-						namedQuantity = true
+			for _, match := range pattern.FindAllStringSubmatchIndex(text, -1) {
+				for group := 2; group < len(match); group += 2 {
+					start, end := match[group], match[group+1]
+					if start < 0 {
+						continue
+					}
+					namedQuantity = true
+					if !exactCountSpan(text, start, end) {
+						continue
+					}
+					if n, valid := ParseCustomerCount(text[start:end]); valid {
 						namedCounts[int64(n)] = true
 						if productID == 0 || id == productID {
 							matchedProduct = int64(n) == quantity
@@ -116,15 +123,23 @@ func (s *agentTurnState) hasCustomerPriceQuantity(quantity int64, productID uint
 		if count, found := customerServiceQuantity(text, priceEvidence); found {
 			return count == quantity
 		}
-		if matches := orderQuantityPattern.FindAllStringSubmatch(text, -1); len(matches) > 0 {
+		if matches := orderQuantityPattern.FindAllStringSubmatchIndex(text, -1); len(matches) > 0 {
+			var count int
 			for _, match := range matches {
-				for _, value := range match[1:] {
-					if n, valid := ParseCustomerCount(value); valid && int64(n) == quantity {
-						return true
+				for group := 2; group < len(match); group += 2 {
+					start, end := match[group], match[group+1]
+					if !exactCountSpan(text, start, end) {
+						continue
+					}
+					if n, valid := ParseCustomerCount(text[start:end]); valid {
+						if count != 0 && n != count && !serviceCountCorrection.MatchString(text) {
+							return false
+						}
+						count = n
 					}
 				}
 			}
-			return false // A more recent quantity replaces an earlier one.
+			return count > 0 && int64(count) == quantity
 		}
 	}
 	return false

@@ -1,66 +1,92 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useRef, useState } from 'react';
-import { Button, CircularProgress } from '@mui/material';
+import { Box, IconButton, CircularProgress, ListItemIcon, ListItemText, MenuItem } from '@mui/material';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import type { ChatMsg } from '../../types';
+import { useInboxPalette } from './palette';
 import { swalToast } from '../../services/swal';
+import { fetchMedia, fileName, mediaLabel, saveMedia } from './mediaDownload';
 
-const extensions: Record<string, string> = {
-  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
-  'video/mp4': 'mp4', 'video/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3',
-  'audio/mp4': 'm4a', 'audio/wav': 'wav', 'audio/webm': 'webm',
-};
-
-export default function MediaDownloadButton({ url, message, cachedURL }: { url: string; message: ChatMsg; cachedURL?: string }) {
+export default function MediaDownloadButton({ url, message, cachedURL, closeMenu, onPreview, children }: {
+  url: string;
+  message: ChatMsg;
+  cachedURL?: string;
+  closeMenu?: () => void;
+  onPreview?: () => void;
+  children?: React.ReactNode;
+}) {
+  const WA = useInboxPalette();
   const [busy, setBusy] = useState(false);
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
-  const label = message.media_type === 'image' ? 'gambar' : message.media_type === 'sticker' ? 'stiker' : message.media_type;
+  const previewTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    window.clearTimeout(previewTimer.current);
+    active.current?.abort();
+  }, []);
+  const label = mediaLabel(message);
 
   const download = async () => {
+    window.clearTimeout(previewTimer.current);
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy(true);
-    let createdURL = '';
     try {
-      let href = cachedURL;
-      let mime = message.mimetype;
-      if (!href) {
-        const response = await fetch(`${url}&download=1`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]) });
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({})) as { error?: string };
-          throw new Error(payload.error || 'Media belum bisa diunduh. Silakan coba lagi.');
-        }
-        const blob = await response.blob();
-        mime = blob.type || mime;
-        createdURL = URL.createObjectURL(blob);
-        href = createdURL;
-      }
-      if (controller.signal.aborted) return;
-      const originalName = message.file_name?.replace(/\\/g, '/').split('/').pop();
-      const extension = extensions[(mime || '').split(';')[0]] || (message.media_type === 'video' ? 'mp4' : message.media_type === 'audio' ? 'ogg' : 'jpg');
-      const link = document.createElement('a');
-      link.href = href;
-      link.download = originalName || `WhatsApp-${label}-${message.id}.${extension}`;
-      document.body.append(link);
-      link.click();
-      link.remove();
+      const source = cachedURL?.startsWith('blob:') ? cachedURL : await fetchMedia(url, controller.signal);
+      controller.signal.throwIfAborted();
+      saveMedia(source, fileName(message, typeof source === 'string' ? message.mimetype : source.type));
+      closeMenu?.();
     } catch (error) {
       if (!controller.signal.aborted) void swalToast(error instanceof Error && error.name === 'TimeoutError'
         ? 'Pengunduhan terlalu lama. Silakan coba lagi.'
         : error instanceof Error ? error.message : 'Media belum bisa diunduh.', 'error');
     } finally {
-      if (createdURL) window.setTimeout(() => URL.revokeObjectURL(createdURL), 30_000);
       if (!controller.signal.aborted) setBusy(false);
       active.current = null;
     }
   };
 
-  return <Button size="small" disabled={busy} onClick={event => { event.stopPropagation(); void download(); }}
-    aria-label={`Unduh ${label}`} startIcon={busy ? <CircularProgress size={14} /> : <FileDownloadOutlinedIcon sx={{ fontSize: 17 }} />}
-    sx={{ alignSelf: 'flex-start', minHeight: 32, fontSize: 12, px: 1 }}>
-    {busy ? 'Mengunduh…' : `Unduh ${label}`}
-  </Button>;
+  if (closeMenu) return <MenuItem data-media-download aria-busy={busy} disabled={busy} onClick={() => void download()}>
+    <ListItemIcon>{busy ? <CircularProgress size={16} /> : <FileDownloadOutlinedIcon fontSize="small" />}</ListItemIcon>
+    <ListItemText>{busy ? 'Mengunduh…' : 'Unduh audio'}</ListItemText>
+  </MenuItem>;
+
+  const icon = <IconButton data-media-download size="small" aria-busy={busy} disabled={busy} onClick={event => {
+    event.stopPropagation();
+    if (event.detail <= 1) void download();
+  }}
+    aria-label={`Unduh ${label}`} title={busy ? 'Mengunduh…' : `Unduh ${label}`}
+    sx={{ flexShrink: 0, minWidth: '34px !important', minHeight: '34px !important', width: 34, height: 34,
+      color: WA.text, bgcolor: WA.panel, opacity: .9, borderRadius: '50% !important',
+      boxShadow: '0 1px 4px #0002', '&:hover': { opacity: 1, bgcolor: WA.listHover } }}>
+    {busy ? <CircularProgress size={16} /> : <FileDownloadOutlinedIcon fontSize="small" />}
+  </IconButton>;
+  if (!children) return icon;
+
+  const title = onPreview ? 'Klik untuk melihat, klik dua kali untuk mengunduh' : 'Unduh dokumen';
+  return <>
+    <Box component="button" data-document-download type="button" disabled={busy} aria-busy={busy} title={title}
+      aria-label={`${onPreview ? 'Buka' : 'Unduh'} ${message.file_name || 'Dokumen'}`}
+      onClick={event => {
+        event.stopPropagation();
+        if (!onPreview) {
+          if (event.detail <= 1) void download();
+        } else if (!event.detail) {
+          onPreview();
+        } else if (event.detail === 1) {
+          // Let a PDF double-click download before the viewer covers the card.
+          window.clearTimeout(previewTimer.current);
+          previewTimer.current = window.setTimeout(onPreview, 300);
+        } else if (event.detail === 2) {
+          void download();
+        }
+      }}>
+      {children}
+      {!onPreview && (busy
+        ? <CircularProgress size={18} aria-label="Mengunduh dokumen" sx={{ color: WA.meta }} />
+        : <FileDownloadOutlinedIcon fontSize="small" sx={{ color: WA.meta }} />)}
+    </Box>
+    {onPreview && icon}
+  </>;
 }

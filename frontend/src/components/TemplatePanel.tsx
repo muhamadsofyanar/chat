@@ -1,9 +1,8 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
-import { Alert, Box, Button, Chip, CircularProgress, IconButton, Menu, MenuItem, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, CircularProgress, IconButton, Menu, MenuItem, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery, useTheme } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
-import TemplateIcon from '@mui/icons-material/TextSnippetOutlined';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
 import VisibilityIcon from '@mui/icons-material/VisibilityOutlined';
 import MoreIcon from '@mui/icons-material/MoreVert';
@@ -19,6 +18,7 @@ import TemplateEditor from './templates/TemplateEditor';
 
 export default function TemplatePanel({ agentId }: { agentId: number }) {
   const { data: templates = [], isLoading, isError, refetch } = useTemplates(agentId);
+  const wide = useMediaQuery(useTheme().breakpoints.up('sm'));
   const del = useDeleteTemplate(agentId);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'text' | 'media'>('all');
@@ -46,20 +46,20 @@ export default function TemplatePanel({ agentId }: { agentId: number }) {
       action={<Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing({ template: {} })}>Tambah template</Button>} />
     {isLoading ? <Box sx={{ py: 6, textAlign: 'center' }}><CircularProgress /></Box>
       : isError ? <Alert severity="error" action={<Button color="inherit" onClick={() => void refetch()}>Coba lagi</Button>}>Template belum dapat dimuat.</Alert>
-      : !templates.length ? <EmptyState icon={<TemplateIcon sx={{ fontSize: 36 }} />} title="Belum ada template" description="Buat pesan yang sering Anda kirim." />
+      : !templates.length ? <EmptyState illustration="message" title="Belum ada template" description="Buat pesan yang sering Anda kirim." />
       : <>
-        <PageToolbar search={search} onSearch={setSearch} placeholder="Cari template" count={`${filtered.length} template`}>
+        <PageToolbar search={search} onSearch={setSearch} placeholder="Cari judul atau isi template" count={`${filtered.length} template`}>
           <ToggleButtonGroup size="small" exclusive value={filter} onChange={(_, value) => { if (value) setFilter(value); }} aria-label="Jenis template">
             <ToggleButton value="all">Semua</ToggleButton><ToggleButton value="text">Teks</ToggleButton><ToggleButton value="media">Lampiran</ToggleButton>
           </ToggleButtonGroup>
         </PageToolbar>
-        <Box sx={{ display: { xs: 'none', sm: 'block' } }}><DataTable rows={filtered} rowKey={t => t.id} label="Daftar template pesan" emptyText="Template tidak ditemukan."
+        {wide ? <DataTable rows={filtered} rowKey={t => t.id} label="Daftar template pesan" emptyText="Template tidak ditemukan."
           columns={[{ id: 'message', label: 'Template', render: content },
             { id: 'type', label: 'Jenis', width: 125, render: t => <Chip size="small" variant="outlined" label={!t.file_name ? 'Teks' : ({ image: 'Gambar', video: 'Video', audio: 'Audio' }[t.media_type || ''] || 'Dokumen')} /> },
-            { id: 'actions', label: '', width: 110, align: 'right', render: actions }]} /></Box>
-        <Stack spacing={1} sx={{ display: { xs: 'flex', sm: 'none' } }}>{filtered.map(t => <Box key={t.id} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper' }}>
+            { id: 'actions', label: '', width: 110, align: 'right', render: actions }]} /> :
+        <Stack spacing={1}>{filtered.map(t => <Box key={t.id} sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: '16px', bgcolor: 'background.paper' }}>
           {content(t)}{actions(t)}
-        </Box>)}{!filtered.length && <Typography color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>Template tidak ditemukan.</Typography>}</Stack>
+        </Box>)}{!filtered.length && <Typography color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>Template tidak ditemukan.</Typography>}</Stack>}
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>Ketik / di Inbox untuk memilih template.</Typography>
       </>}
     <Menu anchorEl={menu?.anchor} open={!!menu} onClose={() => setMenu(null)}>

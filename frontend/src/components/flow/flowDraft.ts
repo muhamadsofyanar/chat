@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import type { Flow, FlowNode, FlowOption } from '../../types';
 
@@ -50,9 +50,9 @@ export function flowUsesButtons(mode: FlowDraft['displayMode'], node: FlowNode) 
 
 export function flowDisplayHint(mode: FlowDraft['displayMode'], node: FlowNode) {
   if (mode === 'text') return 'Pelanggan membalas kode atau nama pilihan.';
-  if (node.options.length > 3) return 'Menu ini dikirim sebagai teks karena memiliki lebih dari 3 pilihan.';
-  if (node.options.some(option => length(option.label?.trim() || '') > 24)) return 'Menu ini dikirim sebagai teks karena ada nama pilihan lebih dari 24 karakter.';
-  return 'Pelanggan mengetuk tombol. Maksimal 3 pilihan, masing-masing 24 karakter termasuk emoji. Pilihan yang lebih banyak atau panjang menjadi teks bernomor.';
+  if (node.options.length > 3) return 'Menu dengan lebih dari 3 pilihan tampil sebagai teks bernomor.';
+  if (node.options.some(option => length(option.label?.trim() || '') > 24)) return 'Nama melebihi 24 karakter. Menu tampil sebagai teks bernomor.';
+  return 'Pelanggan mengetuk tombol. Maksimal 3 pilihan, masing-masing 24 karakter.';
 }
 
 function checkedNodes(value: unknown): Record<string, FlowNode> {
@@ -152,7 +152,7 @@ export function flowMenuEntries(draft: FlowDraft) {
 export function flowIssues(draft: FlowDraft): FlowIssue[] {
   const issues: FlowIssue[] = [];
   if (!draft.trigger.trim() || length(draft.trigger) > 64 || reserved.has(normalize(draft.trigger))) issues.push({ field: 'trigger', message: 'Isi pemicu maksimal 64 karakter. Jangan gunakan perintah kembali atau keluar.' });
-  if (![draft.delayMin, draft.delayMax].every(n => Number.isInteger(n) && n >= 0 && n <= 30) || draft.delayMin > draft.delayMax) issues.push({ field: 'delay', message: 'Jeda harus 0–30 detik; minimum tidak boleh melebihi maksimum.' });
+  if (![draft.delayMin, draft.delayMax].every(n => Number.isInteger(n) && n >= 0 && n <= 30) || draft.delayMin > draft.delayMax) issues.push({ field: 'delay', message: 'Pilih jeda antara 0 dan 30 detik.' });
   if (Object.keys(draft.nodes).length > 30) issues.push({ message: 'Maksimal 30 menu dalam satu alur.' });
   const parents = new Map<string, number>();
   for (const [nodeId, node] of Object.entries(draft.nodes)) {
@@ -164,7 +164,10 @@ export function flowIssues(draft: FlowDraft): FlowIssue[] {
     const keys = new Set<string>(), labels = new Set<string>();
     node.options.forEach((option, index) => {
       const key = normalize(option.key), label = normalize(option.label || '');
-      if (!key || keys.has(key) || reserved.has(key) || length(option.key) > 32) add('Gunakan kode yang berbeda, maksimal 32 karakter. Kode 0 dan perintah kembali/keluar sudah digunakan.', 'key', index);
+      if (!key) add('Isi kode pilihan.', 'key', index);
+      else if (reserved.has(key)) add('Kode ini dipakai untuk navigasi. Gunakan kode lain.', 'key', index);
+      else if (keys.has(key)) add('Kode sudah dipakai pilihan lain.', 'key', index);
+      else if (length(option.key) > 32) add('Kode maksimal 32 karakter.', 'key', index);
       if (!flowOptionLabelParts(option.label).name.trim() || labels.has(label) || length(option.label || '') > (draft.displayMode === 'buttons' ? 24 : 120)) add(`Isi nama pilihan yang berbeda, maksimal ${draft.displayMode === 'buttons' ? 24 : 120} karakter termasuk emoji.`, 'label', index);
       keys.add(key); labels.add(label);
       if (option.action === 'goto') {

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -7,16 +7,22 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
 
 	"wa-assistant/backend/database"
+	"wa-assistant/backend/gateway"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // OTP lewat REST API: generate + kirim + verifikasi. Auth API key per-nomor.
@@ -25,22 +31,15 @@ const otpRequestCooldown = 60 * time.Second // jeda minimal antar-permintaan OTP
 const otpMaxAttempts = 5                    // batas percobaan verifikasi salah sebelum kode dibuang
 
 // generateOTPCode membuat kode numerik acak (crypto/rand) sepanjang n digit.
-func generateOTPCode(n int) string {
-	const digits = "0123456789"
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		// Fallback yang sangat jarang terpakai; tetap numerik dari nanodetik.
-		s := strconv.FormatInt(time.Now().UnixNano(), 10)
-		for len(s) < n {
-			s += "0"
-		}
-		return s[:n]
+func generateOTPCode(n int) (string, error) {
+	value, err := rand.Int(rand.Reader, big.NewInt(int64(math.Pow10(n))))
+	if err != nil {
+		return "", err
 	}
-	for i := range b {
-		b[i] = digits[int(b[i])%10]
-	}
-	return string(b)
+	return fmt.Sprintf("%0*d", n, value), nil
 }
+
+var errOTPCooldown = errors.New("terlalu cepat meminta OTP")
 
 // hashOTP menghasilkan hash kode yang di-salt dengan agent+nomor (disimpan di DB).
 func hashOTP(agentID uint, number, code string) string {
@@ -51,6 +50,10 @@ func hashOTP(agentID uint, number, code string) string {
 // APIRequestOTP — POST /api/v1/otp/request
 // Body: {"to","length"(4-8,def 6),"minutes"(1-30,def 5),"message"(opsional, pakai {code}/{minutes})}
 func APIRequestOTP(c *gin.Context) {
+	apiRequestOTPUsing(c, services.WA(apiAgent(c).ID))
+}
+
+func apiRequestOTPUsing(c *gin.Context, device apiSendDevice) {
 	agent := apiAgent(c)
 	var req struct {
 		To      string `json:"to"`
@@ -76,33 +79,42 @@ func APIRequestOTP(c *gin.Context) {
 		minutes = 5
 	}
 
-	// Cooldown anti-spam: tolak bila baru saja membuat kode untuk nomor ini.
-	var recent models.OTPCode
-	if database.DB.Where("agent_id = ? AND number = ? AND created_at > ?", agent.ID, to, time.Now().Add(-otpRequestCooldown)).
-		Order("id desc").First(&recent).Error == nil {
-		c.JSON(429, gin.H{"error": "Terlalu cepat. Tunggu sebentar sebelum meminta OTP lagi."})
+	req.To, req.Length, req.Minutes, req.Message = to, length, minutes, strings.TrimSpace(req.Message)
+	request, err := gateway.NewRequest(agent.ID, otpPurpose, strings.TrimSpace(c.GetHeader("Idempotency-Key")), req)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	if !services.WA(agent.ID).IsConnected() {
-		c.JSON(409, gin.H{"error": "Nomor WhatsApp sedang tidak tersambung."})
+	sender := gateway.Sender{DB: database.DB, Account: agentAccount(agent), AgentID: agent.ID, Device: device}
+	ttl := time.Duration(minutes) * time.Minute
+	respond := func(r gateway.Result, err error) {
+		if errors.Is(err, errOTPCooldown) {
+			c.JSON(429, gin.H{"error": "Terlalu cepat. Tunggu sebentar sebelum meminta OTP lagi."})
+			return
+		}
+		if writeGatewayError(c, agent.ID, r, err) {
+			return
+		}
+		remaining := max(0, int(math.Ceil(time.Until(r.CreatedAt.Add(ttl)).Seconds())))
+		c.JSON(200, gin.H{"status": "sent", "to": to, "message_id": r.MessageID, "expires_in": remaining})
+	}
+	if r, found, err := sender.Lookup(request); found || err != nil {
+		respond(r, err)
 		return
 	}
-
-	code := generateOTPCode(length)
-	// Hanya satu kode aktif per nomor: batalkan kode lama yang belum terpakai.
-	database.DB.Model(&models.OTPCode{}).
-		Where("agent_id = ? AND number = ? AND used = ?", agent.ID, to, false).Update("used", true)
-	rec := models.OTPCode{
-		AgentID:   agent.ID,
-		Number:    to,
-		CodeHash:  hashOTP(agent.ID, to, code),
-		ExpiresAt: time.Now().Add(time.Duration(minutes) * time.Minute),
-	}
-	if err := database.DB.Create(&rec).Error; err != nil {
-		c.JSON(500, gin.H{"error": "Gagal membuat OTP"})
+	if !device.IsConnected() {
+		respond(gateway.Result{}, services.ErrWAOffline)
 		return
 	}
-
+	if err := device.CheckOutbound(to, false); err != nil {
+		respond(gateway.Result{}, err)
+		return
+	}
+	code, err := generateOTPCode(length)
+	if err != nil {
+		c.JSON(503, gin.H{"error": "OTP belum bisa dibuat."})
+		return
+	}
 	msg := strings.TrimSpace(req.Message)
 	if msg == "" || !strings.Contains(msg, "{code}") {
 		msg = fmt.Sprintf("Kode verifikasi kamu: %s\n\nBerlaku %d menit. Jangan bagikan kode ini ke siapa pun.", code, minutes)
@@ -110,15 +122,38 @@ func APIRequestOTP(c *gin.Context) {
 		msg = strings.ReplaceAll(msg, "{code}", code)
 		msg = strings.ReplaceAll(msg, "{minutes}", strconv.Itoa(minutes))
 	}
-	if err := services.WA(agent.ID).SendText(to, msg); err != nil {
-		c.JSON(502, gin.H{"error": "Gagal mengirim OTP: " + err.Error()})
-		return
+	// Serialize competing requests for the same number, including when two
+	// different keys arrive together. No network call runs under this lock.
+	var rec models.OTPCode
+	result, err := sender.SendWithReservation(c.Request.Context(), request, services.Outbound{To: to, Type: "text", Text: msg}, func(tx *gorm.DB, delivery models.GatewayDelivery) error {
+		created := delivery.CreatedAt
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&models.Agent{}, agent.ID).Error; err != nil {
+			return err
+		}
+		var recent int64
+		if err := tx.Model(&models.OTPCode{}).Where("agent_id = ? AND number = ? AND created_at > ?", agent.ID, to, created.Add(-otpRequestCooldown)).Count(&recent).Error; err != nil {
+			return err
+		}
+		if recent > 0 {
+			return errOTPCooldown
+		}
+		if err := tx.Model(&models.OTPCode{}).Where("agent_id = ? AND number = ? AND used = ?", agent.ID, to, false).Update("used", true).Error; err != nil {
+			return err
+		}
+		rec = models.OTPCode{AgentID: agent.ID, Number: to, CodeHash: hashOTP(agent.ID, to, code), CreatedAt: created, ExpiresAt: created.Add(ttl)}
+		return tx.Create(&rec).Error
+	})
+	if err != nil && !errors.Is(err, gateway.ErrStore) && rec.ID != 0 && (result.MessageID == "" || result.Status == "failed") {
+		// Only discard a challenge which is known not to have been sent.
+		if e := database.DB.Where("id = ? AND agent_id = ?", rec.ID, agent.ID).Delete(&models.OTPCode{}).Error; e != nil {
+			err = gateway.ErrStore
+		}
 	}
-	c.JSON(200, gin.H{"status": "sent", "to": to, "expires_in": minutes * 60})
+	respond(result, err)
 }
 
 // APIVerifyOTP — POST /api/v1/otp/verify  Body: {"to","code"}
-// Selalu 200; hasil ada di field "verified" (true/false) + "reason" bila gagal.
+// HTTP 200 untuk hasil verifikasi. Kegagalan penyimpanan memakai HTTP 503.
 func APIVerifyOTP(c *gin.Context) {
 	agent := apiAgent(c)
 	var req struct {
@@ -137,8 +172,13 @@ func APIVerifyOTP(c *gin.Context) {
 	}
 
 	var rec models.OTPCode
-	if database.DB.Where("agent_id = ? AND number = ? AND used = ?", agent.ID, to, false).
-		Order("id desc").First(&rec).Error != nil {
+	err := database.DB.Where("agent_id = ? AND number = ? AND used = ?", agent.ID, to, false).
+		Order("id desc").First(&rec).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(503, gin.H{"error": "Verifikasi OTP belum tersedia."})
+		return
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(200, gin.H{"verified": false, "reason": "Tidak ada OTP aktif untuk nomor ini."})
 		return
 	}
@@ -152,12 +192,22 @@ func APIVerifyOTP(c *gin.Context) {
 		c.JSON(200, gin.H{"verified": false, "reason": "Terlalu banyak percobaan salah."})
 		return
 	}
-	database.DB.Model(&rec).Update("attempts", rec.Attempts+1)
-
-	if subtle.ConstantTimeCompare([]byte(rec.CodeHash), []byte(hashOTP(agent.ID, to, code))) != 1 {
+	match := subtle.ConstantTimeCompare([]byte(rec.CodeHash), []byte(hashOTP(agent.ID, to, code))) == 1
+	// A successful verification and its single-use claim must be indivisible.
+	res := database.DB.Model(&models.OTPCode{}).
+		Where("id = ? AND used = ? AND attempts < ? AND expires_at > ?", rec.ID, false, otpMaxAttempts, time.Now()).
+		Updates(map[string]any{"attempts": gorm.Expr("attempts + 1"), "used": match})
+	if res.Error != nil {
+		c.JSON(503, gin.H{"error": "Verifikasi OTP belum tersedia."})
+		return
+	}
+	if res.RowsAffected != 1 {
+		c.JSON(200, gin.H{"verified": false, "reason": "OTP sudah tidak aktif."})
+		return
+	}
+	if !match {
 		c.JSON(200, gin.H{"verified": false, "reason": "Kode salah."})
 		return
 	}
-	database.DB.Model(&rec).Update("used", true) // sekali pakai
 	c.JSON(200, gin.H{"verified": true})
 }

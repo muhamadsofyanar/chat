@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -35,13 +35,23 @@ func OnLabelAssoc(agentID uint, sender, chatJID, labelID string, labeled bool) {
 	}
 	if labeled {
 		var cl models.ChatLabel
-		database.DB.Where(models.ChatLabel{AgentID: agentID, LabelID: labelID, Sender: sender}).FirstOrCreate(&cl)
+		result := database.DB.Where(models.ChatLabel{AgentID: agentID, LabelID: labelID, Sender: sender}).Attrs(models.ChatLabel{ChatJID: chatJID}).FirstOrCreate(&cl)
+		if result.Error != nil {
+			return
+		}
 		if chatJID != "" && cl.ChatJID != chatJID {
-			database.DB.Model(&cl).Update("chat_jid", chatJID)
+			result = database.DB.Model(&cl).Update("chat_jid", chatJID)
+		}
+		if result.Error != nil || result.RowsAffected == 0 {
+			return
 		}
 	} else {
-		database.DB.Where("agent_id = ? AND label_id = ? AND sender = ?", agentID, labelID, sender).Delete(&models.ChatLabel{})
+		result := database.DB.Where("agent_id = ? AND label_id = ? AND sender = ?", agentID, labelID, sender).Delete(&models.ChatLabel{})
+		if result.Error != nil || result.RowsAffected == 0 {
+			return
+		}
 	}
+	publishInboxEvent(agentID, sender, "chat_label")
 }
 
 // Labels = daftar label + jumlah kontak.
@@ -365,29 +375,10 @@ func Groups(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "WhatsApp belum tersambung"})
 		return
 	}
-	if c.Query("source") == "inbox" {
-		// Return local discovery immediately; network refresh is throttled and asynchronous.
-		services.WA(id).RefreshInboxGroupsAsync()
-		groups, err := services.WA(id).InboxGroupChoices()
-		if err != nil {
-			c.JSON(500, gin.H{"error": "Daftar grup Inbox gagal dibaca"})
-			return
-		}
-		c.JSON(200, gin.H{"data": groups})
+	groups, err := services.WA(id).GetGroups()
+	if err != nil {
+		c.JSON(502, gin.H{"error": err.Error()})
 		return
-	}
-	// Only use confirmed membership snapshots for moderation, never Inbox-only groups.
-	wa := services.WA(id)
-	groups := wa.CachedGroups()
-	if len(groups) == 0 {
-		var err error
-		groups, err = wa.GetGroups()
-		if err != nil {
-			c.JSON(502, gin.H{"error": err.Error()})
-			return
-		}
-	} else {
-		wa.RefreshInboxGroupsAsync()
 	}
 	// Status penjaga (aktif/tidak) per grup, supaya kelihatan di daftar.
 	var enabledJIDs []string
@@ -428,18 +419,4 @@ func GroupMembers(c *gin.Context) {
 		numbers = append(numbers, m.Number)
 	}
 	respondWhatsAppRecipients(c, id, numbers)
-}
-
-// GroupDetails is separate from recipient imports and does not modify contacts.
-func GroupDetails(c *gin.Context) {
-	id, ok := resolveAgent(c)
-	if !ok {
-		return
-	}
-	members, admin, permission, err := services.WA(id).GroupDetails(c.Request.Context(), c.Query("jid"))
-	if err != nil {
-		c.JSON(502, gin.H{"error": "Info anggota grup belum dapat dimuat"})
-		return
-	}
-	c.JSON(200, gin.H{"data": members, "admin": admin, "permission": permission})
 }

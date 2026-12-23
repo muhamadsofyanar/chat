@@ -1,377 +1,165 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { useState, type ReactNode } from 'react';
-import { Box, Typography, Card, CardContent, TextField, Button, Stack, Alert, Chip, Table, TableBody, TableCell, TableHead, TableRow, CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, Divider, useMediaQuery } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
-import AddIcon from '@mui/icons-material/Add';
-import AttachFileIcon from '@mui/icons-material/AttachFile';
+import { useState } from 'react';
+import {
+  Alert, Box, Button, ButtonBase, CircularProgress, IconButton, InputAdornment, MenuItem,
+  Paper, Stack, TextField, Tooltip, Typography,
+} from '@mui/material';
+import AddIcon from '@mui/icons-material/AddRounded';
+import AttachFileIcon from '@mui/icons-material/AttachFileRounded';
+import ClearIcon from '@mui/icons-material/CloseRounded';
 import HistoryIcon from '@mui/icons-material/HistoryOutlined';
-import { useBroadcasts, useBroadcastDetail, useCancelBroadcast, useResumeBroadcast } from '../hooks';
+import NextIcon from '@mui/icons-material/ChevronRightRounded';
+import PreviousIcon from '@mui/icons-material/ChevronLeftRounded';
+import SearchIcon from '@mui/icons-material/SearchRounded';
+import { useBroadcasts, useCancelBroadcast } from '../hooks';
+import { useDebouncedValue } from '../useDebouncedValue';
 import { swalToast, swalConfirm } from '../services/swal';
 import PageHeader from './PageHeader';
+import WorkspaceIllustration from './common/WorkspaceIllustration';
 import BroadcastProgress from './broadcast/BroadcastProgress';
-import BroadcastQuarantineSummary from './broadcast/BroadcastQuarantineSummary';
+import BroadcastStatus from './broadcast/BroadcastStatus';
+import { STATUS_LABEL } from './broadcast/presentation';
+import BroadcastDetailDialog from './broadcast/BroadcastDetailDialog';
 import CampaignComposer from './broadcast/CampaignComposer';
-import api from '../services/api';
+import { protectionReason } from './broadcast/protection';
+import { useResumeBlast } from './broadcast/useResumeBlast';
+import { broadcastProgress } from './broadcast/delivery';
 import type { Broadcast } from '../types';
 
-const STATUS_COLOR: Record<string, 'success' | 'warning' | 'error' | 'default'> = {
-  done: 'success', running: 'warning', pending: 'default', failed: 'error', interrupted: 'error',
-  resuming: 'warning', wa_restricted: 'warning', cancel_requested: 'warning', cancelled: 'default',
-};
-const STATUS_LABEL: Record<string, string> = {
-  done: 'Selesai', running: 'Berjalan', pending: 'Antre', failed: 'Gagal', interrupted: 'Terhenti',
-  resuming: 'Mencoba lanjut', wa_restricted: 'Dijeda WhatsApp', cancel_requested: 'Membatalkan', cancelled: 'Dibatalkan',
-};
-const RCP_COLOR: Record<string, 'success' | 'warning' | 'error' | 'default'> = {
-  sent: 'success', failed: 'error', skipped: 'default', pending: 'warning',
-};
-const RCP_LABEL: Record<string, string> = {
-  sent: 'Terkirim', failed: 'Gagal', skipped: 'Dilewati', pending: 'Menunggu',
-};
-function SectionTitle({ icon, title, subtitle, action }: { icon: ReactNode; title: string; subtitle?: string; action?: ReactNode }) {
-  return (
-    <Stack direction="row" sx={{ alignItems: 'center', gap: 1, mb: 1 }}>
-      <Box sx={{
-        width: 30, height: 30, display: 'grid', placeItems: 'center', borderRadius: 1,
-        bgcolor: 'action.hover', color: 'primary.main', flexShrink: 0,
-      }}>
-        {icon}
+const narrow = '@container history (max-width: 740px)';
+const tiny = '@container history (max-width: 440px)';
+const shortTime = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+
+function HistoryRow({ broadcast: b, recent, onOpen, cancel, resume, busy }: {
+  broadcast: Broadcast; recent: boolean; onOpen: (id: number) => void; busy: boolean;
+  cancel: (b: Broadcast) => void; resume: (b: Broadcast) => void;
+}) {
+  const paused = ['wa_restricted', 'interrupted'].includes(b.status);
+  const pause = b.status === 'interrupted' ? protectionReason(b.pause_reason) : undefined;
+  const cancellable = paused || ['pending', 'running', 'resuming'].includes(b.status);
+  const title = b.message?.trim() || b.file_name || 'Lampiran';
+  const created = new Date(b.created_at);
+  const date = Number.isFinite(created.getTime()) ? shortTime.format(created) : '';
+  return <Box component="li" sx={{ borderTop: '1px solid', borderColor: 'divider',
+    bgcolor: recent ? 'action.selected' : undefined, '&:hover': { bgcolor: 'action.hover' } }}>
+    <ButtonBase aria-haspopup="dialog" onClick={() => onOpen(b.id)} sx={{
+      textAlign: 'left', display: 'grid', alignItems: 'center', width: '100%', minWidth: 0,
+      gridTemplateColumns: 'minmax(0, 1fr) 152px minmax(250px, .7fr) 20px',
+      gap: 2, py: 2.25, px: 2.5, '&.Mui-focusVisible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: -3 },
+      [narrow]: { gridTemplateColumns: 'minmax(0, 1fr) auto', px: 2, py: 2, gap: 1.25 },
+      [tiny]: { gridTemplateColumns: 'minmax(0, 1fr)', px: 1.75 },
+    }}>
+      <Box sx={{ minWidth: 0 }}>
+        <Stack direction="row" sx={{ alignItems: 'center', gap: .75 }}>
+          {b.media_type && <AttachFileIcon color="action" sx={{ fontSize: 18 }} />}
+          <Typography noWrap title={title} sx={{ fontSize: 15, fontWeight: 500 }}>{title}</Typography>
+        </Stack>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .5 }}>
+          {recent && 'Baru dibuat · '}{date && date + ' · '}{b.total} penerima
+        </Typography>
+        {pause && <Typography variant="caption" color="warning.main" sx={{ display: 'block' }}>{pause.title}</Typography>}
       </Box>
-      <Box sx={{ minWidth: 0, flex: 1 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>{title}</Typography>
-        {subtitle && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{subtitle}</Typography>}
+      <Box sx={{ justifySelf: 'start', [tiny]: { gridRow: 1 } }}><BroadcastStatus status={b.status} /></Box>
+      <Box sx={{ minWidth: 0, [narrow]: { gridColumn: '1 / -1' } }}>
+        <BroadcastProgress broadcast={b} compact />
+        <Typography variant="caption" color="text.secondary">{b.sent} terkirim · {b.failed} gagal · {b.skipped} dilewati</Typography>
       </Box>
-      {action}
-    </Stack>
-  );
+      <NextIcon color="action" sx={{ [narrow]: { display: 'none' } }} />
+    </ButtonBase>
+    {cancellable && <Stack direction="row" sx={{ px: 2, pb: 1.75, gap: .75, flexWrap: 'wrap', justifyContent: 'flex-end',
+      '& button': { minHeight: 38 }, [tiny]: { px: 1.5, '& button': { fontSize: 13, px: 1.25 } } }}>
+      <Button size="small" color="error" disabled={busy} onClick={() => cancel(b)}>Batalkan</Button>
+      {paused && <Button size="small" variant="outlined" disabled={busy} onClick={() => resume(b)}>
+        Coba lanjutkan ({broadcastProgress(b).remaining})
+      </Button>}
+    </Stack>}
+  </Box>;
 }
 
 export default function BroadcastPanel({ agentId, seed }: { agentId: number; seed?: { value: string; n: number } | null }) {
-  const theme = useTheme();
-  const mobileDetail = useMediaQuery(theme.breakpoints.down('sm'));
   const [composeOpen, setComposeOpen] = useState(!!seed?.value);
   const [page, setPage] = useState(1);
   const [lastStartedId, setLastStartedId] = useState<number | null>(null);
-
   const [detailId, setDetailId] = useState<number | null>(null);
-  const [detailFilter, setDetailFilter] = useState<'all' | 'sent' | 'failed' | 'skipped' | 'pending'>('all');
-  const [detailSearch, setDetailSearch] = useState('');
-  const [resultPreset, setResultPreset] = useState('');
-  const [presetSaving, setPresetSaving] = useState(false);
-  const saveResultPreset = async () => {
-    if (!detail || presetSaving || detail.broadcast.status !== 'done') return;
-    const groups = [...new Set(detail.recipients.filter(r => r.status === 'sent' && r.number.endsWith('@g.us')).map(r => r.number))];
-    const name = resultPreset.trim();
-    if (!name || !groups.length || groups.length > 200) return;
-    setPresetSaving(true);
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const q = useDebouncedValue(search.trim());
+  const resetFilters = () => { setSearch(''); setStatus(''); setPage(1); };
+  const { mutateAsync: cancelBroadcast, isPending: cancelling } = useCancelBroadcast(agentId);
+  const { resume, isPending: resuming } = useResumeBlast(agentId);
+  const { data, isPending, isError, refetch } = useBroadcasts(agentId, page, q, status);
+  const loading = isPending || q !== search.trim();
+  const broadcasts = data?.data || [];
+  const total = data?.total ?? broadcasts.length;
+  const limit = data?.limit || 10;
+  const hasFilters = !!(q || status);
+  const cancel = async (b: Broadcast) => {
+    if (cancelling || !await swalConfirm('Batalkan Blast ini?', 'Pesan yang sudah terkirim tidak bisa ditarik.')) return;
     try {
-      const path = `/agents/${agentId}/group-presets`;
-      const {data} = await api.get(path);
-      if (data.data.some((p: {name: string}) => p.name.toLowerCase() === name.toLowerCase()) && !await swalConfirm('Timpa preset?', 'Daftar grup preset ini akan diganti dengan hasil terkirim.')) return;
-      await api.put(path, {name, groups});
-      swalToast(`Preset disimpan (${groups.length} grup).`);
-      setResultPreset('');
-    } catch { swalToast('Preset gagal disimpan.', 'error'); } finally { setPresetSaving(false); }
-  }; 
-  const closeDetail = () => { setDetailId(null); setDetailFilter('all'); setDetailSearch(''); setResultPreset(''); };
-
-  const cancelBroadcast = useCancelBroadcast(agentId);
-  const resumeBroadcast = useResumeBroadcast(agentId);
-  const { data: bpage, isPending: loadingHistory, isError: historyError, refetch: reloadHistory } = useBroadcasts(agentId, page);
-  const { data: detail } = useBroadcastDetail(agentId, detailId);
-  const broadcasts = bpage?.data || [];
-  const totalPages = Math.max(1, Math.ceil((bpage?.total || 0) / (bpage?.limit || 10)));
-
-  const resume = async (broadcast: Broadcast) => {
-    const ok = await swalConfirm(
-      'Tetap lanjutkan Blast?',
-      'Periksa status nomor di aplikasi WhatsApp terlebih dahulu. Sisa antrean akan dicoba lagi, termasuk melalui nomor yang sebelumnya dibatasi jika tidak ada nomor lain yang siap. Pengiriman tetap mengikuti pembatasan WhatsApp.',
-    );
-    if (!ok) return;
-    try {
-      await resumeBroadcast.mutateAsync(broadcast.id);
-      swalToast('Mencoba melanjutkan Blast.');
+      await cancelBroadcast(b.id);
+      if (b.id === lastStartedId) setLastStartedId(null);
+      swalToast('Permintaan pembatalan diterima.');
     } catch (error) {
-      const detail = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      swalToast(detail || 'Blast belum bisa dilanjutkan.', 'error');
+      const reason = (error as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      swalToast(reason || 'Blast belum bisa dibatalkan.', 'error');
     }
   };
 
-  const cancel = async (broadcast: Broadcast) => {
-    if (!await swalConfirm('Batalkan Blast ini?', 'Pesan yang sudah terkirim tidak bisa ditarik.')) return;
-    if (broadcast.id === lastStartedId) setLastStartedId(null);
-    cancelBroadcast.mutate(broadcast.id);
-  };
-
-  const broadcastActions = (broadcast: Broadcast, fullWidth = false) => {
-    const remaining = Math.max(0, broadcast.total - broadcast.sent - broadcast.failed - broadcast.skipped);
-    const canCancel = ['pending', 'running', 'resuming', 'interrupted', 'wa_restricted', 'cancel_requested'].includes(broadcast.status);
-    if (!canCancel) return null;
-    return (
-      <Stack direction={{ xs: fullWidth ? 'column' : 'row', sm: 'row' }} spacing={0.75} sx={{ justifyContent: 'flex-end' }}>
-        {['wa_restricted', 'interrupted'].includes(broadcast.status) && (
-          <Button size="small" variant="contained" fullWidth={fullWidth}
-            disabled={resumeBroadcast.isPending} onClick={() => resume(broadcast)}>
-            Coba lanjutkan ({remaining})
-          </Button>
-        )}
-        {canCancel && (
-          <Button size="small" color="error" variant="outlined" fullWidth={fullWidth}
-            disabled={cancelBroadcast.isPending} onClick={() => cancel(broadcast)}>
-            Batalkan
-          </Button>
-        )}
+  return <Box>
+    <PageHeader title="Blast" subtitle="Kirim pesan ke banyak penerima dan pantau hasil pengiriman." dense compactMobile
+      action={<Button variant="contained" startIcon={<AddIcon />} sx={{ minHeight: 42, px: { xs: 1.75, sm: 2.5 } }}
+        onClick={() => setComposeOpen(true)}>Buat Blast</Button>} />
+    <CampaignComposer key={agentId} agentId={agentId} seed={seed} open={composeOpen} onClose={() => setComposeOpen(false)}
+      onStarted={id => { setComposeOpen(false); resetFilters(); setLastStartedId(id); }} />
+    <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ gap: 1.5, mb: 2.25, alignItems: { sm: 'center' } }}>
+      <TextField size="small" fullWidth placeholder="Cari pesan atau nama file" value={search}
+        onChange={e => { setSearch(e.target.value); setPage(1); }}
+        sx={{ flex: { sm: 1 }, maxWidth: 580, '& .MuiOutlinedInput-root': {
+          bgcolor: 'var(--color-surface-muted)', minHeight: 48, borderRadius: '28px', pl: 2,
+          '&:not(.Mui-focused):not(:hover) fieldset': { borderColor: 'transparent' } } }}
+        slotProps={{ htmlInput: { 'aria-label': 'Cari riwayat Blast', maxLength: 160 }, input: {
+          startAdornment: <InputAdornment position="start"><SearchIcon sx={{ mr: .5 }} /></InputAdornment>,
+          endAdornment: search && <InputAdornment position="end"><IconButton aria-label="Hapus pencarian" size="small"
+            onClick={() => { setSearch(''); setPage(1); }}><ClearIcon fontSize="small" /></IconButton></InputAdornment>,
+        } }} />
+      <TextField select size="small" value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}
+        slotProps={{ select: { displayEmpty: true, inputProps: { 'aria-label': 'Status pengiriman' } } }}
+        sx={{ minWidth: 195, alignSelf: 'flex-start', '& .MuiOutlinedInput-root': { borderRadius: '24px', minHeight: 44, px: .5 } }}>
+        <MenuItem value="">Semua status</MenuItem>
+        {Object.entries(STATUS_LABEL).map(([key, label]) => <MenuItem key={key} value={key}>{label}</MenuItem>)}
+      </TextField>
+    </Stack>
+    <Paper component="section" aria-label="Riwayat Blast" variant="outlined" sx={{ overflow: 'hidden', borderRadius: '20px',
+      containerName: 'history', containerType: 'inline-size' }}>
+      <Stack direction="row" sx={{ alignItems: 'center', minHeight: 62, gap: 1, px: 2.5, py: .75,
+        [tiny]: { px: 1.75, flexWrap: 'wrap', minHeight: 56 } }}>
+        <HistoryIcon color="primary" sx={{ fontSize: 21, [tiny]: { display: 'none' } }} />
+        <Typography component="h2" sx={{ fontWeight: 500, fontSize: 17, [tiny]: { fontSize: 15 } }}>Riwayat Blast</Typography>
+        {!loading && !isError && <Stack direction="row" sx={{ ml: 'auto', alignItems: 'center', gap: .25 }}>
+          <Typography color="text.secondary" variant="caption" aria-live="polite" sx={{ mr: .75 }}>
+            {total > limit && broadcasts.length > 0 ? ((page - 1) * limit + 1) + '–' + ((page - 1) * limit + broadcasts.length) + ' dari ' + total : total + ' Blast'}
+          </Typography>
+          {(page > 1 || total > limit) && <>
+            <Tooltip title="Sebelumnya"><span><IconButton aria-label="Sebelumnya" disabled={page <= 1}
+              onClick={() => setPage(p => p - 1)}><PreviousIcon /></IconButton></span></Tooltip>
+            <Tooltip title="Berikutnya"><span><IconButton aria-label="Berikutnya" disabled={page * limit >= total}
+              onClick={() => setPage(p => p + 1)}><NextIcon /></IconButton></span></Tooltip>
+          </>}
+        </Stack>}
       </Stack>
-    );
-  };
-
-  return (
-    <Box>
-      <PageHeader title="Blast" subtitle="Kirim pesan massal dan pantau hasilnya."
-        action={<Button variant="contained" startIcon={<AddIcon />} onClick={() => setComposeOpen(true)}>Buat Blast</Button>} />
-      <CampaignComposer key={agentId} agentId={agentId} seed={seed} open={composeOpen} onClose={() => setComposeOpen(false)}
-        onStarted={id => { setComposeOpen(false); setPage(1); setLastStartedId(id || null); }} />
-      <Card sx={{ mt: 2 }}>
-        <CardContent>
-          <SectionTitle
-            icon={<HistoryIcon fontSize="small" />}
-            title="Riwayat Blast"
-          />
-          {loadingHistory ? <Box sx={{ py: 4, textAlign: 'center' }}><CircularProgress size={24} /></Box> : historyError ? <Alert severity="error" action={<Button color="inherit" onClick={() => void reloadHistory()}>Coba lagi</Button>}>Riwayat belum bisa dimuat.</Alert> : broadcasts.length === 0 ? (
-            <Box sx={{ py: 6, textAlign: 'center' }}><Typography color="text.secondary">Belum ada pengiriman.</Typography></Box>
-          ) : (
-            <>
-              <Box sx={{ display: { xs: 'none', md: 'block' }, overflowX: 'auto' }}>
-                <Table size="small" sx={{ minWidth: 820 }}>
-                  <TableHead>
-                    <TableRow>
-                      <TableCell sx={{ width: 145 }}>Waktu</TableCell>
-                      <TableCell>Pesan</TableCell>
-                      <TableCell align="center" sx={{ width: 130 }}>Status</TableCell>
-                      <TableCell sx={{ width: 280 }}>Progres</TableCell>
-                      <TableCell align="right" sx={{ width: 230 }}>Aksi</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {broadcasts.map(b => (
-                      <TableRow key={b.id} hover sx={{ cursor: 'pointer', bgcolor: b.id === lastStartedId && b.status === 'pending' ? 'action.hover' : 'inherit' }} onClick={() => setDetailId(b.id)}>
-                        <TableCell>
-                          <Typography variant="caption" sx={{ display: 'block', fontWeight: 600 }}>
-                            {new Date(b.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short' })}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {new Date(b.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
-                          </Typography>
-                          {b.id === lastStartedId && b.status === 'pending' && <Chip label="Baru dibuat" size="small" color="primary" sx={{ mt: 0.5 }} />}
-                        </TableCell>
-                        <TableCell sx={{ maxWidth: 260 }}>
-                          <Typography variant="body2" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>{b.message}</Typography>
-                          <Typography variant="caption" color="text.secondary">{b.total} penerima</Typography>
-                        </TableCell>
-                        <TableCell align="center">
-                          <Chip label={STATUS_LABEL[b.status] ?? b.status} size="small" color={STATUS_COLOR[b.status] ?? 'default'} />
-                        </TableCell>
-                        <TableCell><BroadcastProgress broadcast={b} /></TableCell>
-                        <TableCell align="right" onClick={e => e.stopPropagation()}>{broadcastActions(b)}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </Box>
-
-              <Stack spacing={1} sx={{ display: { xs: 'flex', md: 'none' } }}>
-                {broadcasts.map(b => (
-                  <Box key={b.id} role="button" tabIndex={0} onClick={() => setDetailId(b.id)}
-                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') setDetailId(b.id); }}
-                    sx={{ p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1, cursor: 'pointer', bgcolor: b.id === lastStartedId && b.status === 'pending' ? 'action.hover' : 'background.paper' }}>
-                    <Stack direction="row" sx={{ alignItems: 'flex-start', justifyContent: 'space-between', gap: 1, mb: 0.75 }}>
-                      <Box sx={{ minWidth: 0 }}>
-                        <Typography variant="caption" color="text.secondary">
-                          {new Date(b.created_at).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
-                        </Typography>
-                        <Typography variant="body2" sx={{ mt: 0.2, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.message}</Typography>
-                      </Box>
-                      <Chip label={STATUS_LABEL[b.status] ?? b.status} size="small" color={STATUS_COLOR[b.status] ?? 'default'} sx={{ flexShrink: 0 }} />
-                    </Stack>
-                    {b.id === lastStartedId && b.status === 'pending' && <Chip label="Baru dibuat" size="small" color="primary" sx={{ mb: 0.75 }} />}
-                    <BroadcastProgress broadcast={b} />
-                    {broadcastActions(b, true) && (
-                      <Box onClick={e => e.stopPropagation()} sx={{ mt: 1 }}>{broadcastActions(b, true)}</Box>
-                    )}
-                  </Box>
-                ))}
-              </Stack>
-
-            <Stack direction="row" sx={{ justifyContent: 'flex-end', alignItems: 'center', mt: 1, gap: 1 }}>
-              <Button size="small" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Sebelumnya</Button>
-              <Typography variant="caption">Hal {page} / {totalPages}</Typography>
-              <Button size="small" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Berikutnya</Button>
-            </Stack>
-            </>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Detail Blast: status per penerima */}
-      <Dialog open={!!detailId} onClose={closeDetail} fullWidth maxWidth="md" fullScreen={mobileDetail}>
-        <DialogTitle>Detail Blast</DialogTitle>
-        <DialogContent dividers>
-          {detail ? (() => {
-            const recs = detail.recipients;
-            const q = detailSearch.trim().toLowerCase();
-            const shown = recs.filter(r =>
-              (detailFilter === 'all' || r.status === detailFilter) && (!q || r.number.includes(q.replace(/[+\s()-]/g, '')) || (r.name || '').toLowerCase().includes(q)));
-            const FILTERS = [
-              { k: 'all' as const, label: `Semua ${recs.length}` },
-              { k: 'sent' as const, label: `Terkirim ${detail.broadcast.sent}` },
-              { k: 'failed' as const, label: `Gagal ${detail.broadcast.failed}` },
-              { k: 'skipped' as const, label: `Dilewati ${detail.broadcast.skipped}` },
-              { k: 'pending' as const, label: `Menunggu ${Math.max(0, detail.broadcast.total - detail.broadcast.sent - detail.broadcast.failed - detail.broadcast.skipped)}` },
-            ];
-            return (
-              <>
-                <Box sx={{ p: 1.25, mb: 1.5, bgcolor: 'action.hover', borderRadius: 1 }}>
-                  <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 1 }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Progres pengiriman</Typography>
-                    <Chip label={STATUS_LABEL[detail.broadcast.status] ?? detail.broadcast.status} size="small" color={STATUS_COLOR[detail.broadcast.status] ?? 'default'} />
-                  </Stack>
-                  <BroadcastProgress broadcast={detail.broadcast} />
-                </Box>
-                <BroadcastQuarantineSummary rotation={detail.rotation} />
-                {detail.broadcast.target_type === 'group' && detail.broadcast.status === 'done' && detail.broadcast.sent > 0 && (
-                  <Stack spacing={1} sx={{ my: 1.5 }}>
-                    <Typography variant="subtitle2">Simpan grup terkirim sebagai preset</Typography>
-                    <Typography variant="caption">Hanya grup berstatus terkirim. Izin dan persetujuan tetap harus diperiksa untuk pesan berikutnya.</Typography>
-                    <Stack direction={{xs:'column', sm:'row'}} spacing={1}>
-                      <TextField size="small" label="Nama preset baru atau lama" value={resultPreset} onChange={e => setResultPreset(e.target.value)} fullWidth />
-                      <Button variant="outlined" disabled={presetSaving || !resultPreset.trim() || detail.broadcast.sent > 200} onClick={() => void saveResultPreset()}>Simpan ({detail.broadcast.sent})</Button>
-                    </Stack>
-                  </Stack>
-                )}
-                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(260px, 0.8fr) minmax(0, 1.2fr)' }, gap: 1.5, alignItems: 'start', mt: 1.5 }}>
-                  <Box sx={{ minWidth: 0, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Konten Blast</Typography>
-                    <Divider sx={{ my: 1 }} />
-                    <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{detail.broadcast.message}</Typography>
-                    {detail.broadcast.media_type && (
-                      <Chip size="small" icon={<AttachFileIcon />} label={detail.broadcast.file_name || detail.broadcast.media_type} sx={{ mt: 1.25 }} />
-                    )}
-                    {detail.broadcast.risk_level === 'high' && (
-                      <Alert severity="warning" icon={false} sx={{ mt: 1.25 }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600 }}>Blast ini perlu perhatian</Typography>
-                        {detail.broadcast.override_reason && <Typography variant="caption">Alasan pengguna: {detail.broadcast.override_reason}</Typography>}
-                      </Alert>
-                    )}
-                    {['wa_restricted', 'interrupted'].includes(detail.broadcast.status) && (
-                      <Alert severity="warning" icon={false} sx={{ mt: 1.5 }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }}>
-                          {detail.broadcast.status === 'wa_restricted' ? 'Pengiriman dijeda' : 'Pengiriman terhenti'}
-                        </Typography>
-                        <Typography variant="body2">
-                          {detail.broadcast.status === 'wa_restricted'
-                            ? 'Pengiriman menerima pembatasan WhatsApp. Periksa status nomor di aplikasi WhatsApp sebelum mencoba kembali.'
-                            : 'Sisa antrean tetap tersimpan. Anda dapat melanjutkan setelah ada nomor pengirim yang tersambung.'}
-                        </Typography>
-                      </Alert>
-                    )}
-                  </Box>
-
-                  <Box sx={{ minWidth: 0, p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Daftar Penerima</Typography>
-                    <Button size="small" onClick={() => {
-                      const cell = (value: unknown) => {
-                        const raw = String(value ?? '');
-                        const safe = /^[\s]*[=+@-]/.test(raw) || /^[\t\r\n]/.test(raw) ? "'" + raw : raw;
-                        return '"' + safe.replace(/"/g, '""') + '"';
-                      };
-                      const csv = [['ID / Nomor', 'Nama', 'Status', 'Alasan'], ...shown.map(r => [r.number, r.name, r.status, r.error])].map(row => row.map(cell).join(',')).join('\r\n');
-                      const url = URL.createObjectURL(new Blob(['\uFEFF', csv], {type: 'text/csv;charset=utf-8'}));
-                      const a = document.createElement('a'); a.href = url; a.download = 'laporan-blast.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    }} disabled={!shown.length}>Ekspor hasil filter (CSV)</Button>
-                    <Stack direction="row" spacing={0.75} sx={{ my: 1, flexWrap: 'wrap', gap: 0.75 }}>
-                      {FILTERS.map(f => (
-                        <Chip key={f.k} size="small" label={f.label} onClick={() => setDetailFilter(f.k)}
-                          color={detailFilter === f.k ? 'primary' : 'default'} variant={detailFilter === f.k ? 'filled' : 'outlined'} />
-                      ))}
-                    </Stack>
-                    <TextField size="small" fullWidth placeholder={detail.broadcast.target_type === 'group' ? "Cari nama atau ID grup…" : "Cari nama atau nomor…"} value={detailSearch}
-                      onChange={e => setDetailSearch(e.target.value)} sx={{ mb: 1 }} />
-                    <Box sx={{ display: { xs: 'none', sm: 'block' }, maxHeight: { sm: 420, md: 'min(48vh, 460px)' }, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                      <Table size="small" stickyHeader>
-                        <TableHead>
-                          <TableRow>
-                            <TableCell>{detail.broadcast.target_type === 'group' ? 'ID grup' : 'Nomor'}</TableCell>
-                            <TableCell>Nama</TableCell>
-                            {detail.rotation?.enabled && <TableCell>CS</TableCell>}
-                            <TableCell align="right">Status</TableCell>
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {shown.map(r => {
-                            const cs = detail.rotation?.agents?.find(a => a.id === r.agent_id);
-                            return (
-                              <TableRow key={r.id}>
-                                <TableCell>{detail.broadcast.target_type === 'group' ? r.number : `+${r.number}`}</TableCell>
-                                <TableCell>{r.name || '-'}</TableCell>
-                                {detail.rotation?.enabled && (
-                                  <TableCell>
-                                    <Typography variant="caption" color="text.secondary" noWrap>
-                                      {cs?.name || (r.agent_id ? `#${r.agent_id}` : '—')}
-                                    </Typography>
-                                  </TableCell>
-                                )}
-                                <TableCell align="right">
-                                  <Chip size="small" label={RCP_LABEL[r.status] ?? r.status} color={RCP_COLOR[r.status] ?? 'default'} />
-                                  {r.error && <Typography variant="caption" color={r.status === 'pending' ? 'warning.main' : 'error'} sx={{ display: 'block' }}>{r.error}</Typography>}
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                    </Box>
-                    <Stack spacing={0.75} sx={{ display: { xs: 'flex', sm: 'none' }, maxHeight: '44svh', overflowY: 'auto', pr: 0.25 }}>
-                      {shown.map(r => {
-                        const cs = detail.rotation?.agents?.find(a => a.id === r.agent_id);
-                        return (
-                          <Stack key={r.id} direction="row" sx={{ alignItems: 'flex-start', justifyContent: 'space-between', gap: 1, p: 1, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-                            <Box sx={{ minWidth: 0 }}>
-                              <Typography variant="body2" sx={{ fontWeight: 600 }}>{detail.broadcast.target_type === 'group' ? r.number : `+${r.number}`}</Typography>
-                              <Typography variant="caption" color="text.secondary">{r.name || 'Tanpa nama'}</Typography>
-                              {detail.rotation?.enabled && (
-                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                                  CS: {cs?.name || (r.agent_id ? `#${r.agent_id}` : '—')}
-                                </Typography>
-                              )}
-                              {r.error && <Typography variant="caption" color={r.status === 'pending' ? 'warning.main' : 'error'} sx={{ display: 'block' }}>{r.error}</Typography>}
-                            </Box>
-                            <Chip size="small" label={RCP_LABEL[r.status] ?? r.status} color={RCP_COLOR[r.status] ?? 'default'} sx={{ flexShrink: 0 }} />
-                          </Stack>
-                        );
-                      })}
-                    </Stack>
-                    {shown.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>Tidak ada penerima yang cocok.</Typography>}
-                    <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
-                      Menampilkan {shown.length} dari {recs.length} penerima
-                    </Typography>
-                  </Box>
-                </Box>
-              </>
-            );
-          })() : (
-            <Box sx={{ textAlign: 'center', py: 3 }}><CircularProgress /></Box>
-          )}
-        </DialogContent>
-        <DialogActions>
-          {detail && ['wa_restricted', 'interrupted'].includes(detail.broadcast.status) && (
-            <Button variant="contained" disabled={resumeBroadcast.isPending} onClick={() => resume(detail.broadcast)}>
-              Coba lanjutkan ({Math.max(0, detail.broadcast.total - detail.broadcast.sent - detail.broadcast.failed - detail.broadcast.skipped)})
-            </Button>
-          )}
-          <Button variant="outlined" onClick={closeDetail}>Tutup</Button>
-        </DialogActions>
-      </Dialog>
-    </Box>
-  );
+      {loading ? <Box sx={{ py: 5, textAlign: 'center' }}><CircularProgress aria-label="Memuat riwayat" size={26} /></Box> :
+        isError ? <Alert severity="error" action={<Button color="inherit" onClick={() => void refetch()}>Coba lagi</Button>}>Riwayat belum bisa dimuat.</Alert> :
+          !broadcasts.length ? <Box sx={{ px: 2, py: 4, textAlign: 'center', borderTop: '1px solid', borderColor: 'divider' }}>
+            <WorkspaceIllustration kind="campaign" />
+            <Typography sx={{ fontSize: 18, fontWeight: 500, mt: 1 }}>{hasFilters || page > 1 ? 'Tidak ada Blast yang cocok' : 'Belum ada pengiriman.'}</Typography>
+            {hasFilters || page > 1 ? <Button onClick={resetFilters} sx={{ mt: 1 }}>Lihat semua Blast</Button> :
+              <Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>Setelah Blast pertama, Anda dapat memantau hasil pengiriman di sini.</Typography>}
+          </Box> : <Box component="ul" sx={{ listStyle: 'none', p: 0, m: 0 }}>
+            {broadcasts.map(b => <HistoryRow key={b.id} broadcast={b} recent={b.id === lastStartedId && b.status === 'pending'}
+              busy={cancelling || resuming} cancel={cancel} resume={resume} onOpen={setDetailId} />)}
+          </Box>}
+    </Paper>
+    <BroadcastDetailDialog agentId={agentId} id={detailId} onClose={() => setDetailId(null)} />
+  </Box>;
 }

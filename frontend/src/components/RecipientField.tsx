@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useMemo, useState } from 'react';
 import { TextField, Button, Stack, Typography, Menu, MenuItem, CircularProgress, Box, IconButton, InputAdornment, Chip, Table, TableHead, TableRow, TableCell, TableBody } from '@mui/material';
@@ -125,6 +125,16 @@ export default function RecipientField({ agentId, value, onChange, error, compac
     catch { setNoteWarn(true); setNote('Label belum bisa dimuat.'); }
   };
 
+  const formatButton = <Button size="small" variant="outlined" startIcon={<AutoFixHighIcon fontSize="small" />}
+      disabled={recipients.length === 0} onClick={formatRecipients}
+      sx={{
+        whiteSpace: 'nowrap', minHeight: 28, bgcolor: 'background.paper', borderColor: 'divider', color: 'text.primary',
+        '&:hover': { bgcolor: 'action.hover', borderColor: 'primary.main' },
+        '&.Mui-disabled': { bgcolor: 'action.selected', borderColor: 'divider', color: 'text.secondary' },
+      }}>
+      Format otomatis
+    </Button>;
+
   return (
     <Box component="fieldset" disabled={sourceBusy} sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}>
       {compact && <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 2 }}>
@@ -132,29 +142,22 @@ export default function RecipientField({ agentId, value, onChange, error, compac
         <Button size="small" variant="outlined" startIcon={sourceBusy ? <CircularProgress size={16} /> : <ContactsIcon />} onClick={event => setSourceAnchor(event.currentTarget)}>Ambil dari WhatsApp</Button>
       </Stack>}
       {customVariables && <Stack spacing={.75} sx={{ mb: 1.5 }}>
-        <Typography variant="body2" color="text.secondary">Satu baris untuk satu penerima. Kolom tambahan menjadi variabel: Paket → {'{paket}'}, Tagihan → {'{tagihan}'}.</Typography>
+        <Typography variant="body2" color="text.secondary">Gunakan satu baris per penerima. Kolom seperti Paket bisa dipakai sebagai {'{paket}'} di pesan.</Typography>
         <RecipientExampleDownloads customVariables />
       </Stack>}
       <TextField fullWidth multiline rows={customVariables ? 3 : 4} value={value} onChange={e => { onChange(e.target.value); setUnregistered([]); setNote(''); }}
         label={customVariables ? 'Tempel data penerima' : compact ? 'Nomor penerima' : undefined}
-        placeholder={customVariables ? 'nomor,nama,paket,tagihan\n081234567890,Budi,Reguler,Rp5000000' : '081234567890,Budi\n+65 8123 4567,Alex\n+81 90 1234 5678,Yuki'} error={!!error} helperText={error || (customVariables ? 'Tempel tabel Excel beserta judul kolom, atau gunakan Impor CSV/XLSX.' : compact ? 'Satu nomor per baris. Untuk nomor luar negeri, gunakan +kode negara.' : PHONE_INPUT_HINT)} sx={{ mb: 1 }}
+        placeholder={customVariables ? 'nomor,nama,paket,tagihan\n081234567890,Budi,Reguler,Rp5000000' : '081234567890,Budi\n+65 8123 4567,Alex\n+81 90 1234 5678,Yuki'} error={!!error} helperText={error || (customVariables ? 'Sertakan judul kolom saat menempel tabel dari Excel.' : compact ? 'Satu nomor per baris. Untuk nomor luar negeri, gunakan +kode negara.' : PHONE_INPUT_HINT)} sx={{ mb: 1 }}
         slotProps={{
           input: {
             endAdornment: (
-              <InputAdornment position="end" sx={{ alignSelf: 'flex-start', mt: -0.25, mr: -0.75 }}>
-                <Button size="small" variant="outlined" startIcon={<AutoFixHighIcon fontSize="small" />}
-                  disabled={recipients.length === 0} onClick={formatRecipients}
-                  sx={{
-                    whiteSpace: 'nowrap', minHeight: 28, bgcolor: 'background.paper', borderColor: 'divider', color: 'text.primary',
-                    '&:hover': { bgcolor: 'action.hover', borderColor: 'primary.main' },
-                    '&.Mui-disabled': { bgcolor: 'action.selected', borderColor: 'divider', color: 'text.secondary' },
-                  }}>
-                  Format otomatis
-                </Button>
+              !customVariables && <InputAdornment position="end" sx={{ alignSelf: 'flex-start', mt: -0.25, mr: -0.75 }}>
+                {formatButton}
               </InputAdornment>
             ),
           },
         }} />
+      {customVariables && <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: .5 }}>{formatButton}</Box>}
       {!compact && <Box sx={{ p: 1, mb: 0.5, border: '1px solid', borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
         <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1, mb: 0.75 }}>
           <Typography variant="caption" sx={{ fontWeight: 800, color: 'text.primary' }}>Ambil penerima dari</Typography>
@@ -201,7 +204,7 @@ export default function RecipientField({ agentId, value, onChange, error, compac
             <Typography variant="caption" sx={{ fontWeight: 700, color: 'success.main' }}>
               {recipients.length} nomor unik
             </Typography>
-            {dupCount > 0 && <Typography variant="caption" color="text.secondary">· {dupCount} duplikat digabung</Typography>}
+            {dupCount > 0 && <Typography variant="caption" color="text.secondary">· {dupCount} duplikat digabung{customVariables && ', data pertama dipakai'}</Typography>}
             {invalid > 0 && <Typography variant="caption" color="warning.main">· {invalid} baris tak valid</Typography>}
             <Box sx={{ flex: 1 }} />
             {checkNumbers.isPending ? (

@@ -1,38 +1,39 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
+import WorkspaceIllustration from "./common/WorkspaceIllustration";
 import { useMemo, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Alert, Box, Button, Chip, CircularProgress, Checkbox, FormControlLabel, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, IconButton, InputBase, MenuItem, Select, CircularProgress, Checkbox, FormControlLabel, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import api from '../services/api';
 import { swalConfirm, swalToast } from '../services/swal';
 import type { KnowledgeItem } from '../types';
+import KnowledgeIndexAction from './knowledge/KnowledgeIndexAction';
 import { useKnowledgeUsage } from '../hooks';
 
-type ReviewFilter = 'published' | 'draft' | 'archived';
+import AddIcon from '@mui/icons-material/AddRounded';
+import CloseIcon from '@mui/icons-material/CloseRounded';
+import SearchIcon from '@mui/icons-material/SearchRounded';
+import NextIcon from '@mui/icons-material/ChevronRightRounded';
+import PreviousIcon from '@mui/icons-material/ChevronLeftRounded';
+import KnowledgeRow, { KnowledgeColumns } from './knowledge/KnowledgeRow';
+import { filterKnowledge, knowledgeSource, knowledgeStatus, sources, type ReviewFilter, type KnowledgeSource, type KnowledgeSort } from '../services/knowledgeList';
+
 type Conflict = { id: number; question: string; answer: string; scope: string };
 type BulkSkip = { id: number; question: string; conflicts?: { id: number; question: string }[] };
 type BulkSummary = { action: 'publish' | 'archive'; published: number; archived: number; skipped: BulkSkip[] };
-function knowledgeStatus(k: KnowledgeItem): ReviewFilter {
-  if (k.review_status === 'draft') return 'draft';
-  return k.active === false || k.review_status === 'archived' ? 'archived' : 'published';
-}
-
-export default function KnowledgeCenter({ agentId, items, loading, error, onAdd, onEdit, onTest, initialFilter = 'published', preparationState }: {
+export default function KnowledgeCenter({ agentId, items, loading, error, onAdd, onEdit, setup, onWebsite, initialFilter = 'published', preparationState }: {
   agentId: number; items: KnowledgeItem[]; loading: boolean; error: boolean;
-  onAdd: () => void; onEdit: (item: KnowledgeItem) => void; onTest: () => void;
+  onAdd: () => void; onEdit: (item: KnowledgeItem) => void; setup?: boolean; onWebsite?: () => void;
   initialFilter?: ReviewFilter;
   preparationState?: string;
 
 }) {
   const qc = useQueryClient();
-	const { data: searchIndex } = useKnowledgeUsage(agentId);
-	const rebuild = useMutation({
-		mutationFn: () => api.post(`/agents/${agentId}/knowledge/reindex`),
-		onSuccess: () => { qc.setQueryData(['agent', agentId, 'knowledge-usage'], current => ({ ...(current as object || {}), indexing: true })); void qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] }); },
-		onError: (err: { response?: { data?: { error?: string } } }) => swalToast(err.response?.data?.error || 'Pembaruan pencarian belum berhasil.', 'error'),
-	});
+  const { data: searchIndex } = useKnowledgeUsage(agentId);
   const [filter, setFilter] = useState<ReviewFilter>(initialFilter);
   const [query, setQuery] = useState('');
+  const [source, setSource] = useState<KnowledgeSource | ''>('');
+  const [sort, setSort] = useState<KnowledgeSort>('default');
   const [page, setPage] = useState(0);
   const [review, setReview] = useState<KnowledgeItem | null>(null);
   const [scope, setScope] = useState('general');
@@ -118,24 +119,52 @@ export default function KnowledgeCenter({ agentId, items, loading, error, onAdd,
   };
   const bulkBusy = bulk.isPending || deletion.isPending;
   const counts = useMemo(() => items.reduce((out, k) => { out[knowledgeStatus(k)]++; return out; }, { published: 0, draft: 0, archived: 0 }), [items]);
-  const filtered = useMemo(() => items.filter(k => knowledgeStatus(k) === filter && `${k.question} ${k.answer} ${k.scope || ''}`.toLowerCase().includes(query.toLowerCase())), [items, filter, query]);
+  const availableSources = useMemo(() => {
+    const present = new Set(items.map(knowledgeSource));
+    if (source) present.add(source);
+    return (Object.keys(sources) as KnowledgeSource[]).filter(key => present.has(key));
+  }, [items, source]);
+  const filtered = useMemo(() => filterKnowledge(items, filter, source, query, sort), [items, filter, source, query, sort]);
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 12) - 1));
   const visible = filtered.slice(currentPage * 12, (currentPage + 1) * 12);
   const selected = filtered.filter(item => selectedIDs.includes(item.id));
   const selectedOnPage = visible.filter(item => selectedIDs.includes(item.id)).length;
   const askDelete = (targets: KnowledgeItem[]) => { setDeleteFailure(''); setDeleteItems(targets); };
-  const changeFilter = (value: ReviewFilter) => { setFilter(value); setPage(0); setSelectedIDs([]); };
+  const resetPage = () => { setPage(0); setSelectedIDs([]); };
+  const changeFilter = (value: ReviewFilter) => { setFilter(value); resetPage(); };
+  const selectPage = (checked: boolean) => {
+    const ids = new Set(selected.map(k => k.id));
+    for (const item of visible) {
+      if (checked && ids.size < 500) ids.add(item.id);
+      if (!checked) ids.delete(item.id);
+    }
+    setSelectedIDs([...ids]);
+  };
   const openReview = (k: KnowledgeItem) => {
     const originalActive = items.some(item => item.id === k.supersedes_id && knowledgeStatus(item) === 'published');
     setReview(k); setReplaceIDs(k.supersedes_id && originalActive ? [k.supersedes_id] : []); setScope(k.scope || 'general'); setFrom(k.effective_from?.slice(0, 10) || ''); setUntil(k.effective_until?.slice(0, 10) || ''); setFailure(''); setConflicts([]);
   };
-  return <Stack spacing={2}>
-    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
-      <Box><Typography variant="h6" sx={{ fontWeight: 700 }}>Bahan pengetahuan</Typography><Typography variant="body2" color="text.secondary">FAQ, kebijakan, dan panduan. Sertakan syarat lengkap, lalu terbitkan agar dipakai AI.</Typography></Box>
-      <Stack direction="row" spacing={1}><Button variant="outlined" onClick={onTest}>Uji jawaban</Button><Button variant="contained" onClick={onAdd}>Tambah bahan</Button></Stack>
+  return <Stack sx={{ minWidth: 0, gap: 2 }}>
+    <Stack direction="row" sx={{ gap: 1, justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+      <Box sx={{ minWidth: 0 }}>
+        <Typography component={setup ? 'h3' : 'h2'} sx={{ fontWeight: 500, fontSize: { xs: 18, sm: 22 } }}>{setup ? 'Tinjau bahan jawaban' : 'Daftar pengetahuan'}</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: .25, display: { xs: 'none', sm: 'block' } }}>
+          {filter === 'draft' ? 'Cocokkan setiap jawaban dengan sumbernya sebelum diterbitkan.' :
+            filter === 'archived' ? 'Asisten tidak lagi memakai bahan yang diarsipkan.' : 'Asisten hanya memakai bahan aktif untuk menjawab pelanggan.'}
+        </Typography>
+      </Box>
+      <Stack direction="row" sx={{ alignItems: 'center', gap: 1 }}>
+        {filter === 'published' && counts.draft > 0 && <Button sx={{ display: { xs: 'none', md: 'inline-flex' } }}
+          onClick={() => { changeFilter('draft'); setQuery(''); setSource(''); }}>Tinjau {counts.draft} draf</Button>}
+        <Button variant={setup ? 'outlined' : 'contained'} startIcon={<AddIcon />} onClick={onAdd}
+          sx={{ minHeight: 42, px: { xs: 1.5, sm: 2.5 } }}>Tambah bahan</Button>
+      </Stack>
     </Stack>
-    {searchIndex?.index_error && <Alert severity="warning" action={<Button color="inherit" disabled={rebuild.isPending || searchIndex.indexing} onClick={() => rebuild.mutate()}>Perbarui</Button>}>Sebagian bahan belum siap dicari. Coba perbarui pencarian.</Alert>}
-    {preparationState && ['pending', 'crawling', 'training', 'stopping'].includes(preparationState) && <Alert severity="info" action={<Button onClick={onAdd}>Lihat proses</Button>}>Bahan website sedang diproses. Anda bisa tetap bekerja di halaman ini.</Alert>}
+    {(searchIndex?.index_error || searchIndex?.search_status === 'partial') &&
+      <Alert severity={searchIndex.index_error ? 'warning' : 'info'} action={<KnowledgeIndexAction agentId={agentId} />}>
+        {searchIndex.indexing ? 'Pencarian sedang diperbarui.' : 'Sebagian bahan belum siap dicari. Coba perbarui pencarian.'}
+      </Alert>}
+    {preparationState && ['pending', 'crawling', 'training', 'stopping'].includes(preparationState) && <Alert severity="info" action={<Button onClick={onWebsite || onAdd}>Lihat proses</Button>}>Bahan website sedang diproses. Anda bisa tetap bekerja di halaman ini.</Alert>}
     {!!deletedCount && <Alert severity="success" onClose={() => setDeletedCount(0)}>{deletedCount} pengetahuan dihapus. Sumber ini tidak lagi digunakan untuk jawaban baru.</Alert>}
     {!!bulkResult && <Alert severity={bulkResult.skipped.length ? 'warning' : 'success'} onClose={() => setBulkResult(null)}>
       {bulkResult.action === 'publish' ? `${bulkResult.published} pengetahuan diterbitkan.` : `${bulkResult.archived} pengetahuan diarsipkan.`}
@@ -147,38 +176,109 @@ export default function KnowledgeCenter({ agentId, items, loading, error, onAdd,
       </Box>}
     </Alert>}
     {!!bulkFailure && <Alert severity="error" onClose={() => setBulkFailure('')}>{bulkFailure}</Alert>}
-    {filter === 'published' && counts.draft > 0 && <Alert severity="info" action={<Button onClick={() => { changeFilter('draft'); setQuery(''); }}>Tinjau draf</Button>}>{counts.draft} draf menunggu pemeriksaan Anda.</Alert>}
-    <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, minWidth: 0 }}>
-      <Tabs value={filter} onChange={(_, value: ReviewFilter) => changeFilter(value)} aria-label="Status pengetahuan" variant="fullWidth" sx={{ mb: 2, borderBottom: '1px solid', borderColor: 'divider', '& .MuiTab-root': { minWidth: 0, px: 1, minHeight: 48, textTransform: 'none', fontWeight: 600 } }}>
-        <Tab value="published" label={`Aktif (${counts.published})`} /><Tab value="draft" label={`Perlu ditinjau (${counts.draft})`} /><Tab value="archived" label={`Arsip (${counts.archived})`} />
+    <Paper component="section" aria-label="Daftar pengetahuan" variant="outlined" sx={{
+      minWidth: 0, borderRadius: '20px', overflow: 'hidden', containerName: 'knowledge', containerType: 'inline-size',
+    }}>
+      <Tabs value={filter} onChange={(_, value: ReviewFilter) => changeFilter(value)}
+        aria-label="Status pengetahuan" variant="fullWidth" sx={{
+          '& .MuiTab-root': { minWidth: 0, px: .5, minHeight: 50, lineHeight: 1.3, textTransform: 'none', fontWeight: 500,
+            '@container knowledge (max-width: 450px)': { fontSize: 13, minHeight: 56 } },
+          '& .MuiTab-root:nth-of-type(2)': { flexGrow: 1.35 },
+        }}>
+        <Tab value="published" label={`Aktif (${counts.published})`} />
+        <Tab value="draft" label={`Perlu ditinjau (${counts.draft})`} />
+        <Tab value="archived" label={`Arsip (${counts.archived})`} />
       </Tabs>
-      <TextField size="small" label="Cari pertanyaan atau informasi" value={query} onChange={e => { setQuery(e.target.value); setPage(0); setSelectedIDs([]); }} fullWidth />
-      {!loading && !error && !!filtered.length && <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ mt: 1.5, gap: 1, justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
-        <FormControlLabel sx={{ m: 0 }} label={selected.length ? `${selected.length} dipilih` : 'Pilih halaman ini'} control={<Checkbox size="small" checked={selectedOnPage === visible.length} indeterminate={selectedOnPage > 0 && selectedOnPage < visible.length} disabled={bulkBusy} onChange={e => setSelectedIDs(current => e.target.checked ? [...new Set([...current.filter(id => filtered.some(k => k.id === id)), ...visible.map(k => k.id)])].slice(0, 500) : current.filter(id => !visible.some(k => k.id === id)))} slotProps={{ input: { 'aria-label': 'Pilih semua pengetahuan di halaman ini' } }} />} />
-        <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-          {filtered.length > visible.length && selected.length < Math.min(filtered.length, 500) && <Button size="small" disabled={bulkBusy} onClick={() => setSelectedIDs(filtered.slice(0, 500).map(k => k.id))}>{filtered.length > 500 ? 'Pilih 500 hasil pertama' : `Pilih semua hasil (${filtered.length})`}</Button>}
-          {!!selected.length && <Button size="small" disabled={bulkBusy} onClick={() => setSelectedIDs([])}>Batal pilih</Button>}
-          {filter === 'draft' && <Button size="small" variant="contained" disabled={!selected.length || bulkBusy} onClick={() => askBulk('publish')}>{bulk.isPending && bulk.variables?.action === 'publish' ? 'Menerbitkan…' : `Terbitkan terpilih${selected.length ? ` (${selected.length})` : ''}`}</Button>}
-          {filter !== 'archived' && <Button size="small" variant="outlined" disabled={!selected.length || bulkBusy} onClick={() => askBulk('archive')}>{bulk.isPending && bulk.variables?.action === 'archive' ? 'Mengarsipkan…' : `Arsipkan terpilih${selected.length ? ` (${selected.length})` : ''}`}</Button>}
-          <Button size="small" color="error" variant="outlined" disabled={!selected.length || bulkBusy} onClick={() => askDelete(selected)}>Hapus terpilih{selected.length ? ` (${selected.length})` : ''}</Button>
+      <Box sx={{ px: { xs: 1.5, sm: 2 }, pt: 2, pb: 1.25, display: 'grid', alignItems: 'center', gap: 1,
+        gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)',
+        '@container knowledge (min-width: 730px)': { gridTemplateColumns: 'minmax(0,1fr) 164px 161px', gap: 1.5 } }}>
+        <Stack direction="row" sx={{ minWidth: 0, alignItems: 'center', gap: 1.25, px: 1.75, minHeight: 46,
+          gridColumn: '1 / -1', '@container knowledge (min-width: 730px)': { gridColumn: 'auto' },
+          borderRadius: '28px', bgcolor: 'var(--workspace-search, var(--color-surface-muted))',
+          '&:focus-within': { boxShadow: 'var(--workspace-shadow)', bgcolor: 'background.paper', outline: '2px solid', outlineColor: 'primary.main' } }}>
+          <SearchIcon color="action" />
+          <InputBase fullWidth placeholder="Cari pengetahuan" slotProps={{ input: { 'aria-label': 'Cari pertanyaan atau informasi' } }} value={query}
+            onChange={e => { setQuery(e.target.value); resetPage(); }} sx={{ minWidth: 0, fontSize: 15 }} />
+          {query && <IconButton size="small" onClick={() => { setQuery(''); resetPage(); }} aria-label="Hapus pencarian">
+            <CloseIcon fontSize="small" />
+          </IconButton>}
+        </Stack>
+        <Select size="small" value={source} displayEmpty inputProps={{ 'aria-label': 'Sumber pengetahuan' }}
+          onChange={e => { setSource(e.target.value as KnowledgeSource | ''); resetPage(); }}
+          sx={{ fontSize: 13, borderRadius: '14px', minWidth: 0, minHeight: 42,
+            '@container knowledge (max-width: 300px)': { fontSize: 12, '& .MuiSelect-select': { pl: 1, pr: '22px !important' }, '& .MuiSelect-icon': { right: 2 } } }}>
+          <MenuItem value="">Semua sumber</MenuItem>
+          {availableSources.map(key => <MenuItem key={key} value={key}>{sources[key]}</MenuItem>)}
+        </Select>
+        <Select size="small" value={sort} inputProps={{ 'aria-label': 'Urutkan pengetahuan' }}
+          onChange={e => { setSort(e.target.value as KnowledgeSort); setPage(0); }}
+          sx={{ fontSize: 13, borderRadius: '14px', minWidth: 0, minHeight: 42,
+            '@container knowledge (max-width: 300px)': { fontSize: 12, '& .MuiSelect-select': { pl: 1, pr: '22px !important' }, '& .MuiSelect-icon': { right: 2 } } }}>
+          <MenuItem value="default">Baru dibuat</MenuItem>
+          <MenuItem value="updated">Baru diperbarui</MenuItem>
+          <MenuItem value="title">Judul A–Z</MenuItem>
+        </Select>
+      </Box>
+      {!loading && !error && !!filtered.length && <Stack direction="row" sx={{
+        alignItems: 'center', gap: 1, flexWrap: 'wrap', justifyContent: 'space-between',
+        bgcolor: selected.length ? 'var(--workspace-selected)' : 'background.paper',
+        color: selected.length ? 'var(--workspace-on-selected)' : 'text.secondary',
+        px: 1.5, py: .5, minHeight: 50, borderBottom: '1px solid', borderColor: 'divider',
+        '@container knowledge (max-width: 529px)': { px: .75, gap: .25 },
+      }}>
+        <FormControlLabel sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: 13 } }}
+          label={selected.length ? selected.length + ' dipilih' : 'Pilih halaman ini'}
+          control={<Checkbox checked={selectedOnPage === visible.length} indeterminate={selectedOnPage > 0 && selectedOnPage < visible.length}
+            disabled={bulkBusy} onChange={e => selectPage(e.target.checked)}
+            slotProps={{ input: { 'aria-label': 'Pilih semua pengetahuan di halaman ini' } }} sx={{ p: 1 }} />} />
+        <Stack direction="row" sx={{ flex: 1, minWidth: 'min(100%,180px)', display: selected.length ? 'flex' : 'none',
+          alignItems: 'center', gap: .5, flexWrap: 'wrap', '& .MuiButton-root': { minHeight: 36 } }}>
+          {filtered.length > visible.length && selected.length < Math.min(filtered.length, 500) &&
+            <Button size="small" disabled={bulkBusy} onClick={() => setSelectedIDs(filtered.slice(0, 500).map(k => k.id))}>
+              {filtered.length > 500 ? 'Pilih 500 hasil pertama' : `Pilih semua hasil (${filtered.length})`}
+            </Button>}
+          <Button size="small" disabled={bulkBusy} onClick={() => setSelectedIDs([])}>Batal pilih</Button>
+          {filter === 'draft' && <Button size="small" variant="contained" disabled={!selected.length || bulkBusy} onClick={() => askBulk('publish')}>
+            {bulk.isPending && bulk.variables?.action === 'publish' ? 'Menerbitkan…' : 'Terbitkan terpilih'}
+          </Button>}
+          {filter !== 'archived' && <Button size="small" disabled={!selected.length || bulkBusy} onClick={() => askBulk('archive')}>
+            {bulk.isPending && bulk.variables?.action === 'archive' ? 'Mengarsipkan…' : 'Arsipkan terpilih'}
+          </Button>}
+          <Button size="small" color="error" disabled={!selected.length || bulkBusy} onClick={() => askDelete(selected)}>Hapus terpilih</Button>
+        </Stack>
+        <Stack direction="row" sx={{ alignItems: 'center', flexWrap: 'wrap', columnGap: .5, ml: 'auto' }}>
+          <Typography variant="caption" aria-live="polite" sx={{ mr: .75, fontVariantNumeric: 'tabular-nums' }}>
+            {filtered.length > 12 ? `${currentPage * 12 + 1}–${currentPage * 12 + visible.length} dari ${filtered.length}` : filtered.length + ' bahan'}
+          </Typography>
+          {filtered.length > 12 && <>
+            <IconButton aria-label="Sebelumnya" size="small" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}><PreviousIcon /></IconButton>
+            <IconButton aria-label="Berikutnya" size="small" disabled={(currentPage + 1) * 12 >= filtered.length} onClick={() => setPage(currentPage + 1)}><NextIcon /></IconButton>
+          </>}
         </Stack>
       </Stack>}
+      {error ? <Alert severity="error" sx={{ m: 2 }} action={<Button onClick={() => void qc.refetchQueries({ queryKey: ['agent', agentId, 'knowledge'] })}>Coba lagi</Button>}>
+        Pengetahuan belum bisa dimuat.
+      </Alert> : loading ? <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress size={24} aria-label="Memuat pengetahuan" /></Box>
+        : !filtered.length ? <Box sx={{ px: 2, py: 4, textAlign: 'center' }}>
+          <WorkspaceIllustration kind={query || source ? 'search' : 'knowledge'} size={144} />
+          <Typography sx={{ fontWeight: 500, fontSize: 18, mt: 1 }}>
+            {query || source ? 'Tidak ada hasil pencarian' : filter === 'draft' ? 'Tidak ada draf yang menunggu tinjauan' : filter === 'published' ? 'Belum ada pengetahuan aktif' : 'Arsip masih kosong'}
+          </Typography>
+          {query || source ? <Button onClick={() => { setSource(''); setQuery(''); resetPage(); }}>Reset pencarian dan sumber</Button> :
+            <Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>
+              {filter === 'archived' ? 'Bahan yang diarsipkan tidak dipakai untuk menjawab pelanggan.' :
+                filter === 'draft' ? 'Bahan baru akan muncul di sini sebelum diterbitkan.' : 'Tambahkan bahan, lalu tinjau dan terbitkan draf untuk dipakai asisten.'}
+            </Typography>}
+        </Box> : <>
+          <KnowledgeColumns />
+          <Box component="ul" sx={{ listStyle: 'none', p: 0, m: 0 }}>
+            {visible.map(k => <KnowledgeRow key={k.id} item={k} checked={selectedIDs.includes(k.id)} busy={bulkBusy} limitReached={selected.length >= 500}
+              onCheck={checked => setSelectedIDs(checked ? [...selected.map(item => item.id), k.id] : selectedIDs.filter(id => id !== k.id))}
+              onEdit={() => onEdit(k)} onReview={() => openReview(k)} onDelete={() => askDelete([k])} />)}
+          </Box>
+        </>}
     </Paper>
-    {error ? <Alert severity="error">Pengetahuan belum bisa dimuat.</Alert> : loading ? <CircularProgress size={24} aria-label="Memuat pengetahuan" /> : !filtered.length ? <Paper variant="outlined" sx={{ p: 3 }}>
-      <Typography sx={{ fontWeight: 600 }}>{filter === 'draft' ? 'Tidak ada bahan yang menunggu tinjauan' : filter === 'published' ? 'Belum ada pengetahuan aktif yang cocok' : 'Arsip masih kosong'}</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>Bahan yang baru ditambahkan tersedia di “Perlu ditinjau”. Periksa isinya sebelum menerbitkan.</Typography>
-    </Paper> : visible.map(k => <Paper variant="outlined" key={k.id} sx={{ p: { xs: 1.5, sm: 2 }, borderColor: selectedIDs.includes(k.id) ? 'primary.main' : 'divider' }}>
-      <Stack direction={{ xs: 'column', sm: 'row' }} sx={{ justifyContent: "space-between", gap: 1 }}>
-        <Stack direction="row" sx={{ gap: 1, minWidth: 0 }}><Checkbox size="small" sx={{ alignSelf: 'flex-start', mt: -.75, ml: -.75 }} checked={selectedIDs.includes(k.id)} disabled={bulkBusy || !selectedIDs.includes(k.id) && selected.length >= 500} onChange={e => setSelectedIDs(current => e.target.checked ? [...current, k.id] : current.filter(id => id !== k.id))} slotProps={{ input: { 'aria-label': `Pilih pengetahuan: ${k.question}` } }} />
-        {k.image_url && <Box component="img" src={k.image_url} alt="Gambar bahan" loading="lazy" sx={{ width: 64, height: 64, flexShrink: 0, objectFit: 'contain', borderRadius: 1, bgcolor: 'action.hover', display: { xs: 'none', sm: 'block' } }} />}
-        <Box sx={{ minWidth: 0 }}><Typography sx={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{k.question}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: .5, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{k.answer}</Typography>
-          <Stack direction="row" sx={{gap: .75, flexWrap: "wrap",  mt: 1.5 }}><Chip size="small" variant="outlined" label={k.scope === 'general' || !k.scope ? 'Umum' : k.scope} /><Chip size="small" variant="outlined" label={k.source === 'pdf' ? 'PDF' : k.source === 'correction' ? 'Koreksi simulasi' : k.source === 'web' ? 'Website' : k.source === 'manual' ? 'Teks' : 'Bahan teks'} />{k.image_url && <Chip size="small" variant="outlined" label="Gambar" />}{k.supersedes_id ? <Chip size="small" color="warning" label={`Revisi #${k.supersedes_id}`} /> : null}</Stack>
-        </Box></Stack>
-        <Stack direction="row" sx={{ gap: .5, alignSelf: "flex-start", flexShrink: 0, flexWrap: 'wrap' }}><Button size="small" disabled={bulkBusy} onClick={() => onEdit(k)}>Edit</Button><Button size="small" variant="outlined" disabled={bulkBusy} onClick={() => openReview(k)}>{filter === 'draft' ? 'Tinjau' : 'Detail'}</Button><Button size="small" color="error" disabled={bulkBusy} onClick={() => askDelete([k])} aria-label={`Hapus pengetahuan: ${k.question}`}>Hapus</Button></Stack>
-      </Stack>
-    </Paper>)}
-    {filtered.length > 12 && <Stack direction="row" spacing={1} sx={{ justifyContent: "center" }}><Button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Sebelumnya</Button><Typography sx={{ alignSelf: 'center' }}>{currentPage + 1} / {Math.ceil(filtered.length / 12)}</Typography><Button disabled={(currentPage + 1) * 12 >= filtered.length} onClick={() => setPage(currentPage + 1)}>Berikutnya</Button></Stack>}
-    <Dialog open={!!review} onClose={() => !mutation.isPending && setReview(null)} maxWidth="md" fullWidth>
+    <Dialog open={!!review} onClose={() => !mutation.isPending && setReview(null)} maxWidth="sm" fullWidth slotProps={{ paper: { sx: { overflowWrap: "anywhere", m: { xs: 1.5, sm: 3 }, width: "calc(100% - 24px)" } } }}>
       <DialogTitle>Tinjau pengetahuan</DialogTitle><DialogContent dividers sx={{ p: { xs: 2, sm: 3 } }}><Stack spacing={2}>
         <Typography sx={{ fontWeight: 700 }}>{review?.question}</Typography>
         {review?.image_url && <Box component="img" src={review.image_url} alt="Gambar bahan" sx={{ width: '100%', maxHeight: 300, objectFit: 'contain', borderRadius: 1, bgcolor: 'action.hover' }} />}

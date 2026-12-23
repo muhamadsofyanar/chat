@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import Swal from 'sweetalert2';
 
@@ -19,11 +19,16 @@ const swal = Swal.mixin({
 });
 
 /** Konfirmasi ya/tidak. Return true kalau user klik Ya. */
-export async function swalConfirm(title: string, text?: string, confirmButtonText = 'Ya'): Promise<boolean> {
+export async function swalConfirm(title: string, text?: string, confirmButtonText = 'Ya', style?: 'workspace'): Promise<boolean> {
+  const workspace = style === 'workspace';
   const result = await swal.fire({
     title,
     text,
-    icon: 'question',
+    icon: workspace ? undefined : 'question',
+    ...(workspace && {
+      customClass: { popup: 'workspace-confirm' },
+      reverseButtons: true, focusCancel: true, focusConfirm: false,
+    }),
     showCancelButton: true,
     confirmButtonText,
     cancelButtonText: 'Batal',

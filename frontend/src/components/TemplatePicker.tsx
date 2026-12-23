@@ -1,15 +1,21 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { memo, useEffect, useRef, useState } from 'react';
 import { Button, Menu, MenuItem, ListItemText, Typography, Chip, CircularProgress, Stack } from '@mui/material';
 import TextSnippetIcon from '@mui/icons-material/TextSnippetOutlined';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
+import AddIcon from '@mui/icons-material/AddRounded';
+import SyncIcon from '@mui/icons-material/SyncRounded';
 import { useTemplates } from '../hooks';
+import type { InboxTemplates } from './inbox/useInboxTemplates';
 import { loadTemplateAttachment } from '../services/templateAttachment';
 import { swalToast } from '../services/swal';
 import type { Template } from '../types';
+import TemplateEditor from './templates/TemplateEditor';
 
 interface Props {
+  inbox?: InboxTemplates;
+  onAdd?: () => void;
   agentId: number;
   onPick: (body: string, attachment?: File) => void;
   supportsAttachment?: boolean;
@@ -24,8 +30,11 @@ interface Props {
 
 // TemplatePicker = tombol kecil untuk menyisipkan isi template ke composer pesan.
 // Dipakai di Inbox, Broadcast, dan Jadwal.
-const TemplatePicker = memo(function TemplatePicker({ agentId, onPick, supportsAttachment = false, size = 'small', variant = 'outlined', label = 'Template', compact = false, iconOnly = false, disabled = false, onLoadingChange }: Props) {
-  const { data: templates } = useTemplates(agentId);
+const TemplatePicker = memo(function TemplatePicker({ agentId, inbox, onAdd, onPick, supportsAttachment = false, size = 'small', variant = 'outlined', label = 'Template', compact = false, iconOnly = false, disabled = false, onLoadingChange }: Props) {
+  const local = useTemplates(agentId, !inbox);
+  const templates = inbox?.data ?? local.data;
+  const [adding, setAdding] = useState(false);
+  const status = inbox || local;
   const [anchor, setAnchor] = useState<null | HTMLElement>(null);
   const [loadingId, setLoadingId] = useState<number | null>(null);
   const pending = useRef<AbortController | null>(null);
@@ -56,21 +65,24 @@ const TemplatePicker = memo(function TemplatePicker({ agentId, onPick, supportsA
   return (
     <>
       <Button aria-label="Pilih template" title={label} disabled={disabled || loadingId !== null} size={size} variant={variant} startIcon={loadingId !== null ? <CircularProgress size={16} /> : iconOnly ? undefined : <TextSnippetIcon fontSize="small" />}
-        onClick={e => setAnchor(e.currentTarget)} sx={{ flexShrink: 0 }}>
+        onClick={e => { void inbox?.refresh(); setAnchor(e.currentTarget); }} sx={{ flexShrink: 0 }}>
         {iconOnly ? <TextSnippetIcon fontSize="small" /> : <Typography component="span" sx={{ display: compact ? { xs: 'none', sm: 'inline' } : 'inline', fontSize: 'inherit', fontWeight: 'inherit' }}>{label}</Typography>}
       </Button>
       <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}
-        slotProps={{ paper: { sx: { maxWidth: 360, maxHeight: 360 } } }}>
+        slotProps={{ paper: { sx: { maxWidth: 'min(360px, calc(100vw - 32px))', maxHeight: 360, borderRadius: '18px' } } }}>
         {(!templates || templates.length === 0) ? (
-          <MenuItem disabled>
-            <Typography variant="body2" color="text.secondary">Belum ada template. Buat di menu Template.</Typography>
+          <MenuItem disabled={!status.isError} onClick={() => void status.refetch()}>
+            <Typography variant="body2" color="text.secondary">
+              {status.isPending ? 'Memuat template…' : status.isError ? 'Muat ulang template' : 'Belum ada template.'}
+            </Typography>
           </MenuItem>
         ) : templates.map(t => (
-          <MenuItem key={t.id} disabled={loadingId !== null} onClick={() => void pick(t)} sx={{ display: 'block', py: 1 }}>
+          <MenuItem key={t.id} disabled={loadingId !== null} onClick={() => void pick(t)} sx={{ display: 'block', py: 1, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
             <ListItemText
               primary={(
                 <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                   <Typography sx={{ fontWeight: 600, flex: 1 }} noWrap>{t.title}</Typography>
+                  {t.id < 0 && <Typography variant="caption" color="text.secondary">WhatsApp</Typography>}
                   {loadingId === t.id && <CircularProgress size={14} />}
                   {t.file_name && (
                     <Chip
@@ -86,7 +98,19 @@ const TemplatePicker = memo(function TemplatePicker({ agentId, onPick, supportsA
             />
           </MenuItem>
         ))}
+        {(inbox ? inbox.canManage : !templates?.length && !local.isPending) &&
+          <MenuItem onClick={() => {
+            setAnchor(null);
+            if (onAdd) onAdd(); else setAdding(true);
+          }} sx={{ gap: 1, color: 'primary.main', fontSize: 14, borderTop: 1, borderColor: 'divider' }}>
+            <AddIcon fontSize="small" /> Tambah template
+          </MenuItem>}
+        {inbox?.canManage && inbox.connected && <MenuItem disabled={inbox.update.isPending}
+          onClick={inbox.sync} sx={{ gap: 1, fontSize: 14 }}>
+          {inbox.update.isPending ? <CircularProgress size={20} /> : <SyncIcon fontSize="small" />} Sinkronkan dari WhatsApp
+        </MenuItem>}
       </Menu>
+      {adding && <TemplateEditor agentId={agentId} template={{}} onClose={() => setAdding(false)} />}
     </>
   );
 });

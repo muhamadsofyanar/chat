@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package models
 
@@ -15,6 +15,7 @@ const (
 	BroadcastFailed          = "failed"
 	BroadcastCancelRequested = "cancel_requested"
 	BroadcastCancelled       = "cancelled"
+	BroadcastExpired         = "expired"
 )
 
 // Broadcast = satu kampanye pesan massal milik sebuah agent.
@@ -22,6 +23,10 @@ type Broadcast struct {
 	ID       uint `gorm:"primaryKey" json:"id"`
 	TenantID uint `gorm:"index;not null" json:"tenant_id"`
 	AgentID  uint `gorm:"index;not null" json:"agent_id"` // nomor utama (pertama di pool); dipakai untuk klaim & log
+	// Nil keys keep campaigns created without an API key independent.
+	RequestKeyHash *string `gorm:"size:64;uniqueIndex" json:"-"`
+	RequestHash    string  `gorm:"size:64" json:"-"`
+	Uncertain      int     `gorm:"not null;default:0" json:"uncertain"`
 	// AgentIDs = daftar nomor (agent) yang ikut rotasi, JSON array mis. "[12,18,5]". Kosong =
 	// broadcast satu-nomor (pakai AgentID saja). Penerima dibagi sticky antar nomor pool ini.
 	AgentIDs string `gorm:"type:text" json:"agent_ids,omitempty"`
@@ -80,10 +85,14 @@ type BroadcastRecipient struct {
 	Name      string            `json:"name"`
 	Variables map[string]string `gorm:"serializer:json;type:longtext" json:"variables,omitempty"`
 	// AgentID = nomor (agent) yang mengirim penerima ini. Untuk rotasi nomor.
-	AgentID uint       `gorm:"index" json:"agent_id"`
-	Status  string     `gorm:"size:16;default:pending" json:"status"` // pending, sent, failed, skipped
-	Error   string     `json:"error"`
-	SentAt  *time.Time `json:"sent_at"`
+	AgentID        uint       `gorm:"index;index:idx_recipient_msg,priority:1;index:idx_blast_recent,priority:1" json:"agent_id"`
+	Account        string     `gorm:"size:32;index:idx_blast_recent,priority:2" json:"-"`
+	MessageID      string     `gorm:"size:64;index:idx_recipient_msg,priority:2" json:"message_id,omitempty"`
+	DeliveryStatus string     `gorm:"size:24" json:"delivery_status,omitempty"`
+	AttemptedAt    *time.Time `gorm:"index:idx_blast_recent,priority:3" json:"attempted_at,omitempty"`
+	Status         string     `gorm:"size:16;default:pending" json:"status"` // pending, sending, uncertain, sent, failed, skipped
+	Error          string     `json:"error"`
+	SentAt         *time.Time `json:"sent_at"`
 }
 
 // OptOut = kontak yang minta berhenti menerima pesan (balas STOP/BERHENTI).

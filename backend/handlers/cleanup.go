@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -34,11 +34,29 @@ func cleanupMedia(days int) {
 	// A schedule may be months away, while interrupted broadcasts may resume
 	// after the normal Inbox media retention period. Keep their source files.
 	protected := map[string]bool{}
-	var scheduledPaths, broadcastPaths []string
+	var scheduledPaths, storyPaths, broadcastPaths, jobPaths, reminderPaths []string
+	if database.DB.Migrator().HasTable(&models.FollowUpTask{}) {
+		if err := database.DB.Model(&models.FollowUpTask{}).Where("status IN ? AND media_path <> ''", []string{"pending", "sending", "uncertain"}).Pluck("media_path", &reminderPaths).Error; err != nil {
+			log.Printf("Media cleanup ditunda: pengingat CS: %v", err)
+			return
+		}
+	}
+	if database.DB.Migrator().HasTable(&models.InboxJob{}) {
+		if err := database.DB.Model(&models.InboxJob{}).Where("status IN ? AND media_path <> ''", []string{"scheduled", "paused", "sending"}).Pluck("media_path", &jobPaths).Error; err != nil {
+			log.Printf("Media cleanup ditunda: jadwal Inbox: %v", err)
+			return
+		}
+	}
 	if err := database.DB.Model(&models.ScheduledMessage{}).
 		Where("status IN ? AND media_path <> ''", []string{"scheduled", "running"}).
 		Pluck("media_path", &scheduledPaths).Error; err != nil {
 		log.Printf("Media cleanup ditunda: gagal membaca lampiran jadwal: %v", err)
+		return
+	}
+	if err := database.DB.Model(&models.ScheduledStatus{}).
+		Where("status IN ? AND media_path <> ''", []string{"scheduled", "running"}).
+		Pluck("media_path", &storyPaths).Error; err != nil {
+		log.Printf("Media cleanup ditunda: gagal membaca lampiran Status: %v", err)
 		return
 	}
 	if err := database.DB.Model(&models.Broadcast{}).
@@ -47,8 +65,10 @@ func cleanupMedia(days int) {
 		log.Printf("Media cleanup ditunda: gagal membaca lampiran Blast: %v", err)
 		return
 	}
-	for _, path := range append(scheduledPaths, broadcastPaths...) {
-		protected[filepath.Clean(path)] = true
+	for _, paths := range [][]string{scheduledPaths, storyPaths, broadcastPaths, jobPaths, reminderPaths} {
+		for _, path := range paths {
+			protected[filepath.Clean(path)] = true
+		}
 	}
 	filepath.WalkDir("data/media", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

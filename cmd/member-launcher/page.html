@@ -6,29 +6,45 @@
   {{if .Busy}}<meta http-equiv="refresh" content="2">{{end}}
   <title>ChatLoop</title>
   <style>
-    :root { font-family: system-ui, sans-serif; color: #202824; background: #fff; color-scheme: light; }
-    body { margin: 0; padding: 40px 20px; }
-    main { max-width: 440px; margin: auto; }
-    h1 { font-size: 24px; margin: 0 0 8px; }
-    p { line-height: 1.5; margin: 12px 0; }
-    label { display: block; font-size: 14px; font-weight: 600; margin: 16px 0 6px; }
-    input { box-sizing: border-box; width: 100%; font: inherit; padding: 10px 12px; border: 1px solid #a9b2ad; border-radius: 4px; }
-    input:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #187244; outline-offset: 3px; }
-    button, .button { display: inline-block; box-sizing: border-box; background: #187244; color: white; border: 1px solid #187244; border-radius: 4px; font: inherit; font-weight: 600; padding: 11px 16px; text-align: center; text-decoration: none; cursor: pointer; margin-top: 20px; }
+    :root { font: 15px/1.5 system-ui, sans-serif; color-scheme: light dark;
+      --bg: #f1f5fb; --surface: #fff; --ink: #192434; --muted: #516071; --line: #d6dfea; --action: #155fc7; --on-action: white; --alert: #b3261e; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #141619; --surface: #202327; --ink: #edf1f7; --muted: #b3bfce; --line: #424955; --action: #a5c8ff; --on-action: #063069; --alert: #ffb4ab; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); min-height: 100vh; padding: clamp(12px,4vh,56px) 14px;
+      display: grid; place-items: center; background: var(--bg); }
+    main { width: min(100%, 470px); background: var(--surface); border-radius: 28px; padding: clamp(21px,5vw,36px);
+      box-shadow: 0 12px 44px #142d5710; }
+    h1 { display: flex; align-items: center; gap: 10px; font-size: 25px; font-weight: 620; letter-spacing: -.8px; margin: 0 0 22px; }
+    h1 small { padding-top: 6px; font-size: 12px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+    [role=status] { font-size: 22px; letter-spacing: -.55px; font-weight: 500; }
+    progress { width: 100%; height: 7px; accent-color: var(--action); }
+    p { margin: 6px 0; }
+    label { display: block; font-size: 14px; font-weight: 550; margin: 15px 0 6px; }
+    input { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px;
+      background: var(--surface); color: var(--ink); }
+    :focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+    button, .button { display: inline-block; background: var(--action); color: var(--on-action); border: 0;
+      border-radius: 32px; font: inherit; font-weight: 600; padding: 12px 20px; text-decoration: none; text-align: center;
+      cursor: pointer; margin-top: 20px; }
     .primary { width: 100%; }
-    .text-button { background: transparent; color: #536059; border: 0; padding: 8px 0; font-size: 14px; font-weight: 400; }
-    .muted, small { color: #536059; font-size: 14px; }
-    .error { color: #9e2929; border-left: 3px solid #bd3737; padding-left: 12px; }
-    .account { border-block: 1px solid #e3e7e4; padding: 12px 0; margin: 20px 0; }
-    details { margin-top: 24px; font-size: 14px; }
-    summary { cursor: pointer; color: #536059; }
-    a { color: #187244; }
-    footer { border-top: 1px solid #e3e7e4; margin-top: 28px; padding-top: 8px; }
+    button:hover, .button:hover { filter: brightness(.93); }
+    .text-button { background: transparent; color: var(--muted); padding: 6px 0; font-size: 14px; font-weight: 550; margin: 0; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .error { color: var(--alert); padding: 4px 0; overflow-wrap: anywhere; }
+    .account { border-block: 1px solid var(--line); padding: 10px 0; margin: 15px 0; overflow-wrap: anywhere; }
+    details { margin-top: 18px; font-size: 14px; }
+    summary { cursor: pointer; color: var(--action); }
+    a { color: var(--action); }
+    footer { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; }
+    footer p { margin: 3px 0 0; }
+    @media (max-width: 480px) { input { font-size: 16px; } main { border-radius: 21px; } }
   </style>
 </head>
 <body>
   <main>
-    <h1>ChatLoop</h1>
+    <h1>ChatLoop <small>by NgertiKode.id</small></h1>
     <p role="status">{{.Status}}</p>
     {{if .Problem}}<p class="error" role="alert">{{.Problem}}</p>{{end}}
 
@@ -43,6 +59,7 @@
     {{if .Ready}}
       <a class="button primary" href="{{.DashboardURL}}">Buka ChatLoop</a>
     {{else if .Busy}}
+      <progress aria-label="Menyiapkan ChatLoop"></progress>
       <p class="muted">Mohon tunggu. ChatLoop akan terbuka setelah siap.</p>
     {{else if .Configured}}
       <form method="post" action="/retry">
@@ -54,24 +71,24 @@
         <p>Isi hanya jika Anda menerima key pengganti.</p>
         <form method="post" action="/license">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
-          <label for="license">Key lisensi baru</label>
+          <label for="license">Kode lisensi baru</label>
           <input id="license" name="license" autocomplete="off" maxlength="128" required>
           <button type="submit">Simpan dan buka</button>
         </form>
       </details>
     {{else if .CanSetup}}
-      <p class="muted">Cukup isi sekali di komputer ini.</p>
+      <p class="muted">Masukkan lisensi dari area member dan buat akun admin.</p>
       <form method="post" action="/setup">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <label for="license">Key lisensi</label>
-        <input id="license" name="license" autocomplete="off" maxlength="128" value="{{.LicenseInput}}" required>
-        <label for="username">Username untuk login</label>
+        <label for="license">Kode lisensi</label>
+        <input id="license" name="license" autocomplete="off" maxlength="128" value="{{.LicenseInput}}" autocapitalize="none" spellcheck="false" required>
+        <label for="username">Username admin</label>
         <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[A-Za-z0-9_.\-]{3,64}" minlength="3" maxlength="64" value="{{.Username}}" required>
         <label for="password">Buat password</label>
         <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required>
         <label for="confirm">Ulangi password</label>
         <input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="72" required>
-        <p class="muted">Password 12–72 karakter: huruf, angka, atau simbol ! @ . _ -. Simpan username dan password Anda.</p>
+        <p class="muted">Gunakan 12–72 karakter. Simbol yang diizinkan ! @ . _ -</p>
         <button class="primary" type="submit">Simpan dan buka ChatLoop</button>
       </form>
     {{else}}
@@ -83,7 +100,7 @@
 
     <details>
       <summary>Bantuan</summary>
-      <p class="muted">Untuk membuka kembali, klik dua kali ChatLoop.exe. Data dan akun tetap tersimpan di komputer ini.</p>
+      <p class="muted">Data dan akun tersimpan di komputer ini. Buka kembali lewat ikon ChatLoop.</p>
       <a href="/diagnostics?token={{.CSRF}}">Unduh laporan diagnostik</a>
     </details>
     <footer>

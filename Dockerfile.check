@@ -1,0 +1,10 @@
+FROM golang:1.26.11-bookworm AS check
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY backend/ ./backend/
+RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /check ./backend/cmd/checkcopy
+FROM debian:bookworm-slim
+WORKDIR /copy
+COPY --from=check /check /check
+ENTRYPOINT ["/check"]

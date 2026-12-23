@@ -1,5 +1,6 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
+import WorkspaceIllustration from "./common/WorkspaceIllustration";
 import { useDeferredValue, useEffect, useState } from "react";
 import {
   Alert,
@@ -18,11 +19,11 @@ import {
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import SearchIcon from "@mui/icons-material/Search";
-import ScheduleIcon from "@mui/icons-material/ScheduleOutlined";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesomeOutlined";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import PageHeader from "./PageHeader";
 import FollowUpSequencesPanel from "./FollowUpSequencesPanel";
+import WhatsAppText from "./inbox/WhatsAppText";
 import FollowUpTaskDialog from "./FollowUpTaskDialog";
 import FollowUpNotificationSettings from "./FollowUpNotificationSettings";
 import { reminderTimeLabel } from "../followUpReminders";
@@ -179,9 +180,7 @@ export default function FollowUpPanel({
           </Alert>
         ) : !query.data.data.length ? (
           <Box sx={{ p: { xs: 3, sm: 5 }, textAlign: "center" }}>
-            <ScheduleIcon
-              sx={{ fontSize: 34, color: "text.secondary", mb: 1 }}
-            />
+            <WorkspaceIllustration kind={search ? 'search' : view === 'done' ? 'done' : 'schedule'} size={184} />
             <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
               {search
                 ? "Pelanggan tidak ditemukan"
@@ -285,7 +284,7 @@ export default function FollowUpPanel({
                       variant="body2"
                       sx={{ overflowWrap: "anywhere" }}
                     >
-                      {task.reason}
+                      <WhatsAppText text={task.reason} />
                     </Typography>
                     <Typography
                       variant="caption"
@@ -294,6 +293,7 @@ export default function FollowUpPanel({
                     >
                       {task.name && `+${task.number} · `}
                       {followUpDate(task.due_at)}
+                      {task.file_name && " · 1 file"}
                     </Typography>
                   </Box>
                   <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>

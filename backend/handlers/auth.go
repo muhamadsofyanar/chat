@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -77,7 +77,8 @@ func CORS() gin.HandlerFunc {
 			}
 		}
 		c.Header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization")
+		c.Header("Access-Control-Allow-Headers", "Content-Type,Authorization,X-API-Key,Idempotency-Key,Prefer,X-Queue-TTL-Seconds,X-WhatsApp-Account,If-None-Match")
+		c.Header("Access-Control-Expose-Headers", "Idempotency-Replayed,Retry-After")
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(204)
 			return
@@ -202,6 +203,16 @@ func CSRouteGuard() gin.HandlerFunc {
 			"/api/agents":              true, "/api/agents-status": true, "/api/agent-unread-summary": true,
 			"/api/agents/:id/wa/status": true, "/api/agents/:id/handoffs": true,
 			"/api/agents/:id/contacts": true, "/api/agents/:id/conversation": true,
+			"/api/agents/:id/contacts/preview":   true,
+			"/api/agents/:id/inbox/message-info": true, "/api/agents/:id/inbox/call-log": true,
+			"/api/agents/:id/inbox/group-members": true,
+			"/api/agents/:id/inbox/group-intro":   true,
+			"/api/agents/:id/inbox/customer":      true,
+			"/api/agents/:id/inbox/interactive":   true,
+			"/api/agents/:id/inbox/scheduled":     true,
+			"/api/agents/:id/inbox/peer":          true,
+			"/api/agents/:id/inbox/quick-replies": true,
+			"/api/agents/:id/templates":           true, "/api/agents/:id/templates/:tid/media": true,
 			"/api/agents/:id/conversation-work":     true,
 			"/api/agents/:id/pinned-messages":       true,
 			"/api/agents/:id/inbox/events":          true,
@@ -211,13 +222,19 @@ func CSRouteGuard() gin.HandlerFunc {
 			"/api/agents/:id/link-preview":    true,
 			"/api/agents/:id/crm/contacts":    true,
 			"/api/agents/:id/follow-up-tasks": true, "/api/agents/:id/follow-up-tasks/:taskID": true,
+			"/api/agents/:id/follow-up-tasks/:taskID/file": true,
 		},
 		"POST": {
 			"/api/follow-up-reminders/claim": true, "/api/follow-up-reminders/:taskID/snooze": true, "/api/agents/:id/handoffs/:sender/claim": true,
 			"/api/agents/:id/conversation-work/:sender": true,
 			"/api/agents/:id/conversation/read":         true, "/api/agents/:id/history-sync": true,
-			"/api/agents/:id/inbox/client-debug": true,
-			"/api/agents/:id/conversation/brief": true, "/api/agents/:id/send": true,
+			"/api/agents/:id/inbox/search":    true,
+			"/api/agents/:id/inbox/scheduled": true,
+			"/api/agents/:id/inbox/draft":     true,
+			"/api/agents/:id/inbox/contact":   true, "/api/agents/:id/messages/:cid/played": true,
+			"/api/agents/:id/messages/:cid/poll-vote": true,
+			"/api/agents/:id/inbox/client-debug":      true,
+			"/api/agents/:id/conversation/brief":      true, "/api/agents/:id/send": true,
 			"/api/agents/:id/send-media": true, "/api/agents/:id/typing": true,
 			"/api/agents/:id/crm/contacts": true, "/api/agents/:id/crm/contacts/import": true,
 			"/api/agents/:id/crm/contacts/bulk-tag": true, "/api/agents/:id/crm/contacts/bulk-stage": true,

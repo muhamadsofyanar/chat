@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -366,12 +366,13 @@ func BulkDeleteSavedContacts(c *gin.Context) {
 		return
 	}
 	var req struct {
-		IDs     []uint `json:"ids"`
-		All     bool   `json:"all"`
-		Q       string `json:"q"`
-		Tag     string `json:"tag"`
-		Stage   string `json:"stage"`
-		Segment string `json:"segment"`
+		IDs      []uint `json:"ids"`
+		All      bool   `json:"all"`
+		Q        string `json:"q"`
+		Tag      string `json:"tag"`
+		Stage    string `json:"stage"`
+		Segment  string `json:"segment"`
+		AdSource string `json:"ad_source"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": "Format data tidak valid"})
@@ -392,7 +393,7 @@ func BulkDeleteSavedContacts(c *gin.Context) {
 		return
 	}
 
-	f := crmFilter{Q: req.Q, Tag: req.Tag, Stage: req.Stage, Segment: req.Segment}
+	f := crmFilter{Q: req.Q, Tag: req.Tag, Stage: req.Stage, Segment: req.Segment, AdSource: req.AdSource}
 	if message := f.normalize(); message != "" {
 		c.JSON(400, gin.H{"error": message})
 		return

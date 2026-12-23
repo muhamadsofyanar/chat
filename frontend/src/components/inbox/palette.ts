@@ -1,24 +1,20 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useTheme } from '@mui/material/styles';
 
-/**
- * Inbox palette — Microsoft Fluent 2.
- * Light: white / #faf9f8 neutral surfaces, Fluent brand blue accent.
- * Dark:  Microsoft dark (Teams / Outlook) — neutral layered grays
- *        #201f1f canvas → #292929 surface → #323130 raised, hairline
- *        borders, no blue-black tint. Easier on the eyes for long shifts.
- */
+// Scoped to the Inbox so the dashboard keeps its own theme.
 export type InboxPalette = {
   panel: string;
   panelAlt: string;
   panelHeader: string;
   listHover: string;
   listActive: string;
-  listActiveBar: string;
+  chipActive: string;
+  onGreen: string;
   chatBg: string;
   bubbleIn: string;
   bubbleOut: string;
+  quoteSelf: string;
   bubbleBorderIn: string;
   bubbleBorderOut: string;
   green: string;
@@ -35,51 +31,67 @@ export type InboxPalette = {
 
 const light: InboxPalette = {
   panel: '#ffffff',
-  panelAlt: '#faf9f8',
+  panelAlt: '#f6f7f7',
   panelHeader: '#ffffff',
-  listHover: '#f5f5f5',
-  listActive: '#ebf3fc',
-  listActiveBar: '#0f6cbd',
-  chatBg: '#f5f5f5',
+  listHover: '#f6f7f7',
+  listActive: '#eef0f0',
+  chipActive: '#d9fdd3',
+  chatBg: '#efeae2',
   bubbleIn: '#ffffff',
-  bubbleOut: '#e8f0fe',
-  bubbleBorderIn: '#e1dfdd',
-  bubbleBorderOut: '#c7ddf5',
-  green: '#0f6cbd',
-  greenDark: '#115ea3',
-  meta: '#616161',
-  border: '#e1dfdd',
-  searchBg: '#f5f5f5',
-  tick: '#0f6cbd',
-  text: '#242424',
-  link: '#0f6cbd',
+  bubbleOut: '#d9fdd3',
+  quoteSelf: '#6850ae',
+  bubbleBorderIn: '#e8e9e8',
+  bubbleBorderOut: '#caedc6',
+  green: '#008069',
+  greenDark: '#007255',
+  onGreen: '#ffffff',
+  meta: '#54656f',
+  border: '#e2e6e7',
+  searchBg: '#f2f4f4',
+  tick: '#1d86be',
+  text: '#111b21',
+  link: '#0275a1',
   composerBg: '#ffffff',
   dayChipBg: '#ffffff',
 };
 
+// Fluent dark neutrals with a blue accent. Semantic WhatsApp labels keep their colours.
 const dark: InboxPalette = {
-  panel: '#292929',
-  panelAlt: '#242424',
-  panelHeader: '#292929',
-  listHover: '#323232',
-  listActive: '#3a3a3a',
-  listActiveBar: '#479ef5',
-  chatBg: '#1f1f1f',
+  panel: '#1f1f1f',
+  panelAlt: '#292929',
+  panelHeader: '#1f1f1f',
+  listHover: '#333333',
+  listActive: '#263d52',
+  chipActive: '#193957',
+  chatBg: '#141414',
   bubbleIn: '#292929',
-  bubbleOut: '#0e2a47',
-  bubbleBorderIn: '#3d3d3d',
-  bubbleBorderOut: '#1c4a73',
-  green: '#479ef5',
-  greenDark: '#62abf5',
-  meta: '#adadad',
+  bubbleOut: '#193957',
+  quoteSelf: '#b39aff',
+  bubbleBorderIn: '#383838',
+  bubbleBorderOut: '#254c70',
+  green: '#60abf5',
+  greenDark: '#86c4ff',
+  onGreen: '#071d32',
+  meta: '#bdbdbd',
   border: '#3d3d3d',
-  searchBg: '#3b3b3b',
-  tick: '#62abf5',
+  searchBg: '#292929',
+  tick: '#75ceff',
   text: '#f5f5f5',
-  link: '#62abf5',
+  link: '#96d3ff',
   composerBg: '#292929',
   dayChipBg: '#292929',
 };
+
+// Persist the WhatsApp color index unchanged across the list, filters and picker.
+export const WA_LABEL_COLORS = [
+  '#ff887e', '#56adff', '#f4cd46', '#ce86e9', '#60ce92',
+  '#ff9e4d', '#37cac2', '#f895bb', '#bb98fa', '#ef7776',
+  '#64b5f6', '#ffb44b', '#f4de79', '#c2d65a', '#88dcaa',
+  '#4cc4b4', '#70cde2', '#97bffe', '#ad91ff', '#d4a88c',
+];
+export function waLabelColor(index = 0) {
+  return WA_LABEL_COLORS[index] ?? WA_LABEL_COLORS[0];
+}
 
 export const inboxPalette = (mode: 'light' | 'dark'): InboxPalette => (mode === 'dark' ? dark : light);
 export const useInboxPalette = (): InboxPalette => inboxPalette(useTheme().palette.mode);

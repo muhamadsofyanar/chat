@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -14,6 +14,190 @@ import (
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 )
+
+func SetInboxMessagesStarred(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Sender  string   `json:"sender"`
+		IDs     []string `json:"message_ids"`
+		Starred *bool    `json:"starred"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.Starred == nil || len(req.IDs) == 0 {
+		c.JSON(400, gin.H{"error": "Pilih pesan terlebih dahulu"})
+		return
+	}
+	sender := services.NormalizeInboxSender(req.Sender)
+	if sender == "" || services.IsWhatsAppServiceSender(sender) || (strings.Contains(req.Sender, "@") && !services.IsGroupJID(req.Sender)) {
+		c.JSON(400, gin.H{"error": "Chat tidak valid"})
+		return
+	}
+	seen := make(map[string]bool, len(req.IDs))
+	for _, msgID := range req.IDs {
+		if strings.TrimSpace(msgID) == "" || seen[msgID] {
+			c.JSON(400, gin.H{"error": "Pilihan pesan tidak valid"})
+			return
+		}
+		seen[msgID] = true
+	}
+	var rows []models.ChatHistory
+	err := database.DB.WithContext(c.Request.Context()).Select("wa_msg_id", "participant_j_id", "media_type", "message", "reply", "from_human", "revoked", "delivery_status").
+		Where("agent_id = ? AND sender = ? AND wa_msg_id IN ?", id, sender, req.IDs).Find(&rows).Error
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Pesan belum dapat diperiksa"})
+		return
+	}
+	if len(rows) != len(req.IDs) {
+		c.JSON(404, gin.H{"error": "Sebagian pesan tidak ditemukan di chat ini"})
+		return
+	}
+	for _, row := range rows {
+		if !seen[row.WAMsgID] || !inboxMessageSent(row) || row.Revoked || row.MediaType == services.MediaViewOnce {
+			c.JSON(409, gin.H{"error": "Sebagian pesan tidak bisa diberi bintang"})
+			return
+		}
+		delete(seen, row.WAMsgID)
+	}
+	at, err := services.WA(id).SetMessagesStarred(c.Request.Context(), sender, rows, *req.Starred)
+	if err != nil {
+		c.JSON(502, gin.H{"error": "Bintang belum tersinkron. Periksa koneksi dan riwayat WhatsApp."})
+		return
+	}
+	if err := OnWAMessageStar(id, services.MessageStarUpdate{Sender: sender, IDs: req.IDs, Starred: *req.Starred, ChangedAt: at}); err != nil {
+		c.JSON(500, gin.H{"error": "Bintang di WhatsApp berubah. Status lokal belum tersimpan."})
+		return
+	}
+	c.JSON(200, gin.H{"ok": true})
+}
+
+func OnWAMessageStar(id uint, update services.MessageStarUpdate) error {
+	if id == 0 || update.Sender == "" || len(update.IDs) == 0 || update.ChangedAt.Year() < 2020 || update.ChangedAt.Year() > 2100 {
+		return nil
+	}
+	result := database.DB.Model(&models.ChatHistory{}).
+		Where("agent_id = ? AND sender = ? AND wa_msg_id IN ?", id, update.Sender, update.IDs).
+		Where("COALESCE(revoked, false) = false AND COALESCE(media_type, '') NOT IN ('call','system','view_once')").
+		Where("star_changed_at IS NULL OR star_changed_at < ? OR (star_changed_at = ? AND starred = ? AND ? = false)", update.ChangedAt, update.ChangedAt, true, update.Starred).
+		Updates(map[string]any{"starred": update.Starred, "star_changed_at": update.ChangedAt})
+	if result.Error == nil && result.RowsAffected > 0 {
+		publishInboxEvent(id, update.Sender, "star")
+	}
+	return result.Error
+}
+
+func SetInboxChatRead(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Sender string    `json:"sender"`
+		Read   *bool     `json:"read"`
+		LastAt time.Time `json:"last_at"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.Read == nil || req.LastAt.IsZero() {
+		c.JSON(400, gin.H{"error": "Chat, waktu pesan, dan status baca wajib diisi"})
+		return
+	}
+	sender := services.NormalizeInboxSender(req.Sender)
+	if sender == "" || services.IsWhatsAppServiceSender(sender) || (strings.Contains(req.Sender, "@") && !services.IsGroupJID(req.Sender)) {
+		c.JSON(400, gin.H{"error": "Chat tidak valid"})
+		return
+	}
+	var state models.InboxReadState
+	err := database.DB.WithContext(c.Request.Context()).Where("agent_id = ? AND sender = ?", id, sender).First(&state).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(404, gin.H{"error": "Chat tidak ditemukan"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Status chat belum dapat diperiksa"})
+		return
+	}
+	if state.LastMsgAt == nil || !state.LastMsgAt.Equal(req.LastAt) {
+		c.JSON(409, gin.H{"error": "Daftar chat berubah. Periksa pesan terbaru."})
+		return
+	}
+	at, err := services.WA(id).SetChatRead(c.Request.Context(), sender, *req.Read, *state.LastMsgAt)
+	if err != nil {
+		c.JSON(502, gin.H{"error": "WhatsApp belum mengonfirmasi perubahan status baca."})
+		return
+	}
+	if err := saveManualChatRead(state, *req.Read, at); err != nil {
+		c.JSON(500, gin.H{"error": "Status baca di WhatsApp berubah. Inbox belum tersinkron."})
+		return
+	}
+	c.JSON(200, gin.H{"data": gin.H{"sender": sender, "read": *req.Read}})
+}
+
+// Guard both the message position and the linked-device event clock. A new
+// incoming message during the network call must keep its unread badge.
+func saveManualChatRead(state models.InboxReadState, read bool, at time.Time) error {
+	updates := map[string]any{
+		"whats_app_state_at": inboxWAEventTime(at), "whats_app_synced": true,
+		"whats_app_unread_count": gorm.Expr("CASE WHEN whats_app_unread_count > 0 THEN whats_app_unread_count ELSE 1 END"),
+	}
+	if read {
+		updates["whats_app_unread_count"] = 0
+		updates["last_read_at"] = state.LastMsgAt
+	}
+	result := database.DB.Model(&models.InboxReadState{}).
+		Where("id = ? AND agent_id = ? AND sender = ? AND last_msg_at = ?", state.ID, state.AgentID, state.Sender, state.LastMsgAt).
+		Where("whats_app_state_at IS NULL OR whats_app_state_at <= ?", inboxWAEventTime(at)).
+		Updates(updates)
+	if result.Error == nil && result.RowsAffected > 0 {
+		publishInboxEvent(state.AgentID, state.Sender, "read")
+	}
+	return result.Error
+}
+
+// Pinning changes the WhatsApp chat, independently of starred or pinned messages.
+func SetInboxChatPinned(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Sender string `json:"sender"`
+		Pinned *bool  `json:"pinned"`
+	}
+	if c.ShouldBindJSON(&req) != nil || req.Pinned == nil {
+		c.JSON(400, gin.H{"error": "Chat dan status sematan wajib diisi"})
+		return
+	}
+	sender := services.NormalizeInboxSender(req.Sender)
+	if sender == "" || sender == "0" || sender == "16505361212" || (strings.Contains(req.Sender, "@") && !services.IsGroupJID(req.Sender)) {
+		c.JSON(400, gin.H{"error": "Chat tidak valid"})
+		return
+	}
+	var state models.InboxReadState
+	db := database.DB.WithContext(c.Request.Context())
+	err := db.Select("sender", "archived").Where("agent_id = ? AND sender = ?", id, sender).First(&state).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(404, gin.H{"error": "Chat tidak ditemukan"})
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": "Status chat belum bisa dibaca"})
+		return
+	}
+	if *req.Pinned && state.Archived {
+		c.JSON(409, gin.H{"error": "Keluarkan chat dari arsip terlebih dahulu"})
+		return
+	}
+	changedAt, err := services.WA(id).SetChatPinned(c.Request.Context(), sender, *req.Pinned)
+	if err != nil {
+		c.JSON(502, gin.H{"error": "Sematan belum dapat diubah di WhatsApp. Periksa koneksi dan batas sematan."})
+		return
+	}
+	if err := OnWAChatPin(id, services.ChatPinUpdate{Sender: sender, Pinned: *req.Pinned, ChangedAt: changedAt}); err != nil {
+		c.JSON(500, gin.H{"error": "Sematan di WhatsApp berubah. Status lokal belum tersimpan."})
+		return
+	}
+	c.JSON(200, gin.H{"data": gin.H{"sender": sender, "pinned": *req.Pinned}})
+}
 
 func OnWAChatPin(agentID uint, update services.ChatPinUpdate) error {
 	sender := services.NormalizeInboxSender(update.Sender)
@@ -91,6 +275,11 @@ func OnWAChatArchive(agentID uint, update services.ChatArchiveUpdate) error {
 			}
 		}
 		updates := map[string]any{"archived": update.Archived}
+		// WhatsApp automatically removes a pin on archive, even when the two
+		// events arrive separately. Preserve a newer explicit re-pin.
+		if update.Archived && !update.FromHistory && (state.PinChangedAt == nil || !state.PinChangedAt.After(update.ChangedAt)) {
+			updates["pinned"], updates["pin_changed_at"] = false, update.ChangedAt
+		}
 		if !update.FromHistory {
 			updates["archive_changed_at"] = update.ChangedAt
 			// Event live asli/aksi pengguna membuktikan percakapan masih
@@ -288,6 +477,7 @@ func ListPinnedMessages(c *gin.Context) {
 		row.MediaAvailable = strings.TrimSpace(row.MediaPath) != ""
 		row.MediaDownloadable = row.MediaAvailable || metadata[row.ID]
 		row.MediaMetadata = nil
+		describeMissingGroupDocument(row)
 		messages[row.WAMsgID] = row
 	}
 	views := make([]pinnedMessageView, 0, len(pins))

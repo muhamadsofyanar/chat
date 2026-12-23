@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package database
 
@@ -45,14 +45,17 @@ func Init() {
 	}
 
 	// Buat database-nya kalau belum ada (connect tanpa nama DB dulu).
-	rootDSN := fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local", user, pass, host, port)
-	if rootDB, err := gorm.Open(mysql.Open(rootDSN), &gorm.Config{}); err == nil {
-		rootDB.Exec("CREATE DATABASE IF NOT EXISTS `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
-		if sqlDB, e := rootDB.DB(); e == nil {
-			sqlDB.Close()
+	guarded := config.EnvBool("GOODWORKS_UPGRADE", false)
+	if !guarded {
+		rootDSN := fmt.Sprintf("%s:%s@tcp(%s:%s)/?charset=utf8mb4&parseTime=True&loc=Local", user, pass, host, port)
+		if rootDB, err := gorm.Open(mysql.Open(rootDSN), &gorm.Config{}); err == nil {
+			rootDB.Exec("CREATE DATABASE IF NOT EXISTS `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+			if sqlDB, e := rootDB.DB(); e == nil {
+				sqlDB.Close()
+			}
 		}
-	}
 
+	}
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=utf8mb4&parseTime=True&loc=Local", user, pass, host, port, name)
 	var err error
 	DB, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
@@ -68,13 +71,21 @@ func Init() {
 		sqlDB.SetConnMaxLifetime(time.Duration(config.EnvInt("DB_CONN_MAX_LIFETIME_MIN", 30)) * time.Minute)
 	}
 
+	var before int64
+	if guarded {
+		before, err = checkExistingData()
+		if err != nil {
+			fatalDatabaseStartup("Upgrade dihentikan sebelum migrasi", err)
+		}
+	}
 	if err := preflightCanonicalChatSchema(); err != nil {
 		fatalDatabaseStartup("Database tidak aman sebelum migrasi Inbox", err)
 	}
 	if err := DB.AutoMigrate(
 		&models.User{}, &models.UserAgentAssignment{}, &models.CSActivityLog{}, &models.LoginThrottle{}, &models.Agent{}, &models.ChatHistory{}, &models.InboxReadState{}, &models.Setting{},
-		&models.AITurn{},
-		&models.HistorySyncJob{}, &models.Knowledge{}, &models.Handoff{}, &models.HandoffNotification{}, &models.Contact{}, &models.ConversationMemory{},
+		&models.AITurn{}, &models.GatewayDelivery{}, &models.WADeviceHealth{},
+		&models.InboxArchiveBatch{}, &models.OutboundJob{}, &models.WebhookDelivery{},
+		&models.HistorySyncJob{}, &models.AdReferral{}, &models.Knowledge{}, &models.Handoff{}, &models.HandoffNotification{}, &models.Contact{}, &models.ConversationMemory{},
 		&models.CrawlJob{}, &models.CrawlPage{},
 		&models.Tenant{},
 		&models.Broadcast{}, &models.BroadcastRecipient{}, &models.OptOut{}, &models.ContactConsent{},
@@ -82,13 +93,14 @@ func Init() {
 		&models.Flow{}, &models.FlowSession{}, &models.OTPCode{},
 		&models.Template{},
 		&models.FollowUp{}, &models.FollowUpStep{}, &models.FollowUpEnrollment{}, &models.FollowUpTask{}, &models.ConversationWork{},
+		&models.InboxJob{}, &models.InboxCallRule{},
 		&models.PinnedMessage{}, &models.MessageReaction{}, &models.FollowUpReminderReceipt{}, &models.FollowUpNotificationSetting{}, &models.FollowUpNotificationDelivery{},
 		&models.Product{}, &models.ProductCheckoutSession{}, &models.ProductOrder{},
 		&models.AIForm{}, &models.AIFormSession{}, &models.AIFormSubmission{},
 		&models.AppSetting{},
 		&models.ClosingForm{}, &models.ClosingRecord{},
 		&models.ShippingCity{},
-		&models.GroupPreset{}, &models.GroupGuardConfig{}, &models.GroupModerationLog{},
+		&models.GroupGuardConfig{}, &models.GroupModerationLog{},
 		&models.MetaConversionEvent{},
 	); err != nil {
 		fatalDatabaseStartup("Migrasi database gagal", err)
@@ -113,6 +125,13 @@ func Init() {
 	seedSuperAdmin()
 	seedDefaultTenant()
 
+	if guarded {
+		var after int64
+		if err := DB.Table("chat_histories").Count(&after).Error; err != nil || after != before {
+			fatalDatabaseStartup("Periksa backup, jumlah chat tidak dapat dikonfirmasi", fmt.Errorf("sebelum=%d sesudah=%d err=%v", before, after, err))
+		}
+		log.Printf("[upgrade] chat sebelum=%d sesudah=%d", before, after)
+	}
 	log.Println("Database ready")
 }
 
@@ -549,6 +568,9 @@ func ensureCanonicalChatMessageIDs() error {
 		return fmt.Errorf("gagal mengaudit duplikat wa_msg_id: %w", err)
 	}
 
+	if len(duplicates) > 0 && config.EnvBool("GOODWORKS_UPGRADE", false) {
+		return fmt.Errorf("duplikat pesan ditemukan, penggabungan dibatalkan")
+	}
 	removed := int64(0)
 	for _, duplicate := range duplicates {
 		var rows []models.ChatHistory
@@ -1001,7 +1023,9 @@ func seedSuperAdmin() {
 	var n int64
 	DB.Model(&models.User{}).Where("is_super_admin = ?", true).Count(&n)
 	if n > 0 {
-		syncSuperAdminPassword() // jaga password/username super-admin sinkron dengan env
+		if !config.EnvBool("GOODWORKS_UPGRADE", false) {
+			syncSuperAdminPassword()
+		}
 		return
 	}
 	username := config.Env("SUPERADMIN_USERNAME", "superadmin")
@@ -1070,7 +1094,7 @@ func seedDefaultTenant() {
 	var agentCount int64
 	DB.Model(&models.Agent{}).Where("tenant_id = 1").Count(&agentCount)
 	if agentCount == 0 {
-		def := models.Agent{TenantID: 1, Name: "CS Utama", Tone: "ramah"}
+		def := models.NewWorkspaceAgent(1, "CS Utama")
 		DB.Create(&def)
 		DB.Model(&models.Knowledge{}).Where("agent_id = 0 OR agent_id IS NULL").Update("agent_id", def.ID)
 		DB.Model(&models.ChatHistory{}).Where("agent_id = 0 OR agent_id IS NULL").Update("agent_id", def.ID)

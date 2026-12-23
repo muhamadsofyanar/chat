@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,17 +35,63 @@ try {
   buildProtectedGo(root, './backend', path.join(stage, 'wa-server'), 'linux');
   fs.mkdirSync(path.join(stage, 'frontend'), { recursive: true });
   fs.cpSync(path.join(root, 'frontend/dist'), path.join(stage, 'frontend/dist'), { recursive: true });
-  fs.copyFileSync(path.join(root, '.env.example'), path.join(stage, '.env.example'));
+  const example = fs.readFileSync(path.join(root, '.env.example'), 'utf8')
+    .replace(/^DB_USER=root$/m, 'DB_USER=chatloop')
+    .replace(/^# Dibuat unik oleh npm run setup:env.*$/m, '# Kunci acak untuk instalasi ini. Simpan bersama cadangan .env.');
+  fs.writeFileSync(path.join(stage, '.env.example'), 'HOST=127.0.0.1\nPORT=3030\n' + example);
   fs.mkdirSync(path.join(stage, 'docs'));
-  for (const name of ['EULA.md', 'LICENSE-SECURITY.md', `UPDATE-v${version}.md`]) fs.copyFileSync(path.join(root, 'docs', name), path.join(stage, 'docs', name));
-  fs.writeFileSync(path.join(stage, 'MULAI-DI-LINUX.md'), `# ChatLoop ${version} untuk VPS Linux amd64\n\nPaket aplikasi ini berisi binary backend dan frontend siap pakai. Go dan Node.js tidak diperlukan untuk menjalankannya.\n\n1. Siapkan MySQL/MariaDB dan database khusus ChatLoop.\n2. Ekstrak ke direktori instalasi tetap. Salin .env.example menjadi .env, lalu isi database, JWT_SECRET acak minimal 32 karakter, akun admin, dan LICENSE_KEY. Lindungi .env dengan izin 600.\n3. Jalankan chmod +x wa-server, kemudian ./wa-server dari direktori paket. Aktivasi pertama memerlukan koneksi ke LMS.\n4. Untuk layanan menetap, gunakan systemd atau panel VPS dengan working directory dan pengguna sistem yang tetap. Pasang HTTPS melalui reverse proxy.\n\nSaat update: backup database dan data, hentikan layanan, ganti binary serta frontend di direktori yang sama, lalu jalankan kembali. Pertahankan .env, data, sesi WhatsApp, dan penyimpanan identitas pada akun sistem yang sama.\n\nMemindahkan folder ke server/direktori lain memerlukan pelepasan perangkat melalui akun LMS. Jangan menyalin folder untuk membuat instalasi tambahan dengan satu identitas. Container memerlukan machine-id sistem yang persisten dan unik.\n`);
+  fs.copyFileSync(path.join(root, 'docs', 'EULA.md'), path.join(stage, 'docs', 'EULA.md'));
+  // Prepare a private .env once without sourcing or overwriting member settings.
+  fs.writeFileSync(path.join(stage, 'mulai.sh'), String.raw`#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+umask 077
+if [ ! -e .env ] && [ ! -L .env ]; then
+  key=$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')
+  [ "$(printf %s "$key" | wc -c)" -eq 64 ] || exit 1
+  temp=$(mktemp ./.env-new.XXXXXXXX)
+  trap 'rm -f "$temp"' EXIT
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      JWT_SECRET=) printf 'JWT_SECRET=%s\n' "$key" ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < .env.example > "$temp"
+  ln "$temp" .env
+  echo "File .env sudah dibuat. Isi koneksi database, akun admin, dan LICENSE_KEY."
+  echo "Simpan, lalu jalankan ./mulai.sh lagi."
+  exit 0
+fi
+[ -f .env ] || { echo "Periksa file .env." >&2; exit 1; }
+exec ./wa-server
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(stage, 'MULAI-DI-LINUX.md'), `# ChatLoop ${version} untuk Linux x64
+
+Paket ini memuat aplikasi dan dashboard web. Siapkan database MySQL atau MariaDB dan pengguna khusus ChatLoop. Go dan Node.js tidak diperlukan.
+
+## Instalasi baru
+
+1. Ekstrak ZIP ke folder tetap. Buka terminal di folder chatloop-linux dengan akun pengguna biasa.
+2. Jalankan perintah berikut untuk membuat .env dengan JWT_SECRET acak.
+
+       chmod +x mulai.sh wa-server
+       ./mulai.sh
+
+3. Buka .env. Isi DB_HOST, DB_PORT, DB_USER, DB_PASS, dan DB_NAME sesuai database Anda. Tentukan SUPERADMIN_USERNAME dan SUPERADMIN_PASSWORD yang unik (12–72 byte). Isi LICENSE_KEY dari area member.
+4. Simpan, lalu jalankan ./mulai.sh lagi. Aktivasi pertama memerlukan internet.
+5. Buka http://127.0.0.1:3030/app di komputer yang sama. Tekan Ctrl+C untuk berhenti.
+
+## VPS
+
+Gunakan reverse proxy HTTPS ke 127.0.0.1:3030. Untuk systemd atau panel VPS, gunakan wa-server dengan direktori kerja dan akun sistem yang sama. Lindungi .env dengan izin 600.
+`);
   const files = walk(stage);
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   const dirty = Boolean(execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).trim());
   const manifest = { schema: 1, product: 'ChatLoop', version, target: 'linux-amd64', source: { commit, dirty }, license_protocol: 3, license_signature_pinned: true, license_signing_key_id: trust.key_id, obfuscator: null, obfuscation_scope: [], backend_obfuscated: false, debug_symbols_stripped: true, files: files.map(name => { const data = fs.readFileSync(path.join(stage, name)); return { path: name, bytes: data.length, sha256: hash(data) }; }) };
   fs.writeFileSync(path.join(stage, 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   const zip = new yazl.ZipFile();
-  for (const name of [...files, 'runtime-manifest.json']) zip.addFile(path.join(stage, name), `chatloop-linux/${name}`, { mode: name === 'wa-server' ? 0o100755 : 0o100644, mtime: new Date('2026-01-01T00:00:00Z') });
+  for (const name of [...files, 'runtime-manifest.json']) zip.addFile(path.join(stage, name), `chatloop-linux/${name}`, { mode: name === 'wa-server' || name === 'mulai.sh' ? 0o100755 : 0o100644, mtime: new Date('2026-01-01T00:00:00Z') });
   zip.end();
   await pipeline(zip.outputStream, fs.createWriteStream(`${output}.partial`));
   fs.renameSync(`${output}.partial`, output);

@@ -1,11 +1,9 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { useId, useState } from 'react';
-import { Alert, Box, Button, ButtonBase, Chip, CircularProgress, Collapse, IconButton, Stack, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, CircularProgress, IconButton, Stack, Tooltip, Typography } from '@mui/material';
 import NotesOutlinedIcon from '@mui/icons-material/NotesOutlined';
 import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
-import ExpandLessIcon from '@mui/icons-material/ExpandLess';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import CloseIcon from '@mui/icons-material/Close';
 import type { ConversationBrief } from '../../types';
 import type { ConversationWork } from '../../conversationWork';
 
@@ -27,7 +25,7 @@ const panelSx = { p: 1.5, minWidth: 0, border: '1px solid', borderColor: 'divide
 const headingSx = { fontSize: 12.5, fontWeight: 700, color: 'text.primary', mb: 0.75 };
 
 export default function ConversationBriefBar({
-  brief, work, loading, refreshing, onRefresh, onReload, error,
+  brief, work, loading, refreshing, onRefresh, onReload, onClose, error,
 }: {
   brief?: ConversationBrief;
   work?: ConversationWork;
@@ -35,22 +33,22 @@ export default function ConversationBriefBar({
   refreshing: boolean;
   onRefresh: () => void;
   onReload: () => void;
+  onClose: () => void;
   error?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const regionId = useId();
+  const close = <IconButton onClick={onClose} aria-label="Tutup ringkasan"><CloseIcon fontSize="small" /></IconButton>;
   if (loading && !brief) {
     return <Stack direction="row" spacing={1} role="status" sx={{ px: 2, py: 1.25, alignItems: 'center', borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.default' }}>
       <CircularProgress size={16} />
-      <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>Menyusun ringkasan…</Typography>
+      <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }}>Menyusun ringkasan…</Typography>{close}
     </Stack>;
   }
   if (!brief && error) {
-    return <Alert severity="warning" sx={{ borderRadius: 0 }} action={<Button onClick={onReload}>Coba lagi</Button>}>
+    return <Alert severity="warning" sx={{ borderRadius: 0 }} action={<><Button onClick={onReload}>Coba lagi</Button>{close}</>}>
       Ringkasan belum bisa dimuat.
     </Alert>;
   }
-  if (!brief) return null;
+  if (!brief) return <Alert severity="info" action={close}>Belum ada ringkasan untuk chat ini.</Alert>;
 
   // Work status can arrive before the refreshed brief after a resolve action.
   const resolved = work ? work.status === 'resolved' : brief.work_status === 'resolved';
@@ -64,15 +62,8 @@ export default function ConversationBriefBar({
   const stateColor = resolved ? 'primary.dark' : brief.waiting_for === 'cs' ? '#a45a13' : '#425a65';
   const pending = refreshing || brief.stale || reopened;
 
-  return <Box sx={{ flexShrink: 0, borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.default' }}>
-    <Stack direction="row" spacing={1} sx={{ px: { xs: 1.5, md: 2 }, py: 0.8, alignItems: 'center' }}>
-      <ButtonBase
-        onClick={() => setOpen(value => !value)}
-        aria-label={open ? 'Tutup ringkasan' : 'Buka ringkasan'}
-        aria-expanded={open}
-        aria-controls={regionId}
-        sx={{ flex: 1, minWidth: 0, minHeight: 44, gap: 1.25, textAlign: 'left', justifyContent: 'flex-start', borderRadius: '6px', '&.Mui-focusVisible': { outline: '2px solid #13874d', outlineOffset: 3 } }}
-      >
+  return <Box sx={{ flexShrink: 0, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
+    <Stack direction="row" spacing={1} sx={{ p: 1.25, alignItems: 'center' }}>
         <Box sx={{ width: 34, height: 34, flexShrink: 0, display: 'grid', placeItems: 'center', bgcolor: 'action.selected', color: 'primary.dark', borderRadius: '6px' }}>
           <NotesOutlinedIcon sx={{ fontSize: 20 }} />
         </Box>
@@ -84,20 +75,10 @@ export default function ConversationBriefBar({
             {pending ? 'Memperbarui ringkasan…' : [state, nextSteps[0]].filter(Boolean).join(' · ') || 'Ringkasan percakapan'}
           </Typography>
         </Box>
-      </ButtonBase>
-      <Chip label={stageLabels[stage] || 'Ringkasan'} size="small" variant="outlined" sx={{ height: 26, borderRadius: '5px !important', bgcolor: resolved ? 'action.selected' : 'background.paper', borderColor: resolved ? 'divider' : 'divider', color: resolved ? 'primary.dark' : 'text.secondary', fontWeight: 600, fontSize: 11.5 }} />
-      <IconButton
-        onClick={() => setOpen(value => !value)}
-        aria-label={open ? 'Ciutkan detail ringkasan' : 'Lihat detail ringkasan'}
-        aria-expanded={open}
-        aria-controls={regionId}
-        sx={{ width: 36, height: 36, borderRadius: '6px', color: 'text.secondary' }}
-      >
-        {open ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
-      </IconButton>
+      <Chip label={stageLabels[stage] || 'Ringkasan'} size="small" variant="outlined" sx={{ display: { xs: 'none', xl: 'inline-flex' }, height: 24, borderRadius: '5px !important', bgcolor: resolved ? 'action.selected' : 'background.paper', borderColor: resolved ? 'divider' : 'divider', color: resolved ? 'primary.dark' : 'text.secondary', fontWeight: 600, fontSize: 11.5 }} />
+      {close}
     </Stack>
-    <Collapse in={open}>
-      <Box id={regionId} role="region" aria-label="Ringkasan percakapan" sx={{ px: { xs: 1.5, md: 2 }, pb: 1.5, maxHeight: 'min(42vh, 380px)', overflowY: 'auto', overscrollBehavior: 'contain' }}>
+      <Box role="region" aria-label="Ringkasan percakapan" sx={{ px: { xs: 1.5, md: 2 }, pb: 1.5, maxHeight: 'min(42vh, 380px)', overflowY: 'auto', overscrollBehavior: 'contain' }}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1.4fr) minmax(0, 1fr)' }, gap: 1.25 }}>
           <Box sx={panelSx}>
             <Typography component="h3" sx={headingSx}>Ringkasan</Typography>
@@ -142,6 +123,5 @@ export default function ConversationBriefBar({
         </Stack>
         {(brief.enhancement_note || error) && <Typography sx={{ mt: 1, fontSize: 12, lineHeight: 1.5, color: 'text.secondary' }}>{brief.enhancement_note || 'Pembaruan belum berhasil. Ringkasan terakhir tetap ditampilkan.'}</Typography>}
       </Box>
-    </Collapse>
   </Box>;
 }

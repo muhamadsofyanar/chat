@@ -1,8 +1,9 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
+	"slices"
 	"sync"
 
 	"wa-assistant/backend/database"
@@ -52,24 +53,32 @@ func rememberReceipt(agentID uint, messageID, status string) {
 	earlyReceipts.next = (earlyReceipts.next + 1) % len(earlyReceipts.order)
 	earlyReceipts.status[key] = status
 }
-func reconcileBufferedReceipt(agentID uint, messageID string) {
+func reconcileBufferedReceipt(agentID uint, messageID string) string {
 	earlyReceipts.Lock()
 	status := earlyReceipts.status[receiptKey{agentID, messageID}]
 	earlyReceipts.Unlock()
-	if status != "" {
-		_ = applyDeliveryReceipt(agentID, []string{messageID}, status)
+	if status != "" && applyDeliveryReceipt(agentID, []string{messageID}, status) == nil {
+		return status
 	}
+	return ""
 }
-func applyDeliveryReceipt(agentID uint, messageIDs []string, status string) error {
-	query := database.DB.Model(&models.ChatHistory{}).Where("agent_id = ? AND wa_msg_id IN ?", agentID, messageIDs)
-	switch status {
-	case "delivered":
-		query = query.Where("delivery_status NOT IN ?", []string{"read", "read_inferred", "played"})
-	case "read":
-		query = query.Where("delivery_status <> ?", "played")
-	case "played":
-	default:
+
+// Only official acknowledgements advance a message beyond sent. The same
+// predicate is evaluated in SQL so an older history batch cannot undo a live receipt.
+func supersededDeliveryStatuses(next string) []string {
+	states := []string{"", "unknown", "uncertain", "pending_retry", "pending", "failed_send", "sent", "read_inferred", "delivered", "read", "played"}
+	index := slices.Index(states, next)
+	if index < 4 {
 		return nil
 	}
-	return query.Updates(map[string]any{"delivery_status": status, "send_error": "", "next_retry_at": nil}).Error
+	return states[:index]
+}
+
+func applyDeliveryReceipt(agentID uint, messageIDs []string, status string) error {
+	if receiptRank(status) == 0 {
+		return nil
+	}
+	return database.DB.Model(&models.ChatHistory{}).
+		Where("agent_id = ? AND wa_msg_id IN ? AND COALESCE(delivery_status, '') IN ?", agentID, messageIDs, supersededDeliveryStatuses(status)).
+		Updates(map[string]any{"delivery_status": status, "send_error": "", "next_retry_at": nil}).Error
 }

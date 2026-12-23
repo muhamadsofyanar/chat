@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import {
@@ -9,7 +9,6 @@ import {
 import AddIcon from '@mui/icons-material/Add';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
-import RuleIcon from '@mui/icons-material/RuleOutlined';
 import { useAutoReplies, useSaveAutoReply, useDeleteAutoReply } from '../hooks';
 import type { AutoReply } from '../types';
 import { swalConfirm } from '../services/swal';
@@ -59,7 +58,7 @@ export default function AutoReplyPanel({ agentId }: { agentId: number }) {
         action={<Button variant="contained" startIcon={<AddIcon />} onClick={openNew}>Tambah Aturan</Button>} />
 
       {isError ? <Alert severity="error" action={<Button color="inherit" onClick={() => void refetch()}>Coba lagi</Button>}>Aturan belum dapat dimuat.</Alert> : !rules?.length ? (
-        <EmptyState icon={<RuleIcon sx={{ fontSize: 36 }} />} title="Belum ada aturan" description="Tentukan kata kunci dan balasannya, misalnya jam buka atau daftar harga." actionLabel="Tambah Aturan" onAction={openNew} />
+        <EmptyState illustration="automation" title="Belum ada aturan" description="Tentukan kata kunci dan balasannya, misalnya jam buka atau daftar harga." actionLabel="Tambah Aturan" onAction={openNew} />
       ) : <>
         <PageToolbar search={search} onSearch={setSearch} placeholder="Cari kata kunci atau balasan" count={`${filtered.length} aturan`} />
         <DataTable rows={filtered} rowKey={rule => rule.id} label="Daftar aturan auto-reply" emptyText="Aturan tidak ditemukan. Coba kata lain."

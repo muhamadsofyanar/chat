@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useState } from 'react';
 import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, TextField, Typography } from '@mui/material';
@@ -26,6 +26,7 @@ export default function SimulationCorrectionDialog({ agentId, turnId, question, 
   const [error, setError] = useState('');
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge'] });
+    void qc.invalidateQueries({ queryKey: ['agent', agentId, 'ai-readiness'] });
     void qc.invalidateQueries({ queryKey: ['agent', agentId, 'knowledge-usage'] });
   };
   const save = async (publish: boolean) => {

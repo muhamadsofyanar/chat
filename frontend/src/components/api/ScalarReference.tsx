@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, LinearProgress, Paper, Stack, Typography } from '@mui/material';
@@ -59,19 +59,16 @@ export default function ScalarReference({ agentId, onManageKey }: { agentId: num
 
   return <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ p: { xs: 2, sm: 2.5 }, alignItems: { sm: 'center' }, justifyContent: 'space-between', borderBottom: '1px solid', borderColor: 'divider' }}>
-      <Box>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Referensi API</Typography>
-        <Typography variant="body2" color="text.secondary">{ENDPOINTS.length} endpoint · Cari panduan dan salin contoh sesuai aplikasi Anda.</Typography>
-      </Box>
-      <Stack direction="row" sx={{ gap: 1, flexWrap: 'wrap', flexShrink: 0 }}>
-        <Button size="small" color="inherit" startIcon={<KeyIcon />} onClick={onManageKey}>Kelola API key</Button>
+      <Typography variant="subtitle1" component="h2">{ENDPOINTS.length} endpoint</Typography>
+      <Stack direction="row" sx={{ gap: .5, flexWrap: 'wrap', flexShrink: 0 }}>
+        <Button size="small" color="inherit" startIcon={<KeyIcon />} onClick={onManageKey}>Kelola kunci</Button>
         <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={downloadDocument}>Unduh OpenAPI</Button>
       </Stack>
     </Stack>
     {status === 'loading' && <LinearProgress aria-label="Memuat dokumentasi API" />}
     {status === 'failed' ? <>
       <Alert severity="info" sx={{ m: 2 }} action={<Button color="inherit" size="small" startIcon={<RefreshIcon />} onClick={() => setAttempt(value => value + 1)}>Muat ulang</Button>}>
-        Tampilan interaktif belum bisa dimuat. Anda tetap dapat membaca referensi di bawah atau mengunduh OpenAPI.
+        Mode ringkas. Dokumentasi interaktif belum bisa dimuat.
       </Alert>
       <ApiReferenceFallback />
     </> : <Box component="iframe" ref={frame} key={frameId} title="Dokumentasi interaktif REST API ChatLoop" srcDoc={html}

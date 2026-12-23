@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -47,13 +47,28 @@ func (s *agentTurnState) freshBusinessFacts(ctx context.Context, agentID uint) s
 			return "source_incomplete"
 		}
 	}
-	for id, snapshot := range s.productFacts {
-		var current models.Product
-		if err := database.DB.WithContext(ctx).Select("id", "name", "product_type", "price", "description", "details_json", "knowledge", "image_path", "image_mime", "updated_at").Where("id = ? AND agent_id = ?", id, agentID).First(&current).Error; err != nil {
+	if len(s.productFacts) > 0 || (s.approved != nil && len(s.approved.comparisonProducts) > 0) {
+		digests := map[uint]string{}
+		for id, p := range s.productFacts {
+			digests[id] = productDeliveryDigest(p)
+		}
+		if s.approved != nil {
+			for _, p := range s.approved.comparisonProducts {
+				digests[p.ID] = productDeliveryDigest(p)
+			}
+		}
+		ids := make([]uint, 0, len(digests))
+		for id := range digests {
+			ids = append(ids, id)
+		}
+		var rows []models.Product
+		if err := database.DB.WithContext(ctx).Select(agentProductColumns).Where("agent_id = ? AND id IN ?", agentID, ids).Find(&rows).Error; err != nil || len(rows) != len(ids) {
 			return "operational_changed"
 		}
-		if !current.UpdatedAt.Equal(snapshot.UpdatedAt) || current.Name != snapshot.Name || current.Price != snapshot.Price || current.Description != snapshot.Description || current.DetailsJSON != snapshot.DetailsJSON || current.Knowledge != snapshot.Knowledge || current.ProductType != snapshot.ProductType || current.ImagePath != snapshot.ImagePath || current.ImageMime != snapshot.ImageMime {
-			return "operational_changed"
+		for _, row := range rows {
+			if productDeliveryDigest(row) != digests[row.ID] {
+				return "operational_changed"
+			}
 		}
 	}
 	for id, snapshot := range s.orderFacts {

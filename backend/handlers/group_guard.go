@@ -1,11 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
 	"fmt"
 	"log"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,7 +15,6 @@ import (
 	"wa-assistant/backend/services"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -54,7 +52,7 @@ func groupModInfoCached(agentID uint, groupJID string) (map[string]bool, bool) {
 	admins, botIsAdmin, err := services.WA(agentID).GroupModerationInfo(groupJID)
 	if err != nil {
 		if ok {
-			return e.admins, false // metadata lama tidak boleh mengizinkan tindakan destruktif
+			return e.admins, e.botIsAdmin // pakai cache lama kalau ada
 		}
 		return map[string]bool{}, false
 	}
@@ -110,6 +108,10 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	if strings.HasSuffix(m.GroupJID, "@broadcast") || strings.HasSuffix(m.GroupJID, "@newsletter") {
 		return
 	}
+	if m.Resent && m.MediaType == "document" {
+		restoreGroupDocument(agentID, m)
+		return
+	}
 	// Grup masuk ke Inbox sebagai thread manusia, tetapi tidak pernah melewati
 	// OnWAMessage sehingga AI, CRM, follow-up, dan webhook personal tetap aman.
 	now := m.Timestamp
@@ -126,9 +128,14 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	}
 	row := models.ChatHistory{
 		AgentID: agentID, Sender: m.GroupJID, WAMsgID: m.MessageID,
+		MediaType: m.MediaType, Mimetype: m.Mimetype, FileName: m.FileName, MediaMetadata: m.MediaMetadata,
+		Forwarded: m.Forwarded, ReplyTo: m.ReplyTo, ReplyText: m.ReplyText,
 		ParticipantJID:  m.SenderJID,
 		ParticipantName: services.GroupParticipantName(m.SenderName, m.SenderPN),
 		DeliveryStatus:  "sent", LiveIncoming: !m.FromMe, CreatedAt: now,
+	}
+	if len(m.MediaMetadata) > 0 {
+		row.MediaFetchStatus = "pending"
 	}
 	if m.FromMe {
 		row.Reply = text
@@ -142,32 +149,25 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 		return
 	}
 	if result.RowsAffected == 0 {
+		restoreGroupDocument(agentID, m)
 		return
 	}
 	touchInboxLastMsg(agentID, m.GroupJID, now)
 	if m.FromMe {
+		reconcileBufferedReceipt(agentID, m.MessageID)
 		return
 	}
-	publishIncomingInboxEvent(agentID, m.GroupJID, m.MessageID)
-	state := models.InboxReadState{AgentID: agentID, Sender: m.GroupJID}
-	database.DB.Where("agent_id = ? AND sender = ?", agentID, m.GroupJID).FirstOrCreate(&state)
-	if err := database.DB.Model(&state).Updates(map[string]any{
-		"whats_app_unread_count": gorm.Expr("whats_app_unread_count + 1"),
-		"whats_app_synced":       true,
-		"whats_app_state_at":     now,
-		"updated_at":             now,
-	}).Error; err != nil {
+	if err := recordIncomingWAUnread(agentID, m.GroupJID, now); err != nil {
 		log.Printf("[grup] gagal memperbarui unread agent %d grup %s: %v", agentID, m.GroupJID, err)
+	}
+	publishIncomingInboxEvent(agentID, m.GroupJID, m.MessageID, m.SenderJID)
+	if !m.Resent {
+		dispatchGroupMessageWebhook(agentID, m)
 	}
 
 	var cfg models.GroupGuardConfig
-	result = database.DB.Where("agent_id = ? AND group_jid = ? AND enabled = ?", agentID, m.GroupJID, true).
-		Order("id").Limit(1).Find(&cfg)
-	if result.Error != nil {
-		log.Printf("[grup] gagal membaca konfigurasi agent %d: %v", agentID, result.Error)
-		return
-	}
-	if result.RowsAffected == 0 {
+	if err := database.DB.Where("agent_id = ? AND group_jid = ? AND enabled = ?", agentID, m.GroupJID, true).
+		First(&cfg).Error; err != nil {
 		return // grup tidak dimonitor
 	}
 	if numInList(cfg.AllowNumbers, m.SenderPN) {
@@ -183,14 +183,6 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 		return
 	}
 
-	if botIsAdmin && (cfg.DeleteSpam || cfg.AutoKick) {
-		freshAdmins, freshBotAdmin, err := services.WA(agentID).GroupModerationInfo(m.GroupJID)
-		if err != nil || !freshBotAdmin {
-			botIsAdmin = false
-		} else if freshAdmins[m.SenderPN] || freshAdmins[jidUser(m.SenderJID)] {
-			return
-		}
-	}
 	deleted := false
 	if cfg.DeleteSpam && botIsAdmin && m.MessageID != "" {
 		if err := services.WA(agentID).DeleteGroupMessage(m.GroupJID, m.SenderJID, m.MessageID); err == nil {
@@ -208,14 +200,10 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	if cfg.AutoKick && botIsAdmin {
 		if err := services.WA(agentID).KickFromGroup(m.GroupJID, m.SenderJID); err == nil {
 			action = "kicked"
-			if err := database.DB.Model(&models.GroupModerationLog{}).Where("agent_id = ? AND group_jid = ? AND sender_jid = ? AND status = ? AND action = ?", agentID, m.GroupJID, m.SenderJID, "pending", "deleted").Updates(map[string]any{"action": "kicked", "status": "done", "acted_by": "auto"}).Error; err != nil {
-				log.Printf("[grup] gagal memperbarui log moderasi: %v", err)
-			}
 		} else {
-			status = "pending"
 			log.Printf("[grup] auto-kick gagal (agent %d grup %s): %v", agentID, m.GroupJID, err)
 		}
-	} else if cfg.FlagForKick || cfg.AutoKick || (cfg.DeleteSpam && !deleted) {
+	} else if cfg.FlagForKick && botIsAdmin {
 		status = "pending" // tunggu konfirmasi manusia
 	}
 
@@ -232,41 +220,10 @@ func handleGroupMessage(agentID uint, m services.GroupMessageMeta) {
 	log.Printf("[grup] agent %d grup %s: spam '%s' dari %s -> %s/%s", agentID, m.GroupJID, reason, m.SenderPN, action, status)
 }
 
-// Allow only exact hosts or their subdomains; ambiguous links remain blocked.
-func hasBlockedGroupLink(text, allow string) bool {
-	for _, token := range strings.Fields(text) {
-		match := groupLinkRe.FindStringIndex(token)
-		if match == nil {
-			continue
-		}
-		raw := strings.TrimRight(token[match[0]:], ".,;!?)\"'")
-		if !strings.Contains(raw, "://") {
-			raw = "https://" + raw
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" {
-			return true
-		}
-		host := strings.ToLower(u.Hostname())
-		allowed := false
-		for _, domain := range splitList(allow) {
-			domain = strings.ToLower(strings.TrimSpace(domain))
-			if domain != "" && (host == domain || strings.HasSuffix(host, "."+domain)) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return true
-		}
-	}
-	return false
-}
-
 func detectGroupSpam(cfg models.GroupGuardConfig, agentID uint, m services.GroupMessageMeta) string {
 	text := strings.TrimSpace(m.Text)
 	low := strings.ToLower(text)
-	if cfg.BlockLinks && text != "" && hasBlockedGroupLink(text, cfg.AllowDomains) {
+	if cfg.BlockLinks && text != "" && groupLinkRe.MatchString(text) {
 		return "tautan/link"
 	}
 	if cfg.BlockPhones && groupPhoneRe.MatchString(text) {
@@ -277,11 +234,7 @@ func detectGroupSpam(cfg models.GroupGuardConfig, agentID uint, m services.Group
 			return "kata terlarang: " + w
 		}
 	}
-	senderKey := m.SenderPN
-	if senderKey == "" {
-		senderKey = m.SenderJID
-	}
-	if senderKey != "" && floodHit(agentID, m.GroupJID, senderKey, cfg.FloodCount, cfg.FloodWindowSec) {
+	if floodHit(agentID, m.GroupJID, m.SenderPN, cfg.FloodCount, cfg.FloodWindowSec) {
 		return "flood (pesan beruntun)"
 	}
 	return ""
@@ -345,7 +298,6 @@ type groupConfigBody struct {
 	FloodCount     int    `json:"flood_count"`
 	FloodWindowSec int    `json:"flood_window_sec"`
 	AllowNumbers   string `json:"allow_numbers"`
-	AllowDomains   string `json:"allow_domains"`
 }
 
 // GroupConfig mengembalikan setelan moderasi satu grup (default kalau belum ada).
@@ -360,12 +312,7 @@ func GroupConfig(c *gin.Context) {
 		return
 	}
 	var cfg models.GroupGuardConfig
-	result := database.DB.Where("agent_id = ? AND group_jid = ?", id, gjid).Limit(1).Find(&cfg)
-	if result.Error != nil {
-		c.JSON(500, gin.H{"error": "Gagal membaca setelan grup"})
-		return
-	}
-	if result.RowsAffected == 0 {
+	if err := database.DB.Where("agent_id = ? AND group_jid = ?", id, gjid).First(&cfg).Error; err != nil {
 		// default belum tersimpan
 		c.JSON(200, gin.H{"data": models.GroupGuardConfig{
 			AgentID: id, GroupJID: gjid, DeleteSpam: true, FlagForKick: true,
@@ -389,10 +336,7 @@ func SaveGroupConfig(c *gin.Context) {
 	}
 
 	var cfg models.GroupGuardConfig
-	if err := database.DB.Where("agent_id = ? AND group_jid = ?", id, b.GroupJID).Limit(1).Find(&cfg).Error; err != nil {
-		c.JSON(500, gin.H{"error": "Gagal membaca setelan grup"})
-		return
-	}
+	database.DB.Where("agent_id = ? AND group_jid = ?", id, b.GroupJID).First(&cfg)
 	cfg.AgentID = id
 	cfg.TenantID = currentTenantID(c)
 	cfg.GroupJID = b.GroupJID
@@ -407,7 +351,6 @@ func SaveGroupConfig(c *gin.Context) {
 	cfg.FloodCount = b.FloodCount
 	cfg.FloodWindowSec = b.FloodWindowSec
 	cfg.AllowNumbers = b.AllowNumbers
-	cfg.AllowDomains = b.AllowDomains
 	if err := database.DB.Save(&cfg).Error; err != nil {
 		c.JSON(500, gin.H{"error": "Gagal menyimpan setelan"})
 		return
@@ -430,10 +373,7 @@ func GroupModeration(c *gin.Context) {
 		q = q.Where("group_jid = ?", gjid)
 	}
 	var rows []models.GroupModerationLog
-	if err := q.Order("created_at desc, id desc").Limit(100).Find(&rows).Error; err != nil {
-		c.JSON(500, gin.H{"error": "Aktivitas moderasi gagal dimuat"})
-		return
-	}
+	q.Order("created_at desc").Limit(100).Find(&rows)
 	c.JSON(200, gin.H{"data": rows})
 }
 
@@ -452,30 +392,13 @@ func ConfirmKick(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "Data pengirim tidak lengkap untuk dikeluarkan"})
 		return
 	}
-	if entry.Status != "pending" {
-		c.JSON(409, gin.H{"error": "Entri sudah ditangani"})
-		return
-	}
-	admins, botAdmin, err := services.WA(id).GroupModerationInfo(entry.GroupJID)
-	if err != nil || !botAdmin || admins[entry.Sender] || admins[jidUser(entry.SenderJID)] {
-		c.JSON(403, gin.H{"error": "Izin admin atau identitas anggota tidak memenuhi syarat"})
-		return
-	}
-	var cfg models.GroupGuardConfig
-	if err := database.DB.Where("agent_id = ? AND group_jid = ?", id, entry.GroupJID).First(&cfg).Error; err != nil || !cfg.Enabled || numInList(cfg.AllowNumbers, entry.Sender) {
-		c.JSON(403, gin.H{"error": "Aturan tidak aktif atau anggota dikecualikan"})
-		return
-	}
 	if err := services.WA(id).KickFromGroup(entry.GroupJID, entry.SenderJID); err != nil {
 		c.JSON(502, gin.H{"error": "Gagal mengeluarkan (pastikan Wai admin & tersambung): " + err.Error()})
 		return
 	}
-	if err := database.DB.Model(&models.GroupModerationLog{}).Where("agent_id = ? AND group_jid = ? AND sender_jid = ? AND status = ?", id, entry.GroupJID, entry.SenderJID, "pending").Updates(map[string]any{
+	database.DB.Model(&entry).Updates(map[string]any{
 		"action": "kicked", "status": "done", "acted_by": fmt.Sprintf("%d", c.GetUint("user_id")),
-	}).Error; err != nil {
-		c.JSON(500, gin.H{"error": "Anggota dikeluarkan tetapi log gagal diperbarui"})
-		return
-	}
+	})
 	c.JSON(200, gin.H{"message": "Anggota dikeluarkan"})
 }
 
@@ -486,12 +409,8 @@ func DismissModeration(c *gin.Context) {
 		return
 	}
 	res := database.DB.Model(&models.GroupModerationLog{}).
-		Where("id = ? AND agent_id = ? AND status = ?", c.Param("logid"), id, "pending").
+		Where("id = ? AND agent_id = ?", c.Param("logid"), id).
 		Updates(map[string]any{"status": "dismissed", "acted_by": fmt.Sprintf("%d", c.GetUint("user_id"))})
-	if res.Error != nil {
-		c.JSON(500, gin.H{"error": "Aktivitas gagal diperbarui"})
-		return
-	}
 	if res.RowsAffected == 0 {
 		c.JSON(404, gin.H{"error": "Entri tidak ditemukan"})
 		return

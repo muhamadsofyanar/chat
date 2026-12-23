@@ -1,9 +1,14 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"log"
+	"mime/multipart"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"wa-assistant/backend/database"
+	"wa-assistant/backend/gateway"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 )
@@ -111,6 +117,9 @@ func GetFollowUpTask(c *gin.Context) {
 }
 
 type followUpTaskRequest struct {
+	RemoveFile   bool `json:"remove_file"`
+	IncludeFile  bool `json:"include_file"`
+	upload       *multipart.FileHeader
 	Number       string    `json:"number"`
 	Name         string    `json:"name"`
 	Reason       string    `json:"reason"`
@@ -122,13 +131,12 @@ type followUpTaskRequest struct {
 }
 
 func validFollowUpTaskInput(c *gin.Context, req *followUpTaskRequest) bool {
-	if c.ShouldBindJSON(req) != nil {
-		c.JSON(400, gin.H{"error": "Data tindak lanjut tidak valid"})
+	if !bindFollowUpTask(c, req) {
 		return false
 	}
 	req.Reason, req.Draft, req.Name = strings.TrimSpace(req.Reason), strings.TrimSpace(req.Draft), strings.TrimSpace(req.Name)
 	if req.Reason == "" || len([]rune(req.Reason)) > 1000 || len([]rune(req.Draft)) > 4000 || len([]rune(req.Name)) > 160 {
-		c.JSON(400, gin.H{"error": "Isi tujuan singkat dan pesan maksimal 4.000 karakter"})
+		c.JSON(400, gin.H{"error": "Isi catatan CS hingga 1.000 karakter dan pesan hingga 4.000 karakter."})
 		return false
 	}
 	return true
@@ -156,9 +164,16 @@ func CreateFollowUpTask(c *gin.Context) {
 		c.JSON(409, gin.H{"error": err.Error()})
 		return
 	}
-	task := models.FollowUpTask{AgentID: id, Number: number, Name: req.Name, Reason: req.Reason, Draft: req.Draft, DueAt: req.DueAt,
+	file, ok := storeFollowUpFile(c, id, req.upload)
+	if !ok {
+		return
+	}
+	task := models.FollowUpTask{FileName: file.FileName, MediaPath: file.MediaPath, FileSize: file.FileSize, Mimetype: file.Mimetype, AgentID: id, Number: number, Name: req.Name, Reason: req.Reason, Draft: req.Draft, DueAt: req.DueAt,
 		Status: "pending", Source: "manual", Version: 1, CreatedBy: currentUserID(c), SourceKey: services.FollowUpKey("manual", fmt.Sprint(id), fmt.Sprint(currentUserID(c)), req.RequestID)}
 	result := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&task)
+	if (result.Error != nil || result.RowsAffected == 0) && file.MediaPath != "" {
+		os.Remove(file.MediaPath)
+	}
 	if result.Error != nil {
 		c.JSON(500, gin.H{"error": "Pengingat belum bisa disimpan"})
 		return
@@ -188,8 +203,20 @@ func UpdateFollowUpTask(c *gin.Context) {
 			return
 		}
 	}
-	result := followUpTaskQuery(task.AgentID).Where("id = ? AND version = ? AND status = 'pending'", task.ID, req.Version).
-		Updates(map[string]any{"reason": req.Reason, "draft": req.Draft, "due_at": req.DueAt, "version": gorm.Expr("version + 1")})
+	file, ok := storeFollowUpFile(c, task.AgentID, req.upload)
+	if !ok {
+		return
+	}
+	updates := map[string]any{"reason": req.Reason, "draft": req.Draft, "due_at": req.DueAt, "version": gorm.Expr("version + 1")}
+	replace := req.upload != nil || req.RemoveFile
+	if replace {
+		updates["file_name"], updates["file_size"] = file.FileName, file.FileSize
+		updates["media_path"], updates["mimetype"] = file.MediaPath, file.Mimetype
+	}
+	result := followUpTaskQuery(task.AgentID).Where("id = ? AND version = ? AND status = 'pending'", task.ID, req.Version).Updates(updates)
+	if (result.Error != nil || result.RowsAffected == 0) && file.MediaPath != "" {
+		os.Remove(file.MediaPath)
+	}
 	if result.Error != nil {
 		c.JSON(500, gin.H{"error": "Pengingat belum bisa disimpan"})
 		return
@@ -197,6 +224,9 @@ func UpdateFollowUpTask(c *gin.Context) {
 	if result.RowsAffected == 0 {
 		c.JSON(409, gin.H{"error": "Tindak lanjut berubah. Muat ulang sebelum menyimpan."})
 		return
+	}
+	if replace && task.MediaPath != "" {
+		os.Remove(task.MediaPath)
 	}
 	logCSActivity(c, task.AgentID, task.Number, "follow_up_update", req.Reason)
 	c.JSON(200, gin.H{"ok": true})
@@ -250,6 +280,34 @@ func GenerateFollowUpTaskDraft(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "Tindak lanjut ini sudah ditangani"})
 		return
 	}
+	reviewFollowUpDraft(c, task)
+}
+
+// Share the existing read-only AI draft path. A preview must never create a
+// reminder, schedule a send or alter the customer's conversation.
+func InboxFollowUpDraft(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Sender string `json:"sender"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"error": "Pilih percakapan."})
+		return
+	}
+	if _, ok := directInboxPeer(c, id, req.Sender); !ok {
+		return
+	}
+	if err := services.FollowUpRecipientAllowed(c.Request.Context(), id, req.Sender); err != nil {
+		c.JSON(409, gin.H{"error": err.Error()})
+		return
+	}
+	reviewFollowUpDraft(c, models.FollowUpTask{AgentID: id, Number: req.Sender, Reason: "Tindak lanjuti kebutuhan terakhir yang masih terbuka. Jangan menyatakan sudah menjadwalkan sesuatu atau mengasumsikan waktu pengiriman"})
+}
+
+func reviewFollowUpDraft(c *gin.Context, task models.FollowUpTask) {
 	context, err := services.ReadFollowUpContext(c.Request.Context(), task.AgentID, task.Number)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Percakapan belum bisa dimuat"})
@@ -260,8 +318,25 @@ func GenerateFollowUpTaskDraft(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "Asisten tidak ditemukan"})
 		return
 	}
+	if task.ID == 0 && (!agent.AIEnabled || services.WA(agent.ID).InboxBlocked(task.Number)) {
+		c.JSON(409, gin.H{"error": "Draf AI belum tersedia untuk chat ini."})
+		return
+	}
+	var reviewToken string
+	if task.ID == 0 {
+		reviewToken, err = followUpRevision(c.Request.Context(), agent, task.Number, context.Token)
+		if err != nil {
+			c.JSON(503, gin.H{"error": "Sumber draf belum dapat diperiksa."})
+			return
+		}
+	}
+	// Never use an operator's internal note as customer-facing prompt content.
+	goal := "Tindak lanjuti kebutuhan terakhir yang masih terbuka dari percakapan"
+	if task.ID == 0 {
+		goal = task.Reason
+	}
 	result, err := generateFollowUpTaskDraftChat(task.AgentID, agent.SystemPrompt, agent.Tone,
-		"Susun draf pesan tindak lanjut untuk pelanggan, siap ditinjau CS. Tujuan: "+task.Reason+". Gunakan percakapan yang disertakan sebagai konteks. Jangan mengarang harga, diskon, stok, pesanan atau janji. Akhiri dengan pertanyaan yang memudahkan pelanggan melanjutkan percakapan.",
+		"Susun draf pesan tindak lanjut untuk pelanggan, siap ditinjau CS. Tujuan: "+goal+". Gunakan percakapan yang disertakan sebagai konteks. Jangan mengarang harga, diskon, stok, pesanan atau janji. Akhiri dengan pertanyaan yang memudahkan pelanggan melanjutkan percakapan.",
 		context.Messages, services.ChatOptions{Context: c.Request.Context(), DryRun: true, FollowUpDraft: true})
 	if err != nil || result.Escalate || strings.TrimSpace(result.Reply) == "" || strings.Contains(result.Reply, "[[") {
 		c.JSON(422, followUpDraftFailure(result, err, c.Request.Context().Err()))
@@ -269,8 +344,23 @@ func GenerateFollowUpTaskDraft(c *gin.Context) {
 	}
 	latest, err := services.ReadFollowUpContext(c.Request.Context(), task.AgentID, task.Number)
 	var current models.FollowUpTask
-	if err != nil || followUpTaskQuery(task.AgentID).Where("id = ?", task.ID).First(&current).Error != nil || current.Version != task.Version || latest.Token != context.Token {
+	changed := task.ID != 0 && (followUpTaskQuery(task.AgentID).Where("id = ?", task.ID).First(&current).Error != nil || current.Version != task.Version)
+	if err != nil || changed || latest.Token != context.Token {
 		c.JSON(409, gin.H{"error": "Percakapan atau pengingat berubah saat AI bekerja. Muat ulang lalu coba kembali."})
+		return
+	}
+	if task.ID == 0 {
+		var fresh models.Agent
+		if database.DB.WithContext(c.Request.Context()).First(&fresh, agent.ID).Error != nil || !fresh.AIEnabled {
+			c.JSON(409, gin.H{"error": "Periksa pengaturan AI."})
+			return
+		}
+		revision, revisionErr := followUpRevision(c.Request.Context(), fresh, task.Number, latest.Token)
+		if revisionErr != nil || reviewToken != revision {
+			c.JSON(409, gin.H{"error": "Informasi bisnis berubah. Buat ulang draf."})
+			return
+		}
+		c.JSON(200, gin.H{"data": gin.H{"draft": result.Reply, "context_token": reviewToken}})
 		return
 	}
 	c.JSON(200, gin.H{"draft": result.Reply, "context_token": context.Token, "sources": result.Trace.AnswerSources})
@@ -278,9 +368,63 @@ func GenerateFollowUpTaskDraft(c *gin.Context) {
 
 // Injected in tests; production always uses the same immediate-send path as Inbox.
 var followUpTaskConnected = func(agentID uint) bool { return services.WA(agentID).IsConnected() }
-var sendFollowUpTaskText = func(agentID uint, number, message string) (string, error) {
-	pauseAIForManualReply(agentID, number)
-	return services.WA(agentID).SendImmediateTextAndGetID(number, message)
+var sendFollowUpTaskMessage = func(ctx context.Context, task models.FollowUpTask, message services.Outbound) (string, error) {
+	pauseAIForManualReply(task.AgentID, task.Number)
+	return sendFollowUpTaskUsing(ctx, task, message, senderFor(task.AgentID, services.WA(task.AgentID)))
+}
+
+func sendFollowUpTaskUsing(ctx context.Context, task models.FollowUpTask, m services.Outbound, s gateway.Sender) (string, error) {
+	key := fmt.Sprintf("%d-%d", task.ID, task.Version)
+	payload := []string{task.Number, m.Text}
+	if m.Type == "document" {
+		payload = append(payload, m.Type, m.Filename, m.MIME, gateway.Digest(m.Bytes))
+	}
+	request, err := gateway.NewRequest(task.AgentID, "followup_task", key, payload)
+	if err != nil {
+		return "", err
+	}
+	m.To, m.Immediate = task.Number, true
+	result, err := s.SendWithReservation(ctx, request, m, func(tx *gorm.DB, delivery models.GatewayDelivery) error {
+		// Persist the stanza before it can escape over the network. A
+		// restart or late acknowledgement can now resolve this exact task.
+		q := tx.Model(&models.FollowUpTask{}).Where("id = ? AND agent_id = ? AND status = 'sending' AND version = ?", task.ID, task.AgentID, task.Version+1).
+			Update("wa_msg_id", delivery.MessageID)
+		if q.Error != nil {
+			return q.Error
+		}
+		if q.RowsAffected != 1 {
+			return gateway.ErrAlreadyClaimed
+		}
+		return nil
+	})
+	return result.MessageID, err
+}
+
+// On startup, never re-enqueue a claimed manual task. A previously confirmed
+// send is completed from the ledger, all other claims require evidence.
+func RecoverFollowUpTasks(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&models.FollowUpTask{}).Where("status = ?", "sending").
+			Updates(map[string]any{"status": "uncertain", "outcome": "delivery_unconfirmed"}).Error; err != nil {
+			return err
+		}
+		return completeConfirmedTasks(tx)
+	})
+}
+
+func completeConfirmedTasks(db *gorm.DB) error {
+	return db.Model(&models.FollowUpTask{}).Where("status = ? AND wa_msg_id <> ''", "uncertain").
+		Where("EXISTS (SELECT 1 FROM gateway_deliveries d WHERE d.agent_id = follow_up_tasks.agent_id AND d.message_id = follow_up_tasks.wa_msg_id AND d.purpose = ? AND d.status IN ?)", "followup_task", []string{"sent", "delivered", "read", "played"}).
+		Updates(map[string]any{"status": "completed", "outcome": "sent", "completed_at": time.Now(), "version": gorm.Expr("version + 1")}).Error
+}
+
+func reconcileFollowUpReceipts(agentID uint, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	if err := completeConfirmedTasks(database.DB.Where("agent_id = ? AND wa_msg_id IN ?", agentID, ids)); err != nil {
+		log.Printf("Status tindak lanjut agent %d belum dapat diperbarui: %v", agentID, err)
+	}
 }
 
 func SendFollowUpTask(c *gin.Context) {
@@ -314,6 +458,25 @@ func SendFollowUpTask(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "WhatsApp belum tersambung. Hubungkan nomor sebelum mengirim."})
 		return
 	}
+	if task.Status != "pending" || req.Version != task.Version {
+		c.JSON(409, gin.H{"error": "Pengingat berubah. Muat ulang."})
+		return
+	}
+	out := services.Outbound{Type: "text", Text: strings.TrimSpace(req.Draft)}
+	if req.IncludeFile {
+		file, err := openFollowUpFile(task)
+		if err != nil {
+			c.JSON(409, gin.H{"error": "File tidak tersedia. Periksa lampiran."})
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(file, task.FileSize+1))
+		file.Close()
+		if err != nil || int64(len(data)) != task.FileSize {
+			c.JSON(409, gin.H{"error": "File tidak lengkap. Unggah ulang."})
+			return
+		}
+		out.Type, out.Filename, out.MIME, out.Bytes = "document", task.FileName, task.Mimetype, data
+	}
 	if !claimConversationForReply(c, task.AgentID, task.Number) {
 		return
 	}
@@ -343,18 +506,28 @@ func SendFollowUpTask(c *gin.Context) {
 		c.JSON(409, gin.H{"error": message})
 		return
 	}
-	waID, sendErr := sendFollowUpTaskText(task.AgentID, task.Number, strings.TrimSpace(req.Draft))
+	waID, sendErr := sendFollowUpTaskMessage(c.Request.Context(), task, out)
 	if sendErr != nil {
 		// An acknowledgement may have been lost. Never automatically retry an
 		// ambiguous send, including after a process restart or client timeout.
-		followUpTaskQuery(task.AgentID).Where("id = ? AND status = 'sending'", task.ID).Updates(map[string]any{"status": "uncertain", "outcome": "delivery_unconfirmed"})
+		followUpTaskQuery(task.AgentID).Where("id = ? AND status = 'sending'", task.ID).Updates(map[string]any{"status": "uncertain", "outcome": "delivery_unconfirmed", "wa_msg_id": waID})
+		if waID != "" {
+			reconcileFollowUpReceipts(task.AgentID, []string{waID})
+		}
 		c.JSON(502, gin.H{"error": "Status kirim belum dapat dipastikan. Periksa Inbox sebelum membuat pesan baru; pengiriman tidak diulang otomatis."})
 		return
 	}
 	now := time.Now().Truncate(time.Second)
 	recordConversationResponse(task.AgentID, task.Number, now, true)
 	row := models.ChatHistory{AgentID: task.AgentID, Sender: task.Number, Reply: strings.TrimSpace(req.Draft), FromHuman: true, WAMsgID: waID, DeliveryStatus: "sent", CreatedAt: now}
+	if req.IncludeFile {
+		row.MediaType, row.FileName, row.Mimetype, row.MediaPath = out.Type, out.Filename, out.MIME, task.MediaPath
+		row.MediaFetchStatus = "available"
+		// A reminder can predate the usual Inbox retention window.
+		os.Chtimes(task.MediaPath, now, now)
+	}
 	recorded := database.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error == nil
+	reconcileBufferedReceipt(task.AgentID, waID)
 	completed := followUpTaskQuery(task.AgentID).Where("id = ? AND status = 'sending'", task.ID).
 		Updates(map[string]any{"status": "completed", "outcome": "sent", "wa_msg_id": waID, "completed_at": now, "completed_by": currentUserID(c)})
 	touchInboxLastMsg(task.AgentID, task.Number, now)

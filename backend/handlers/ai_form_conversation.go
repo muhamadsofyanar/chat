@@ -1,11 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -35,7 +34,9 @@ func nextMissingAIFormField(steps []aiFormStepConfig, data map[string]string) in
 func collectAIFormConversation(session models.AIFormSession, form models.AIForm, message string, initial bool) aiFormRuntimeResult {
 	steps := parseAIFormSteps(form)
 	data := map[string]string{}
-	_ = json.Unmarshal([]byte(session.DataJSON), &data)
+	if json.Unmarshal([]byte(session.DataJSON), &data) != nil || data == nil {
+		return staleServiceAction()
+	}
 	expected := ""
 	if !initial && session.Status == "collecting" && session.StepIndex >= 0 && session.StepIndex < len(steps) {
 		expected = steps[session.StepIndex].Key
@@ -60,13 +61,16 @@ func collectAIFormConversation(session models.AIFormSession, form models.AIForm,
 }
 
 func applyAIFormExtraction(session models.AIFormSession, form models.AIForm, message string, extraction services.ServiceExtraction) aiFormRuntimeResult {
+	prior := session
 	steps := parseAIFormSteps(form)
 	data := map[string]string{}
-	_ = json.Unmarshal([]byte(session.DataJSON), &data)
+	if json.Unmarshal([]byte(session.DataJSON), &data) != nil || data == nil {
+		return staleServiceAction()
+	}
 	updated := map[string]bool{}
 	for _, step := range steps {
 		if proposal, ok := extraction.Fields[step.Key]; ok {
-			if value, valid := aiFormAnswerValue(step, proposal.Value, "", session.ID); valid {
+			if value, valid := aiFormAnswerValue(step, proposal.Value); valid {
 				data[step.Key] = value
 				data["_source_"+step.Key] = proposal.Evidence
 				updated[step.Key] = true
@@ -89,8 +93,14 @@ func applyAIFormExtraction(session models.AIFormSession, form models.AIForm, mes
 	encoded, _ := json.Marshal(data)
 	session.DataJSON = string(encoded)
 	session.ExpiresAt = time.Now().Add(aiFormSessionTTL)
-	if err := database.DB.Model(&session).Updates(map[string]any{"step_index": session.StepIndex, "status": session.Status, "data_json": session.DataJSON, "expires_at": session.ExpiresAt}).Error; err != nil {
+	// A delayed model response cannot revive a session cancelled in settings.
+	update := pendingAIFormSession(prior).
+		Updates(map[string]any{"step_index": session.StepIndex, "status": session.Status, "data_json": session.DataJSON, "expires_at": session.ExpiresAt})
+	if update.Error != nil {
 		return aiFormRuntimeResult{handled: true, reply: "Data sementara belum berhasil dicatat. Boleh coba lagi sebentar?"}
+	}
+	if update.RowsAffected == 0 {
+		return aiFormRuntimeResult{handled: true}
 	}
 	summary := aiFormSummary(form, steps, session.DataJSON)
 	if extraction.Handoff {
@@ -107,13 +117,13 @@ func applyAIFormExtraction(session models.AIFormSession, form models.AIForm, mes
 	return aiFormConversationResult(session, form, steps, extraction.Pause || extraction.Question != "")
 }
 
-func aiFormActionMatchesSession(actionID string, sessionID uint) bool {
-	return strings.HasPrefix(actionID, fmt.Sprintf("ai_form:%d:", sessionID))
-}
-
-func aiFormHandoffReply(result aiFormRuntimeResult) string {
-	if strings.TrimSpace(result.reply) == "" {
-		return humanFacingHoldReply
+func workflowHandoffNotice(reply, notice string) string {
+	reply, notice = strings.TrimSpace(reply), strings.TrimSpace(notice)
+	if reply == "" || reply == humanFacingHoldReply || reply == notice {
+		return notice
 	}
-	return result.reply + "\n\n" + humanFacingHoldReply
+	if notice == "" || strings.HasSuffix(reply, notice) {
+		return reply
+	}
+	return reply + "\n\n" + notice
 }

@@ -1,16 +1,21 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
 import (
+	"errors"
+
 	"wa-assistant/backend/database"
 	"wa-assistant/backend/models"
 	"wa-assistant/backend/services"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func GetNumberStatus(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	id, ok := resolveAgent(c)
 	if !ok {
 		return
@@ -130,19 +135,39 @@ func LogoutNumber(c *gin.Context) {
 	if !ok {
 		return
 	}
+	var a models.Agent
+	if database.DB.First(&a, id).Error != nil {
+		c.JSON(503, gin.H{"error": "Identitas WhatsApp belum bisa dibaca."})
+		return
+	}
 	if err := services.WA(id).Logout(); err != nil {
 		c.JSON(502, gin.H{"error": "WhatsApp belum berhasil diputus. Coba lagi."})
 		return
 	}
-	var a models.Agent
-	if database.DB.First(&a, id).Error == nil {
-		if a.InboxOwnerNumber == "" {
-			a.InboxOwnerNumber = normalizedWhatsAppAccount(a.Number)
+	if err := clearDisconnectedAgent(a); err != nil {
+		if errors.Is(err, services.ErrWAAccountChanged) {
+			c.JSON(409, gin.H{"error": services.ErrWAAccountChanged.Error()})
+		} else {
+			c.JSON(503, gin.H{"error": "WhatsApp terputus tetapi status belum bisa disimpan."})
 		}
-		a.DeviceJID = ""
-		a.Number = ""
-		database.DB.Save(&a)
+		return
 	}
 	logCSActivity(c, id, "", "disconnect", "Memutus koneksi WhatsApp")
 	c.JSON(200, gin.H{"status": "disconnected"})
+}
+
+// Read back the identity under a row lock. A link can finish while waiting for
+// the WhatsApp logout acknowledgement. Older installs also have SQL NULLs in
+// inbox_owner_number, which do not compare equal to an empty Go string.
+func clearDisconnectedAgent(before models.Agent) error {
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		var stored models.Agent
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("ID", "Number", "DeviceJID", "InboxOwnerNumber").First(&stored, before.ID).Error; err != nil {
+			return err
+		}
+		if stored.DeviceJID != before.DeviceJID || stored.Number != before.Number || stored.InboxOwnerNumber != before.InboxOwnerNumber {
+			return services.ErrWAAccountChanged
+		}
+		return tx.Model(&stored).Select("Number", "DeviceJID", "InboxOwnerNumber").Updates(models.Agent{InboxOwnerNumber: agentAccount(stored)}).Error
+	})
 }

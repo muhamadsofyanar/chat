@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -30,13 +30,13 @@ func ChatHistory(c *gin.Context) {
 func GetSettings(c *gin.Context) {
 	var a models.Agent
 	database.DB.First(&a, currentAgentID(c))
-	c.JSON(200, gin.H{"data": gin.H{"system_prompt": a.SystemPrompt, "tone": a.Tone, "ai_model": "deepseek-v4-pro"}})
+	c.JSON(200, gin.H{"data": gin.H{"system_prompt": a.SystemPrompt, "tone": a.Tone, "ai_model": services.ActiveAIModel()}})
 }
 
 func UpdateSettings(c *gin.Context) {
 	var req struct {
-		SystemPrompt string `json:"system_prompt"`
-		Tone         string `json:"tone"`
+		SystemPrompt *string `json:"system_prompt"`
+		Tone         string  `json:"tone"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": "Format data tidak valid"})
@@ -47,11 +47,19 @@ func UpdateSettings(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "Agent tidak ditemukan"})
 		return
 	}
-	a.SystemPrompt = req.SystemPrompt
+	if req.SystemPrompt != nil {
+		if !validateAssistantInstructions(c, *req.SystemPrompt) {
+			return
+		}
+		a.SystemPrompt = *req.SystemPrompt
+	}
 	if req.Tone != "" {
 		a.Tone = req.Tone
 	}
-	database.DB.Save(&a)
+	if err := database.DB.Model(&a).Select("SystemPrompt", "Tone").Updates(&a).Error; err != nil {
+		c.JSON(503, gin.H{"error": "Pengaturan belum bisa disimpan."})
+		return
+	}
 	c.JSON(200, gin.H{"data": gin.H{"system_prompt": a.SystemPrompt, "tone": a.Tone}})
 }
 
@@ -140,7 +148,7 @@ func saveKnowledgeImage(c *gin.Context, agentID uint, k *models.Knowledge) error
 func ListKnowledge(c *gin.Context) {
 	aid := currentAgentID(c)
 	var kb []models.Knowledge
-	database.DB.Where("agent_id = ?", aid).Order("created_at desc").Find(&kb)
+	database.DB.Omit("Embedding", "EmbeddingModel").Where("agent_id = ?", aid).Order("created_at desc").Find(&kb)
 	attachKnowledgeImageURLs(c, aid, kb)
 	c.JSON(200, gin.H{"data": kb})
 }

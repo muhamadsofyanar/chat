@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -19,7 +19,6 @@ import (
 var simulationLogs = services.NewSimulationLogStore(".tmp/ai-simulator")
 
 func startSimulationLog(c *gin.Context, agent models.Agent, turnID, sessionID, message string, history []models.ChatHistory) (*services.SimulationRecorder, string, string, bool) {
-	c.Set("ai_readiness_agentic", agent.AgenticEnabled)
 	if fingerprint, err := services.AIReadinessFingerprint(c.Request.Context(), agent); err == nil {
 		c.Set("ai_readiness_fingerprint", fingerprint)
 		c.Set("ai_readiness_agent", agent.ID)
@@ -71,7 +70,7 @@ func respondSimulation(c *gin.Context, recorder *services.SimulationRecorder, tu
 	}
 	// Keep only diagnostics, never signed media URLs or service session tokens.
 	data := map[string]any{}
-	for _, key := range []string{"reply", "error", "error_code", "provider", "model", "response_mode", "response_preference_source", "response_max_chars", "response_chars", "response_validated", "response_retried", "response_kind", "answer_check_issue", "answer_sources", "tool_names", "tool_calls", "handoff_reason", "knowledge_ids", "product_ids", "retrieval_mode", "latency_ms"} {
+	for _, key := range []string{"reply", "error", "error_code", "provider", "model", "response_mode", "response_preference_source", "response_max_chars", "response_chars", "response_validated", "response_retried", "response_kind", "answer_check_issue", "answer_sources", "answer_products", "answer_kind", "tool_names", "tool_calls", "handoff_reason", "knowledge_ids", "product_ids", "retrieval_mode", "latency_ms"} {
 		if value, ok := body[key]; ok {
 			data[key] = value
 		}
@@ -79,15 +78,7 @@ func respondSimulation(c *gin.Context, recorder *services.SimulationRecorder, tu
 	body["turn_id"], body["session_id"] = turnID, sessionID
 	body["log_saved"] = recorder.Finish(status, data)
 	if code < 400 {
-		sources, _ := body["answer_sources"].([]services.AnswerSource)
-		answer := body["escalate"] != true && body["response_validated"] == true && body["response_kind"] == "answer" && len(sources) > 0
-		if !c.GetBool("ai_readiness_agentic") {
-			ids, _ := body["knowledge_ids"].(string)
-			reply, _ := body["reply"].(string)
-			answer = body["escalate"] != true && body["response_kind"] == "answer" && ids != "" && reply != ""
-		}
-		reason, _ := body["handoff_reason"].(string)
-		handoff := body["escalate"] == true && (reason == "customer_request" || reason == "sensitive_issue" || reason == "insufficient_evidence")
+		answer, handoff := simulationOutcomes(body)
 		if err := services.RecordAISimulationProof(c.Request.Context(), c.GetUint("ai_readiness_agent"), c.GetString("ai_readiness_fingerprint"), answer, handoff); err != nil {
 			log.Printf("[ai-simulator] readiness proof unavailable")
 		}
@@ -151,4 +142,20 @@ func SaveSimulationFeedback(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"saved": true})
+}
+
+// Never award setup credit for a greeting, workflow, search hit, validation
+// failure or provider fallback. Only checked replies with a real source count.
+func simulationOutcomes(body gin.H) (bool, bool) {
+	sources, _ := body["answer_sources"].([]services.AnswerSource)
+	products, _ := body["answer_products"].([]services.AnswerProduct)
+	reply, _ := body["reply"].(string)
+	if strings.TrimSpace(reply) == "" {
+		return false, false
+	}
+	if body["escalate"] == true {
+		reason, _ := body["handoff_reason"].(string)
+		return false, reason == "customer_request" || reason == "custom_trigger" || reason == "sensitive_issue"
+	}
+	return body["response_validated"] == true && body["response_kind"] == "answer" && body["answer_kind"] == "answer" && (len(sources) > 0 || len(products) > 0), false
 }

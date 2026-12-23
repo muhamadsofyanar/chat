@@ -1,33 +1,20 @@
-CHATLOOP — JALANKAN SOURCE DI WINDOWS 11 (X64)
+ChatLoop v1.12.0 untuk Windows 11 x64
 
-1. Pasang Node.js LTS untuk Windows x64 sekali saja:
-   https://nodejs.org/en/download
-
-2. Ekstrak seluruh ZIP ke folder baru, misalnya di Documents.
-
-3. Buka folder yang berisi package.json. Klik kanan di area kosong folder,
-   lalu pilih Open in Terminal. Bisa juga ketik cmd di kolom alamat folder.
-
-4. Ketik perintah ini di terminal, lalu tekan Enter:
+1. Pasang Node.js LTS x64 versi 22.12 atau lebih baru dari https://nodejs.org/en/download
+2. Ekstrak ZIP ke folder baru. Buka folder yang berisi package.json.
+3. Klik kanan di area kosong, lalu pilih Open in Terminal.
+4. Jalankan perintah berikut.
 
    npm.cmd start
 
-Tunggu persiapan pertama selesai. Halaman setup akan terbuka di browser.
-Masukkan lisensi dari member area, pilih username, lalu buat password.
-Tidak perlu memasang Go atau database sendiri.
+5. Tunggu persiapan selesai. Di browser, masukkan kode lisensi dari akun member,
+   lalu buat akun admin. Masuk dan hubungkan WhatsApp Anda.
 
-Untuk membuka lagi: jalankan npm.cmd start dari folder yang sama.
-Biarkan terminal terbuka; boleh diminimalkan.
-Untuk berhenti: pilih Tutup ChatLoop atau tekan Ctrl+C, lalu tunggu selesai.
+Persiapan pertama mengunduh Go dan MariaDB, lalu membangun aplikasi di komputer Anda.
+Biarkan terminal terbuka saat ChatLoop digunakan. Pilih Tutup ChatLoop atau tekan
+Ctrl+C untuk berhenti. Gunakan perintah yang sama untuk membuka kembali.
 
-Data tersimpan di %LOCALAPPDATA%\ChatLoop. Jangan hapus folder data saat update.
-Perintah npm.cmd start bisa digunakan di PowerShell maupun Command Prompt.
-Jika npm.cmd belum dikenali, tutup seluruh Terminal setelah memasang Node.js,
-lalu buka lagi dari folder ini. Pengaturan Execution Policy tidak perlu diubah.
+Pertahankan antivirus aktif. Jika muncul peringatan terhadap ChatLoop, hentikan
+proses, biarkan file tetap dikarantina, dan hubungi dukungan NgertiKode.
 
-Go tetap membuat program Windows lokal saat menjalankan source. Jika ada
-deteksi Windows Security, hentikan setup dan laporkan nama deteksinya.
-Pertahankan perlindungan antivirus tetap aktif.
-
-Panduan lengkap: docs/INSTALL-WINDOWS-SOURCE.md
-Instalasi lama dengan MySQL/XAMPP sendiri: docs/INSTALL-LOCAL.md
+Untuk instalasi dengan database sendiri, baca docs/INSTALL-LOCAL.md.

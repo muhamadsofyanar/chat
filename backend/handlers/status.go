@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -69,6 +69,11 @@ func createStatus(c *gin.Context, connected func(uint) bool) {
 		c.JSON(409, gin.H{"error": "WhatsApp belum tersambung. Sambungkan nomor atau pilih Jadwalkan."})
 		return
 	}
+	startBy, _, err := parseScheduleWindow(c, runAt, false)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
 
 	var mediaBytes []byte
 	var info services.StatusMediaInfo
@@ -120,7 +125,7 @@ func createStatus(c *gin.Context, connected func(uint) bool) {
 			return
 		}
 	}
-	rec := models.ScheduledStatus{TenantID: tid, AgentID: id, RunAt: runAt, Text: text, MediaType: info.Kind, Mimetype: info.Mimetype, MediaPath: mediaPath, Status: "scheduled"}
+	rec := models.ScheduledStatus{TenantID: tid, AgentID: id, RunAt: runAt, StartBy: startBy, Text: text, MediaType: info.Kind, Mimetype: info.Mimetype, MediaPath: mediaPath, Status: "scheduled"}
 	if err := database.DB.Create(&rec).Error; err != nil {
 		if mediaPath != "" {
 			_ = os.Remove(mediaPath)
@@ -141,6 +146,12 @@ func ListStatuses(c *gin.Context) {
 	if err := database.DB.Where("agent_id = ?", id).Order("run_at desc, id desc").Limit(100).Find(&ss).Error; err != nil {
 		c.JSON(500, gin.H{"error": "Riwayat status belum dapat dimuat"})
 		return
+	}
+	for i := range ss {
+		if ss[i].StartBy == nil {
+			start := startDeadline(ss[i].RunAt, nil)
+			ss[i].StartBy = &start
+		}
 	}
 	c.JSON(200, gin.H{"data": ss})
 }

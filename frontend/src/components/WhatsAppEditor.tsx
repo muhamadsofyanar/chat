@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { lazy, Suspense, useState, useRef, useCallback } from 'react';
 import { Box, Button, Chip, CircularProgress, IconButton, Popover, Stack, ToggleButton, ToggleButtonGroup, TextField, Tooltip, Typography } from '@mui/material';
@@ -31,6 +31,8 @@ interface Props {
   error?: boolean;
   helperText?: string;
   label?: string;
+  compact?: boolean;
+  maxLength?: number;
   disabled?: boolean;
   showPreviewToggle?: boolean;
   nameVariable?: boolean;
@@ -38,7 +40,7 @@ interface Props {
   variables?: string[];
 }
 
-export default function WhatsAppEditor({ value, onChange, placeholder, rows = 4, error, helperText, label, disabled = false, showPreviewToggle = true, nameVariable = false, spinText = false, variables }: Props) {
+export default function WhatsAppEditor({ value, onChange, placeholder, rows = 4, error, helperText, label, compact = false, maxLength, disabled = false, showPreviewToggle = true, nameVariable = false, spinText = false, variables }: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [preview, setPreview] = useState(false);
   const selection = useRef<TextSelection>({ start: value.length, end: value.length });
@@ -108,8 +110,18 @@ export default function WhatsAppEditor({ value, onChange, placeholder, rows = 4,
   }, [value, onChange]);
 
   return (
-    <Box>
-      <Box role="toolbar" aria-label="Format pesan" sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: .5, mb: 1 }}>
+    <Box sx={compact ? {
+      display: 'flex', flexDirection: 'column-reverse', overflow: 'hidden',
+      border: '1px solid', borderColor: error ? 'error.main' : 'divider', borderRadius: '14px',
+      '&:focus-within': { borderColor: 'primary.main', boxShadow: t => `inset 0 0 0 1px ${t.palette.primary.main}` },
+      '& .MuiOutlinedInput-root.Mui-focused': { boxShadow: 'none' },
+      '& .MuiOutlinedInput-root .MuiOutlinedInput-notchedOutline': { border: 'none' },
+      '& .MuiOutlinedInput-root': { py: 1.25, fontSize: '0.9rem' },
+      '& [role=toolbar]': { px: .75, py: .5, mb: 0, gap: .25, bgcolor: 'action.hover' },
+      '& .MuiToggleButton-root': { border: 0, borderRadius: '50%', color: 'text.secondary', p: .75 },
+      '& [role=toolbar] > .MuiButton-root:last-child': { ml: 'auto', py: .5, minHeight: 30, px: 1, fontSize: 12 },
+    } : undefined}>
+      <Box role="toolbar" aria-label={compact ? `Format ${label}` : "Format pesan"} sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: .5, mb: 1 }}>
         <ToggleButtonGroup size="small" exclusive={false} disabled={disabled}>
           {FORMATS.map(f => (
             <ToggleButton
@@ -155,12 +167,12 @@ export default function WhatsAppEditor({ value, onChange, placeholder, rows = 4,
             maxHeight: 360,
             overflowY: 'auto',
             p: 1.5,
-            border: '1px solid',
+            border: compact ? 0 : '1px solid',
             borderColor: error ? 'error.main' : 'divider',
             borderRadius: 1,
             fontSize: '0.9rem',
             lineHeight: 1.6,
-            whiteSpace: 'pre-wrap',
+            whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
           }}
         >{value ? <WhatsAppText text={value} /> : <Typography color="text.secondary" variant="body2">Ketik pesan…</Typography>}</Box>
       ) : (
@@ -169,7 +181,8 @@ export default function WhatsAppEditor({ value, onChange, placeholder, rows = 4,
           multiline
           rows={rows}
           size="small"
-          label={label}
+          label={compact ? undefined : label}
+          slotProps={{ htmlInput: { maxLength, "aria-label": compact ? label : undefined } }}
           disabled={disabled}
           value={value}
           onChange={e => onChange(e.target.value)}

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -26,7 +26,7 @@ try {
   config.audio_config = null;
   const model = await AutoModel.from_pretrained(repository, {
     revision, config, device: 'cpu', dtype: 'q8',
-    session_options: { intraOpNumThreads: Math.min(4, availableParallelism()), interOpNumThreads: 1 },
+    session_options: { intraOpNumThreads: Math.min(2, Math.max(1, availableParallelism() - 1)), interOpNumThreads: 1 },
   });
   const tokenizer = await AutoTokenizer.from_pretrained(repository, { revision });
   const encode = async input => {

@@ -1,11 +1,10 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -19,34 +18,7 @@ import (
 // Resolve and pin public addresses at dial time, including redirect and sitemap
 // requests. The crawler never uses browser credentials or local network proxies.
 func newCrawlHTTPClient() *http.Client {
-	transport := &http.Transport{ResponseHeaderTimeout: crawlTimeout, TLSHandshakeTimeout: 8 * time.Second}
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(ips) == 0 {
-			return nil, fmt.Errorf("alamat website belum dapat ditemukan")
-		}
-		for _, addr := range ips {
-			ip := addr.IP
-			if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-				return nil, fmt.Errorf("gunakan alamat website publik")
-			}
-		}
-		var lastErr error
-		dialer := &net.Dialer{Timeout: 8 * time.Second}
-		for _, addr := range ips {
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(addr.IP.String(), port))
-			if dialErr == nil {
-				return conn, nil
-			}
-			lastErr = dialErr
-		}
-		return nil, lastErr
-	}
-	return &http.Client{Timeout: crawlTimeout, Transport: transport, CheckRedirect: crawlRedirect}
+	return &http.Client{Timeout: crawlTimeout, Transport: PublicHTTPTransport(crawlTimeout), CheckRedirect: crawlRedirect}
 }
 
 func crawlRedirect(req *http.Request, via []*http.Request) error {

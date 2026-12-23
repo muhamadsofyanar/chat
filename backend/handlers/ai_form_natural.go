@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package handlers
 
@@ -22,7 +22,7 @@ func setConversationFieldCompleteness(data map[string]string, key string, extrac
 }
 
 func conversationFieldNeedsAnswer(step aiFormStepConfig, data map[string]string) bool {
-	_, valid := aiFormAnswerValue(step, data[step.Key], "", 0)
+	_, valid := aiFormAnswerValue(step, data[step.Key])
 	return !valid || data["_incomplete_"+step.Key] == "true"
 }
 
@@ -115,7 +115,7 @@ func renderAIFormConversation(ctx context.Context, agent models.Agent, result ai
 	if result.context == "" {
 		return result
 	}
-	answer, err := composeAIFormReply(agent.ID, agent.SystemPrompt, agent.Tone, message, history, services.ChatOptions{Context: ctx, DryRun: dryRun, Sender: sender, LatestCustomerMessage: message, OperationalEvidence: result.context, ServiceContext: result.context, RequiredHandoff: result.requiredHandoff})
+	answer, err := composeAIFormReply(agent.ID, agent.SystemPrompt, agent.Tone, message, history, services.ChatOptions{Context: ctx, DryRun: dryRun, Sender: sender, LatestCustomerMessage: message, ServiceContext: result.context, RequiredHandoff: result.requiredHandoff})
 	answer.EnforceCurrentKnowledge(ctx, agent.ID)
 	result.handled, result.context = true, ""
 	if err != nil || answer.Escalate || strings.TrimSpace(answer.Reply) == "" {

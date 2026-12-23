@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 // Tipe data (internal company — tanpa langganan/paket).
 
@@ -69,20 +69,39 @@ export interface MetaTrackingAdminConfig {
   };
 }
 
+export type InboxPollVoter = { number?: string; name?: string; mine?: boolean; at: number; options: number[] };
+export type InboxPoll = { question: string; options: string[]; multiple: boolean; counts?: number[]; voters?: InboxPollVoter[] };
+export type InboxLocation = { name: string; latitude: number; longitude: number };
+export type InboxExtra = { poll: InboxPoll } | { location: InboxLocation };
+
 export interface ChatMsg {
+  audio_played_at?: string;
+  audio_seconds?: number;
+  audio_waveform?: string;
+  voice_note?: boolean;
+  link_preview_disabled?: boolean;
+  edited_at?: string;
+  forwarded?: boolean;
+  poll_json?: string;
+  ad_referral?: WhatsAppAd;
   call?: { kind: 'voice' | 'video'; status: string; incoming: boolean; duration_seconds?: number };
   participant_jid?: string;
+  participant_phone?: string;
+  mention_names?: Record<string, string>;
   participant_name?: string;
   id: number;
   sender: string;
   message: string;
   reply: string;
   from_human: boolean;
-  media_type: string; // "", image, document, audio, video, sticker
+  starred?: boolean;
+  media_type: string; // "", image, document, audio, video, sticker, view_once
   file_name: string;
+  media_size?: number;
   mimetype: string;
   media_available?: boolean;
   media_downloadable?: boolean;
+  media_recoverable?: boolean;
   media_fetch_status?: 'pending' | 'available' | 'failed' | string;
   image_analysis?: string;
   image_analysis_status?: 'completed' | 'failed' | string;
@@ -114,6 +133,12 @@ export interface InboxSendResult {
 }
 
 export interface InboxRealtimeEvent {
+  created_at?: string;
+  actor?: string;
+  remaining_ms?: number;
+  typing?: InboxRealtimeEvent[];
+  member?: string;
+  recording?: boolean;
   agent_id?: number;
   id?: number;
   sender?: string;
@@ -126,7 +151,10 @@ export interface InboxRealtimeEvent {
 }
 
 export interface Contact {
+  inbox_name?: string;
   sender: string;
+  profileToken?: string;
+  photoVersion?: number;
   pinned?: boolean;
   archived?: boolean;
   pinned_at?: string | null;
@@ -134,17 +162,21 @@ export interface Contact {
   read_only?: boolean;
   last_at: string;
   last_msg?: string;
+  preview_truncated?: boolean;
   /** true bila pesan terakhir dari kita (AI/CS) — pratinjau menampilkan centang status. */
   last_from_me?: boolean;
   last_delivery_status?: string;
   /** true bila last_msg_at WA lebih baru dari pesan lokal (preview bisa basi). */
   preview_stale?: boolean;
+  last_reaction?: boolean;
   needs_human: boolean;
   manual_pause_until?: string | null;
   name?: string;
   /** Nama WhatsApp tersimpan, terpisah dari nama kontak yang diisi admin. */
   profile_name?: string;
   unread_count?: number;
+  unread_known?: boolean;
+  read_sync_pending?: boolean;
   labels?: Array<{
     label_id: string;
     name: string;
@@ -304,7 +336,6 @@ export interface BroadcastPreflightBody extends BroadcastSafetyForm {
 }
 
 export interface Broadcast {
-  target_type?: 'number' | 'group';
   id: number;
   message: string;
   status: string; // pending, running, resuming, wa_restricted, done, failed, interrupted
@@ -316,6 +347,7 @@ export interface Broadcast {
   total: number;
   sent: number;
   failed: number;
+  uncertain?: number;
   skipped: number;
   media_type: string;
   file_name: string;
@@ -333,7 +365,10 @@ export interface BroadcastRecipient {
   name: string;
   variables?: Record<string, string>;
   agent_id?: number;
-  status: string; // pending, sent, failed, skipped
+  status: string; // pending, sending, uncertain, sent, failed, skipped
+  message_id?: string;
+  delivery_status?: string;
+  attempted_at?: string;
   error: string;
   sent_at: string | null;
 }
@@ -352,6 +387,8 @@ export interface BroadcastQuarantineEntry {
   active: boolean;
   advice: string;
   pending_count?: number;
+  sending_count?: number;
+  uncertain_count?: number;
   sent_count?: number;
 }
 
@@ -362,10 +399,12 @@ export interface BroadcastRotationAgent {
   role: 'primary' | 'backup' | string;
   connected: boolean;
   pending_count: number;
+  sending_count?: number;
+  uncertain_count?: number;
   sent_count: number;
   failed_count: number;
   skipped_count: number;
-  quarantine?: Omit<BroadcastQuarantineEntry, 'agent_id' | 'name' | 'number' | 'role' | 'pending_count' | 'sent_count'> & {
+  quarantine?: Omit<BroadcastQuarantineEntry, 'agent_id' | 'name' | 'number' | 'role' | 'pending_count' | 'sending_count' | 'uncertain_count' | 'sent_count'> & {
     reason: string;
     reason_label: string;
     active: boolean;
@@ -410,6 +449,7 @@ export interface Template {
 
 /** Hasil OpenGraph/fallback satu URL untuk preview link otomatis di Inbox. */
 export interface LinkPreview {
+  kind?: 'location';
   url: string;
   title: string;
   description?: string;
@@ -421,6 +461,32 @@ export interface LinkPreview {
 export type LeadStage = 'new' | 'cold' | 'warm' | 'hot' | 'customer' | 'unqualified';
 export type CrmSegment = '' | 'due' | 'unplanned' | 'inactive';
 export type CrmSort = 'name' | 'recent' | 'oldest' | 'follow_up';
+
+export interface WhatsAppAd {
+  source_app: 'facebook' | 'instagram' | 'whatsapp' | 'unknown';
+  source_id?: string;
+  ad_title?: string;
+  thumbnail?: string;
+}
+
+export interface AdReferral extends WhatsAppAd {
+  received_at: string;
+  prior_customer: boolean;
+}
+
+export interface AdLeadCounts {
+  leads: number;
+  hot: number;
+  customers: number;
+  prior_customers: number;
+}
+
+export interface AdLeadReport {
+  data: (WhatsAppAd & AdLeadCounts)[];
+  summary: AdLeadCounts & { total: number };
+  page: number;
+  limit: number;
+}
 
 export interface SavedContact {
   id: number;
@@ -434,6 +500,7 @@ export interface SavedContact {
   lead_stage_confidence: number;
   lead_stage_locked: boolean;
   lead_stage_updated_at: string | null;
+  ad_referral?: AdReferral;
   last_at: string | null;
   next_follow_up?: {
     id: number;
@@ -445,6 +512,7 @@ export interface SavedContact {
 
 export interface SavedContactsResp {
   data: SavedContact[];
+  ad_source?: string;
   total: number;
   page: number;
   limit: number;
@@ -477,6 +545,7 @@ export interface FollowUp {
 
 export interface Product {
   id: number;
+  updated_at?: string;
   agent_id: number;
   name: string;
   product_type?: ProductType;
@@ -574,7 +643,6 @@ export interface WAGroup {
   name: string;
   participants: number;
   bot_is_admin: boolean;
-  send_permission?: 'allowed' | 'admin_only' | 'unknown';
   guard_enabled?: boolean;
 }
 
@@ -592,7 +660,6 @@ export interface GroupGuardConfig {
   flood_count: number;
   flood_window_sec: number;
   allow_numbers: string;
-  allow_domains?: string;
 }
 
 export interface GroupModerationLog {
@@ -618,6 +685,9 @@ export interface LabelInfo {
 export interface ScheduledMessage {
   id: number;
   run_at: string;
+  start_by?: string;
+  send_until?: string;
+  error?: string;
   message: string;
   product_id?: number;
   product_buttons_json?: string;
@@ -655,6 +725,7 @@ export function currentUser(): User | null {
 }
 
 export interface Agent {
+  inbox_owner_number?: string;
   permissions?: { connect: boolean; manage_ai: boolean };
   response_length?: 'short' | 'balanced' | 'detailed';
   agentic_enabled?: boolean;
@@ -848,6 +919,7 @@ export interface ApiSettings {
   has_key: boolean;
   key_hint: string;
   webhook_url: string;
+  webhook_events?: string[];
   has_webhook_secret: boolean;
   webhook_secret_hint: string;
 }
@@ -855,6 +927,7 @@ export interface ApiSettings {
 export interface ScheduledStatus {
   id: number;
   run_at: string;
+  start_by?: string;
   text: string;
   media_type: string;
   status: string;

@@ -1,30 +1,67 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { Autocomplete, Box, Breadcrumbs, Button, Dialog, DialogContent, DialogTitle, IconButton, InputAdornment, Stack, TextField, Tooltip, Typography } from '@mui/material';
-import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
-import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded';
-import MenuOpenOutlinedIcon from '@mui/icons-material/MenuOpenOutlined';
-import MenuOutlinedIcon from '@mui/icons-material/MenuOutlined';
-import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
+import {
+  Autocomplete, Avatar, Box, ButtonBase, IconButton, InputAdornment,
+  Stack, TextField, Tooltip, Typography, useMediaQuery,
+} from '@mui/material';
+import ServiceIcon from '@mui/icons-material/AssignmentOutlined';
+import SearchIcon from '@mui/icons-material/SearchRounded';
+import SettingsIcon from '@mui/icons-material/SettingsOutlined';
+import MenuIcon from '@mui/icons-material/MenuRounded';
+import CloseIcon from '@mui/icons-material/CloseRounded';
+import ScheduleIcon from '@mui/icons-material/ScheduleOutlined';
+import GreetingIcon from '@mui/icons-material/WavingHandOutlined';
+import KnowledgeIcon from '@mui/icons-material/MenuBookOutlined';
+import PhoneIcon from '@mui/icons-material/PhonelinkSetupOutlined';
 import type { NavGroup } from '../DashboardSidebar';
-import { SIDEBAR_DESKTOP_MEDIA } from '../dashboardLayout';
+import ThemeToggle from '../common/ThemeToggle';
+import { SIDEBAR_DESKTOP_QUERY } from '../dashboardLayout';
+import { WorkspaceBrand } from './WorkspaceBrand';
 
-export default function DashboardHeader({ groups, activeTab, collapsed, onToggleSidebar, onNavigate, children }: {
+type HeaderProps = {
   groups: NavGroup[];
-  activeTab: string;
   collapsed: boolean;
+  mobileOpen: boolean;
+  userName: string;
   onToggleSidebar: () => void;
-  onNavigate: (tab: string) => void;
+  onNavigate: (destination: string) => void;
+  onProfileMenu: (anchor: HTMLElement) => void;
+  profileOpen?: boolean;
+  onQuickSettings: () => void;
   children?: ReactNode;
-}) {
+};
+
+const shortcuts = [
+  { id: 'numbers', label: 'Kelola nomor WhatsApp', icon: <PhoneIcon />, terms: 'qr scan tautkan pairing koneksi cs', parent: 'settings' },
+  { id: 'knowledge', label: 'Pengetahuan AI', icon: <KnowledgeIcon />, terms: 'bahan jawaban knowledge base faq', parent: 'agent-ai' },
+  { id: 'ai-services', label: 'Layanan AI', icon: <ServiceIcon />, terms: 'booking formulir form pendaftaran konsultasi permintaan data', parent: 'agent-ai' },
+  { id: 'hours', label: 'Jam kerja', icon: <ScheduleIcon />, terms: 'jam layanan jadwal operasional pesan di luar jam', parent: 'settings' },
+  { id: 'greeting', label: 'Sapaan otomatis', icon: <GreetingIcon />, terms: 'salam pesan pembuka greeting', parent: 'settings' },
+];
+const terms: Record<string, string> = {
+  api: 'webhook api key token developer', 'ai-model': 'provider model openrouter deepseek mesin',
+  'agent-ai': 'instruksi persona profil bot gaya bahasa', team: 'hak akses anggota tim pengguna',
+  settings: 'pengaturan konfigurasi otomasi', inbox: 'percakapan pesan chat', broadcast: 'pesan massal kirim',
+};
+
+export default function DashboardHeader({ groups, collapsed, mobileOpen, userName,
+  onToggleSidebar, onNavigate, onProfileMenu, profileOpen = false, onQuickSettings, children }: HeaderProps) {
   const [searchOpen, setSearchOpen] = useState(false);
-  const activeGroup = groups.find(group => group.items.some(item => item.id === activeTab));
-  const activeItem = activeGroup?.items.find(item => item.id === activeTab);
-  const options = groups.flatMap(group => group.items.map(item => ({ ...item, section: group.section || 'Ruang kerja' })));
+  const desktop = useMediaQuery(SIDEBAR_DESKTOP_QUERY);
+  const small = useMediaQuery('(max-width: 759px)');
+  const searchLabel = !desktop && !small ? 'Cari menu' : 'Telusuri menu dan pengaturan';
+  const pages = groups.flatMap(group => group.items.map(item => ({
+    ...item, section: group.section || 'Ruang kerja', terms: terms[item.id] || '',
+  })));
+  const options = [...pages, ...shortcuts.filter(link => pages.some(page => page.id === link.parent))
+    .map(link => ({ ...link, section: 'Akses cepat' }))];
+  const menuLabel = desktop ? (collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar') : 'Buka menu';
+  const go = (id: string) => { setSearchOpen(false); onNavigate(id); };
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
         event.preventDefault();
         setSearchOpen(open => !open);
       }
@@ -32,35 +69,72 @@ export default function DashboardHeader({ groups, activeTab, collapsed, onToggle
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   }, []);
-  return <Box component="header" sx={{ px: { xs: 2, sm: 3 }, py: { xs: 1.5, sm: 2 }, display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr) auto', lg: children ? 'minmax(0, 1fr) auto auto' : 'minmax(0, 1fr) auto' }, alignItems: 'center', gap: 2, borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', flexShrink: 0 }}>
-      <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-        <Tooltip title={collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}>
-          <IconButton onClick={onToggleSidebar} aria-label={collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'} sx={{ display: 'none', [SIDEBAR_DESKTOP_MEDIA]: { display: 'inline-flex' } }}>
-            {collapsed ? <MenuOutlinedIcon fontSize="small" /> : <MenuOpenOutlinedIcon fontSize="small" />}
-          </IconButton>
-        </Tooltip>
-        <Breadcrumbs aria-label="Lokasi halaman" separator={<NavigateNextRoundedIcon sx={{ fontSize: 16 }} />} sx={{ '& .MuiBreadcrumbs-ol': { flexWrap: 'nowrap' }, '& .MuiBreadcrumbs-li': { minWidth: 0 } }}>
-          <Typography variant="body2" noWrap color="text.secondary">{activeGroup?.section || 'Ruang kerja'}</Typography>
-          <Typography variant="body2" noWrap sx={{ fontWeight: 500, color: 'text.primary' }}>{activeItem?.label || 'Dashboard'}</Typography>
-        </Breadcrumbs>
-      </Stack>
-      {children && <Box sx={{ gridColumn: { xs: '1 / -1', lg: 'auto' }, gridRow: { xs: 2, lg: 'auto' }, minWidth: 0 }}>{children}</Box>}
-      <Button variant="outlined" color="inherit" aria-label="Cari menu" onClick={() => setSearchOpen(true)} startIcon={<SearchOutlinedIcon fontSize="small" />}
-        sx={{ color: 'text.secondary', minWidth: 36, px: { xs: 1, sm: 1.5 }, '& .MuiButton-startIcon': { mr: { xs: 0, sm: 1 } }, flexShrink: 0 }}>
-        <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>Cari menu…</Box>
-        <Box component="kbd" sx={{ display: { xs: 'none', md: 'inline' }, ml: 3, px: .75, py: .125, border: '1px solid', borderColor: 'divider', borderRadius: .5, fontSize: 10, fontFamily: 'inherit' }}>Ctrl K</Box>
-      </Button>
-    <Dialog open={searchOpen} onClose={() => setSearchOpen(false)} fullWidth maxWidth="sm" aria-labelledby="menu-search-title" slotProps={{ paper: { sx: { alignSelf: 'flex-start', mt: { xs: 3, sm: '12vh' }, overflow: 'visible' } } }}>
-      <DialogTitle id="menu-search-title" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>Buka menu<IconButton aria-label="Tutup pencarian menu" onClick={() => setSearchOpen(false)}><CloseRoundedIcon fontSize="small" /></IconButton></DialogTitle>
-      <DialogContent sx={{ pt: '20px !important', overflow: 'visible' }}>
-        <Autocomplete options={options} groupBy={item => item.section} getOptionLabel={item => item.label} autoHighlight openOnFocus disablePortal
-          noOptionsText="Menu tidak ditemukan" blurOnSelect
-          onChange={(_, item) => { if (item) { setSearchOpen(false); onNavigate(item.id); } }}
-          filterOptions={(items, state) => items.filter(item => `${item.label} ${item.section}`.toLowerCase().includes(state.inputValue.toLowerCase()))}
-          renderInput={params => <TextField {...params} autoFocus placeholder="Ketik nama menu…" slotProps={{ ...params.slotProps, input: { ...params.slotProps.input, startAdornment: <InputAdornment position="start"><SearchOutlinedIcon fontSize="small" /></InputAdornment> }, htmlInput: { ...params.slotProps.htmlInput, 'aria-label': 'Cari halaman' } }} />}
-          renderOption={(props, item) => { const { key, ...optionProps } = props; return <Box component="li" key={key} {...optionProps} sx={{ gap: 1.5, minHeight: 44 }}><Box sx={{ display: 'flex', color: 'text.secondary' }}>{item.icon}</Box>{item.label}</Box>; }} />
-        <Typography variant="caption" sx={{ display: 'block', mt: 1.5 }}>Gunakan ↑ ↓ untuk memilih, Enter untuk membuka, Esc untuk menutup.</Typography>
-      </DialogContent>
-    </Dialog>
+
+  return <Box component="header" sx={{
+    display: 'flex', flexWrap: small ? 'wrap' : 'nowrap', alignItems: 'center',
+    minHeight: small ? 60 : 72, pb: small && children ? 1.25 : 0,
+    pr: { xs: 1.25, sm: 2 }, pl: { xs: 1, sm: 2 }, flexShrink: 0,
+    position: 'sticky', top: 0, zIndex: 1100, bgcolor: 'background.default', gap: { xs: .5, sm: 1 },
+  }}>
+    <Stack direction="row" sx={{ alignItems: 'center', gap: { xs: .25, sm: 1 }, flexShrink: 0, width: desktop ? 'calc(var(--sidebar-width) - 24px)' : 'auto' }}>
+      <Tooltip title={menuLabel}><IconButton aria-label={menuLabel} aria-expanded={desktop ? !collapsed : mobileOpen}
+        aria-controls={desktop || mobileOpen ? 'dashboard-navigation' : undefined} onClick={onToggleSidebar}
+        sx={{ width: 44, height: 44, color: 'text.secondary' }}><MenuIcon /></IconButton></Tooltip>
+      <ButtonBase aria-label="Beranda ChatLoop" onClick={() => go(pages[0].id)} sx={{ borderRadius: 1, minHeight: 44 }}>
+        <WorkspaceBrand />
+      </ButtonBase>
+    </Stack>
+
+    <Box sx={{
+      flex: 1, minWidth: 0, maxWidth: small ? 'none' : 760, mr: 'auto', display: 'flex', justifyContent: small ? 'flex-end' : 'flex-start',
+      ...(!desktop && searchOpen && { position: 'absolute', top: small ? 6 : 12, left: 8, right: 8, maxWidth: 'none', zIndex: 1 }),
+    }}>
+      {!searchOpen ? <ButtonBase aria-label="Cari menu" onClick={() => setSearchOpen(true)} sx={{
+        width: small ? 42 : '100%', height: small ? 42 : 48, borderRadius: '28px', bgcolor: small ? 'transparent' : 'var(--workspace-search)',
+        px: small ? 0 : desktop ? 2 : 1.5, gap: desktop ? 1.75 : 1, color: 'text.secondary', '&:hover': { bgcolor: 'action.hover' },
+      }}>
+        <SearchIcon />
+        {!small && <>
+          <Typography noWrap sx={{ flex: 1, fontSize: 16, textAlign: 'left' }}>{searchLabel}</Typography>
+          <Box component="kbd" sx={{ display: { xs: 'none', lg: 'block' }, fontFamily: 'inherit', fontSize: 12, px: .875, py: .25,
+            border: '1px solid', borderColor: 'action.disabled', borderRadius: '6px' }}>
+            {/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}
+          </Box>
+        </>}
+      </ButtonBase> : <Autocomplete
+        options={options} getOptionLabel={item => item.label} groupBy={item => item.section}
+        autoHighlight openOnFocus fullWidth forcePopupIcon={false} blurOnSelect clearOnEscape
+        noOptionsText="Menu tidak ditemukan" onClose={(_, reason) => { if (reason !== 'selectOption') setSearchOpen(false); }}
+        onChange={(_, item) => { if (item) go(item.id); }}
+        filterOptions={(items, state) => items.filter(item => [item.label, item.section, item.terms].join(' ').toLowerCase().includes(state.inputValue.trim().toLowerCase()))}
+        slotProps={{ paper: { sx: { mt: .75, borderRadius: '18px', boxShadow: 'var(--workspace-shadow)' } },
+          listbox: { sx: { maxHeight: 'min(62dvh, 480px)', '& .MuiListSubheader-root': { bgcolor: 'background.paper' } } } }}
+        renderInput={params => <TextField {...params} autoFocus placeholder="Telusuri menu dan pengaturan"
+          sx={{ '& .MuiOutlinedInput-root': { height: 48, fontSize: 16, borderRadius: '24px', boxShadow: 'var(--workspace-shadow)' },
+            '& .MuiOutlinedInput-notchedOutline': { border: 0 } }}
+          slotProps={{ ...params.slotProps, input: { ...params.slotProps.input,
+            startAdornment: <InputAdornment position="start"><SearchIcon /></InputAdornment>,
+            endAdornment: <IconButton aria-label="Tutup pencarian menu" onClick={() => setSearchOpen(false)}><CloseIcon /></IconButton> },
+            htmlInput: { ...params.slotProps.htmlInput, 'aria-label': 'Cari halaman' } }} />}
+        renderOption={(props, item) => {
+          const { key, ...attributes } = props;
+          return <Box key={key} component="li" {...attributes} sx={{ gap: 2, minHeight: 44 }}>
+            <Box sx={{ display: 'flex', color: 'text.secondary', '& svg': { fontSize: 21 } }}>{item.icon}</Box>{item.label}
+          </Box>;
+        }} />}
+    </Box>
+
+    {children && <Box sx={{ minWidth: 0, ml: small ? 1 : 1.25, order: small ? 5 : 0,
+      flex: small ? '1 0 calc(100% - 16px)' : '0 1 clamp(272px, 23vw, 320px)' }}>{children}</Box>}
+    <Stack direction="row" sx={{ alignItems: 'center', gap: { xs: 0, lg: .5 }, flexShrink: 0, '& .MuiIconButton-root': {
+      color: 'text.secondary', width: small ? 40 : 42, height: small ? 40 : 42, minWidth: 40, minHeight: 40, '& svg': { fontSize: 23 },
+    } }}>
+      <ThemeToggle />
+      <Tooltip title="Pengaturan cepat"><IconButton aria-label="Pengaturan cepat" onClick={onQuickSettings}><SettingsIcon /></IconButton></Tooltip>
+      <Tooltip title={userName}><IconButton aria-label="Informasi akun" aria-haspopup="dialog" aria-expanded={profileOpen}
+        aria-controls={profileOpen ? 'chatloop-account-menu' : undefined} onClick={event => onProfileMenu(event.currentTarget)} sx={{ ml: { sm: .5 }, p: .5 }}>
+        <Avatar sx={{ width: 34, height: 34, bgcolor: '#00796b', color: 'white', fontSize: 16, fontWeight: 500 }}>{userName.charAt(0).toUpperCase()}</Avatar>
+      </IconButton></Tooltip>
+    </Stack>
   </Box>;
 }

@@ -1,4 +1,4 @@
-// NKSC1-76d3fb833a54d336e16b0f7ac97dca40-ebab5613b4c0a685124646af8b2cdeeea7a989edcb5e51a09477d2bb2c742fd3
+// NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
 package services
 
@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
-	"wa-assistant/backend/config"
 
 	einomodel "github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/schema"
@@ -25,20 +23,20 @@ const deepSeekBase = "https://api.deepseek.com"
 const defaultDeepSeekModel = "deepseek-flash"
 
 func ActiveAIProvider() string {
-	switch provider := database.GetAppSetting("ai_provider", "openrouter"); provider {
-	case "deepseek", "codingportal", "custom":
-		return provider
+	if database.GetAppSetting("ai_provider", "openrouter") == "deepseek" {
+		return "deepseek"
 	}
 	return "openrouter"
 }
 
+func ActiveAIModel() string {
+	if ActiveAIProvider() == "deepseek" {
+		return apiConfigFromDB("deepseek_model", "DEEPSEEK_MODEL", defaultDeepSeekModel)
+	}
+	return apiConfigFromDB("api_model", "OPENROUTER_MODEL", "deepseek/deepseek-chat")
+}
+
 func AIProviderLabel(provider string) string {
-	if provider == "custom" {
-		return "Custom AI"
-	}
-	if provider == "codingportal" {
-		return "Coding Portal"
-	}
 	if provider == "deepseek" {
 		return "DeepSeek"
 	}
@@ -46,12 +44,6 @@ func AIProviderLabel(provider string) string {
 }
 
 func AIProviderConfigured(provider string) bool {
-	if provider == "custom" {
-		return CustomAIBase() != "" && customPreset().APIKey != ""
-	}
-	if provider == "codingportal" {
-		return codingPortalPreset().APIKey != ""
-	}
 	if provider == "deepseek" {
 		return deepSeekPreset().APIKey != ""
 	}
@@ -68,28 +60,7 @@ func deepSeekPreset() aiPreset {
 	return aiPreset{Key: "deepseek", Label: model, Short: model, Model: model, BaseURL: deepSeekBase, APIKey: apiKeyFromDB("deepseek_api_key", "DEEPSEEK_API_KEY")}
 }
 
-const codingPortalBase = "https://coding-portal.premiumportal.id/api/v1"
-
-func codingPortalPreset() aiPreset {
-	model := apiConfigFromDB("codingportal_model", "CODINGPORTAL_MODEL", "")
-	return aiPreset{Key: "codingportal", Label: model, Short: model, Model: model, BaseURL: codingPortalBase, APIKey: apiKeyFromDB("codingportal_api_key", "CODINGPORTAL_API_KEY")}
-}
-
-// Endpoint is trusted deployment configuration, never accepted from HTTP clients.
-func CustomAIBase() string {
-	raw := strings.TrimRight(strings.TrimSpace(config.Env("CUSTOM_AI_BASE_URL", "")), "/")
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return ""
-	}
-	return raw
-}
-func customPreset() aiPreset {
-	model := apiConfigFromDB("custom_model", "CUSTOM_AI_MODEL", "")
-	return aiPreset{Key: "custom", Label: model, Short: model, Model: model, BaseURL: CustomAIBase(), APIKey: apiKeyFromDB("custom_api_key", "CUSTOM_AI_API_KEY")}
-}
-
-var providerModelsClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+var providerModelsClient = &http.Client{Timeout: 15 * time.Second}
 
 // Fixed provider endpoints: an API key is never sent to a user-supplied URL.
 // A supplied key is used for this catalog request only, never stored here.
@@ -97,20 +68,12 @@ func ListProviderChatModels(ctx context.Context, provider, key string) ([]ChatMo
 	if provider == "" {
 		provider = ActiveAIProvider()
 	}
-	if provider != "deepseek" && provider != "openrouter" && provider != "codingportal" && provider != "custom" {
+	if provider != "deepseek" && provider != "openrouter" {
 		return nil, fmt.Errorf("Penyedia AI tidak valid")
 	}
 	p := openRouterPreset()
-	if provider == "custom" {
-		p = customPreset()
-		if p.BaseURL == "" {
-			return nil, fmt.Errorf("Atur CUSTOM_AI_BASE_URL HTTPS di server terlebih dahulu")
-		}
-	}
 	if provider == "deepseek" {
 		p = deepSeekPreset()
-	} else if provider == "codingportal" {
-		p = codingPortalPreset()
 	}
 	if strings.TrimSpace(key) == "" || strings.Contains(key, "*") {
 		key = p.APIKey
@@ -184,11 +147,6 @@ func nativeAIModelConfig(p aiPreset, tokens int, temperature float32) *einomodel
 // reasoning_content. Eino preserves the real reasoning fields within this run.
 func agentHistoryMessages(p aiPreset, history []models.ChatHistory) []*schema.Message {
 	var out []*schema.Message
-	// Limit only the initial Coding Portal transcript; the scoped history
-	// tools retain access to older messages when a reference needs recall.
-	if p.Key == "codingportal" {
-		history = codingPortalPromptHistory(history)
-	}
 	if p.Key == "deepseek" && len(history) > 0 {
 		var transcript []map[string]string
 		for _, row := range history {

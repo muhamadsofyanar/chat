@@ -21,6 +21,7 @@ import (
 var apiConfigKeys = []string{
 	"api_key", "api_model", "vision_model",
 	"ai_provider", "deepseek_api_key", "deepseek_model", "embedding_enabled",
+	"codingportal_api_key", "codingportal_model", "custom_api_key", "custom_model",
 }
 
 // Keep the live configuration in commit order when two admins save at once.
@@ -30,6 +31,8 @@ var saveAIConfigMu sync.Mutex
 var sensitiveAPIKeys = map[string]bool{
 	"api_key":          true,
 	"deepseek_api_key": true,
+	"codingportal_api_key": true,
+	"custom_api_key": true,
 }
 
 // GetAPIConfig mengembalikan seluruh konfigurasi API (key sensitif disamarkan sebagian).
@@ -65,13 +68,24 @@ func SaveAPIConfig(c *gin.Context) {
 		return
 	}
 	if provider := strings.TrimSpace(req["ai_provider"]); provider != "" {
-		if provider != "openrouter" && provider != "deepseek" {
-			c.JSON(400, gin.H{"error": "Pilih OpenRouter atau DeepSeek."})
+		if provider != "openrouter" && provider != "deepseek" && provider != "codingportal" && provider != "custom" {
+			c.JSON(400, gin.H{"error": "Penyedia AI tidak valid."})
 			return
 		}
 		key := "api_key"
 		if provider == "deepseek" {
 			key = "deepseek_api_key"
+		}
+		if provider == "codingportal" || provider == "custom" {
+			key = provider + "_api_key"
+			if provider == "custom" && services.CustomAIBase() == "" {
+				c.JSON(400, gin.H{"error": "Atur CUSTOM_AI_BASE_URL HTTPS di server."})
+				return
+			}
+			if strings.TrimSpace(req[provider+"_model"]) == "" && database.GetAppSetting(provider+"_model", "") == "" {
+				c.JSON(400, gin.H{"error": "Pilih model chat untuk penyedia ini."})
+				return
+			}
 		}
 		newKey := strings.TrimSpace(req[key])
 		if (newKey == "" || strings.Contains(newKey, "*")) && !services.AIProviderConfigured(provider) {
@@ -158,7 +172,7 @@ func ListChatModels(c *gin.Context) {
 		}
 		provider, key = req.Provider, req.APIKey
 	}
-	if provider != "openrouter" && provider != "deepseek" {
+	if provider != "openrouter" && provider != "deepseek" && provider != "codingportal" && provider != "custom" {
 		c.JSON(400, gin.H{"error": "Penyedia AI tidak valid."})
 		return
 	}

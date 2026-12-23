@@ -1,7 +1,7 @@
 // NKSC1-e157734b31e7f1b65def53f52938bcbd-47bdfe91e49c5eb13d8047741c4f675cdbf6df9d71278caf6373cc32b305b24d
 
-import { Box, Stack, ToggleButton, ToggleButtonGroup } from '@mui/material';
-import CheckIcon from '@mui/icons-material/CheckRounded';
+import { Box, Stack, TextField, MenuItem } from '@mui/material';
+import { chatFields } from '../services/aiSettings';
 import AIKeyField from './AIKeyField';
 import AIModelSelect from './AIModelSelect';
 import type { AIConfig } from '../services/aiSettings';
@@ -13,30 +13,29 @@ interface Props {
 
 export default function AIProviderFields({ config, onChange }: Props) {
   const provider = config.ai_provider;
-  const deepSeek = provider === 'deepseek';
-  const apiKey = deepSeek ? config.deepseek_api_key : config.api_key;
+  const [keyField, modelField] = chatFields(provider);
+  const apiKey = config[keyField];
   return <Stack spacing={2.5} sx={{ minWidth: 0 }}>
-    <ToggleButtonGroup aria-label="Penyedia AI" fullWidth exclusive value={provider}
-      onChange={(_, next) => { if (next) onChange({ ai_provider: next }); }}
-      sx={{
-        '& .MuiToggleButton-root': {
-          minHeight: 44, flex: 1, px: .75, gap: .5, fontSize: { xs: 13, sm: 14 },
-          borderColor: theme => theme.palette.mode === 'dark' ? '#8e918f' : '#747775',
-          '&.Mui-selected, &.Mui-selected:hover': { bgcolor: 'var(--workspace-selected)', color: 'var(--workspace-on-selected)' },
-        },
-        '& .MuiToggleButton-root:first-of-type': { borderRadius: '24px 0 0 24px' },
-        '& .MuiToggleButton-root:last-of-type': { borderRadius: '0 24px 24px 0' },
-      }}>
-      <ToggleButton value="openrouter">{!deepSeek && <CheckIcon sx={{ fontSize: 18 }} />}OpenRouter</ToggleButton>
-      <ToggleButton value="deepseek">{deepSeek && <CheckIcon sx={{ fontSize: 18 }} />}DeepSeek</ToggleButton>
-    </ToggleButtonGroup>
+    <TextField select fullWidth label="Penyedia AI" value={provider}
+      onChange={event => onChange({ai_provider: event.target.value as AIConfig['ai_provider']})}>
+      <MenuItem value="openrouter">OpenRouter</MenuItem>
+      <MenuItem value="deepseek">DeepSeek</MenuItem>
+      <MenuItem value="codingportal">Premium Portal · AI Gateway</MenuItem>
+      <MenuItem value="custom">Custom AI · OpenAI compatible</MenuItem>
+    </TextField>
     <Box key={provider} className="workspace-enter">
-      <AIKeyField provider={provider} value={apiKey}
-        onChange={value => onChange(deepSeek ? { deepseek_api_key: value } : { api_key: value })} />
+      {provider === 'custom' ? <TextField fullWidth type="password" autoComplete="new-password"
+        label="API key Custom AI" helperText="Server harus memiliki CUSTOM_AI_BASE_URL HTTPS."
+        value={apiKey} onChange={event => onChange({custom_api_key: event.target.value})} /> :
+        <AIKeyField provider={provider} value={apiKey} onChange={value => onChange({[keyField]: value})} />}
       <Box sx={{ mt: 1.75 }}>
         <AIModelSelect provider={provider} label="Model chat"
-          apiKey={apiKey} enabled={!!apiKey.trim()} model={deepSeek ? config.deepseek_model : config.api_model}
-          onModel={value => onChange(deepSeek ? { deepseek_model: value } : { api_model: value })} />
+          apiKey={apiKey} enabled={!!apiKey.trim()} model={config[modelField]}
+          onModel={value => onChange({[modelField]: value})} />
+        {(provider === 'custom' || provider === 'codingportal') &&
+          <TextField fullWidth size="small" label="ID model manual" value={config[modelField]} sx={{mt: 1.5}}
+            helperText="Jika katalog tidak bisa dimuat, masukkan ID model dari penyedia."
+            onChange={event => onChange({[modelField]: event.target.value})} />}
       </Box>
     </Box>
   </Stack>;

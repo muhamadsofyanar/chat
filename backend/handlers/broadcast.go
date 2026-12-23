@@ -173,7 +173,19 @@ func CreateBroadcast(c *gin.Context) {
 			pool = append(pool, aid)
 		}
 	}
-	if broadcastBlocked(pool, false) {
+	target := strings.TrimSpace(c.PostForm("target_type"))
+	if target == "" {
+		target = "number"
+	}
+	if target != "group" && target != "number" {
+		c.JSON(400, gin.H{"error": "Jenis tujuan tidak dikenal"})
+		return
+	}
+	if target == "group" && (len(pool) != 1 || c.PostForm("contact_number") != "" || c.PostForm("contact_name") != "") {
+		c.JSON(400, gin.H{"error": "Blast grup memakai satu pengirim tanpa kartu kontak."})
+		return
+	}
+	if broadcastBlocked(pool, target == "group") {
 		c.JSON(409, gin.H{"error": services.ErrWARestricted.Error()})
 		return
 	}
@@ -202,7 +214,45 @@ func CreateBroadcast(c *gin.Context) {
 
 	b := models.Broadcast{}
 
-	guardRecipients := normalizeGuardRecipients(reqRecipients)
+	b.TargetType = target
+	var guardRecipients []broadcastGuardRecipient
+	if target == "group" {
+		if len(reqRecipients) > 200 {
+			c.JSON(400, gin.H{"error": "Maksimal 200 grup per blast."})
+			return
+		}
+		groups, err := services.WA(id).GetGroups()
+		if err != nil {
+			c.JSON(502, gin.H{"error": "Gagal memeriksa keanggotaan grup. Muat ulang daftar grup."})
+			return
+		}
+		joined := make(map[string]string, len(groups))
+		for _, g := range groups {
+			joined[g.JID] = g.Name
+		}
+		seen := make(map[string]bool)
+		for _, r := range reqRecipients {
+			jid := strings.TrimSpace(r.Number)
+			name, found := joined[jid]
+			if !found || !services.IsGroupJID(jid) {
+				c.JSON(400, gin.H{"error": "Grup tidak tersedia untuk nomor ini. Perbarui pilihan grup."})
+				return
+			}
+			if !seen[jid] {
+				r.Number, r.Name = jid, name
+				guardRecipients = append(guardRecipients, r)
+				seen[jid] = true
+			}
+		}
+	} else {
+		for _, r := range reqRecipients {
+			if strings.Contains(r.Number, "@g.us") {
+				c.JSON(400, gin.H{"error": "Gunakan tujuan Grup WhatsApp untuk alamat grup."})
+				return
+			}
+		}
+		guardRecipients = normalizeGuardRecipients(reqRecipients)
+	}
 	if len(guardRecipients) == 0 {
 		c.JSON(400, gin.H{"error": "Tidak ada nomor valid"})
 		return

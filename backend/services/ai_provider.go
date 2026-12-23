@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"wa-assistant/backend/config"
 	"sort"
 	"strings"
 	"time"
@@ -23,20 +25,24 @@ const deepSeekBase = "https://api.deepseek.com"
 const defaultDeepSeekModel = "deepseek-flash"
 
 func ActiveAIProvider() string {
-	if database.GetAppSetting("ai_provider", "openrouter") == "deepseek" {
-		return "deepseek"
+	switch provider := database.GetAppSetting("ai_provider", "openrouter"); provider {
+	case "deepseek", "codingportal", "custom":
+		return provider
 	}
 	return "openrouter"
 }
 
 func ActiveAIModel() string {
-	if ActiveAIProvider() == "deepseek" {
-		return apiConfigFromDB("deepseek_model", "DEEPSEEK_MODEL", defaultDeepSeekModel)
-	}
-	return apiConfigFromDB("api_model", "OPENROUTER_MODEL", "deepseek/deepseek-chat")
+	return activePreset().Model
 }
 
 func AIProviderLabel(provider string) string {
+	if provider == "custom" {
+		return "Custom AI"
+	}
+	if provider == "codingportal" {
+		return "Premium Portal"
+	}
 	if provider == "deepseek" {
 		return "DeepSeek"
 	}
@@ -44,6 +50,12 @@ func AIProviderLabel(provider string) string {
 }
 
 func AIProviderConfigured(provider string) bool {
+	if provider == "custom" {
+		return CustomAIBase() != "" && customPreset().APIKey != ""
+	}
+	if provider == "codingportal" {
+		return codingPortalPreset().APIKey != ""
+	}
 	if provider == "deepseek" {
 		return deepSeekPreset().APIKey != ""
 	}
@@ -60,7 +72,30 @@ func deepSeekPreset() aiPreset {
 	return aiPreset{Key: "deepseek", Label: model, Short: model, Model: model, BaseURL: deepSeekBase, APIKey: apiKeyFromDB("deepseek_api_key", "DEEPSEEK_API_KEY")}
 }
 
-var providerModelsClient = &http.Client{Timeout: 15 * time.Second}
+const codingPortalBase = "https://coding-portal.premiumportal.id/api/v1"
+
+func codingPortalPreset() aiPreset {
+	model := apiConfigFromDB("codingportal_model", "CODINGPORTAL_MODEL", "")
+	return aiPreset{Key: "codingportal", Label: model, Short: model, Model: model, BaseURL: codingPortalBase, APIKey: apiKeyFromDB("codingportal_api_key", "CODINGPORTAL_API_KEY")}
+}
+
+// Endpoint is trusted deployment configuration, never accepted from HTTP clients.
+func CustomAIBase() string {
+	raw := strings.TrimRight(strings.TrimSpace(config.Env("CUSTOM_AI_BASE_URL", "")), "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	return raw
+}
+func customPreset() aiPreset {
+	model := apiConfigFromDB("custom_model", "CUSTOM_AI_MODEL", "")
+	return aiPreset{Key: "custom", Label: model, Short: model, Model: model, BaseURL: CustomAIBase(), APIKey: apiKeyFromDB("custom_api_key", "CUSTOM_AI_API_KEY")}
+}
+
+var providerModelsClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
 
 // Fixed provider endpoints: an API key is never sent to a user-supplied URL.
 // A supplied key is used for this catalog request only, never stored here.
@@ -68,12 +103,12 @@ func ListProviderChatModels(ctx context.Context, provider, key string) ([]ChatMo
 	if provider == "" {
 		provider = ActiveAIProvider()
 	}
-	if provider != "deepseek" && provider != "openrouter" {
+	if provider != "deepseek" && provider != "openrouter" && provider != "custom" && provider != "codingportal" {
 		return nil, fmt.Errorf("Penyedia AI tidak valid")
 	}
-	p := openRouterPreset()
-	if provider == "deepseek" {
-		p = deepSeekPreset()
+	p := presetForProvider(provider)
+	if p.BaseURL == "" {
+		return nil, fmt.Errorf("Atur CUSTOM_AI_BASE_URL HTTPS di server")
 	}
 	if strings.TrimSpace(key) == "" || strings.Contains(key, "*") {
 		key = p.APIKey

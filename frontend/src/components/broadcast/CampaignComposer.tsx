@@ -75,7 +75,7 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
   const { data: products = [] } = useProducts(agentId);
   const create = useCreateBroadcast(agentId);
   const createSchedule = useCreateSchedule(agentId);
-  const groupsQuery = useManagedGroups(agentId, open && scheduled && target === 'group');
+  const groupsQuery = useManagedGroups(agentId, open && target === 'group');
   const groups = groupsQuery.data || [];
   const rotation = useBroadcastRotation(agentId);
   const parsed = useMemo(() => broadcastRecipients(recipientsText), [recipientsText]);
@@ -109,6 +109,7 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
     return next;
   };
   const recipientErrors = () => {
+    if (target === 'group' && recipients.length > 200) return 'Pilih maksimal 200 grup.';
     if (recipients.length > 1000) return 'Maksimal 1.000 penerima per Blast.';
     const variableError = messageVariableError(message, recipients);
     if (variableError) return variableError;
@@ -154,11 +155,11 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
         id = (await createSchedule.mutateAsync(form)).data?.id || null;
         swalToast(`Jadwal tersimpan untuk ${recipients.length} ${target === 'group' ? 'grup' : 'penerima'}.`);
       } else {
-        if (!await swalConfirm(`Mulai Blast ke ${recipients.length} nomor?`, 'Pesan akan dikirim sesuai pratinjau. Kontak yang membalas STOP otomatis dilewati.')) return;
+        if (target === 'group' ? !await swalConfirm('Mulai Blast ke ' + recipients.length + ' grup?', 'Pesan masuk ke percakapan grup yang dipilih. Pastikan grup mengizinkan pesan ini.') : !await swalConfirm(`Mulai Blast ke ${recipients.length} nomor?`, 'Pesan akan dikirim sesuai pratinjau. Kontak yang membalas STOP otomatis dilewati.')) return;
         const result = await create.mutateAsync({
-        message, recipients, min_delay: minDelay, max_delay: maxDelay,
+        message, recipients, target_type: target, min_delay: minDelay, max_delay: maxDelay,
         rest_every: restEvery, rest_duration: restDuration, file, voice_note: voiceNote, audio_seconds: audioSeconds,
-        agent_ids: rotation.ids.length ? [agentId, ...rotation.ids] : undefined,
+        agent_ids: target === 'number' && rotation.ids.length ? [agentId, ...rotation.ids] : undefined,
         product_id: productId || undefined, safety: defaultBroadcastSafetyForm(),
       });
         id = result.data?.id || null;
@@ -220,22 +221,22 @@ export default function CampaignComposer({ agentId, seed, open, onClose, onStart
               <RecipientsIcon color="primary" sx={{ fontSize: 21 }} />
               <Typography component="h3" sx={{ fontWeight: 500, fontSize: 17 }}>Data penerima</Typography>
             </Stack>
-            {scheduled && <ToggleButtonGroup value={target} exclusive fullWidth size="small" aria-label="Tujuan pengiriman"
+            <ToggleButtonGroup value={target} exclusive fullWidth size="small" aria-label="Tujuan pengiriman"
               sx={{ borderRadius: '24px', '& button': { px: .5, minHeight: 40, fontSize: 13 },
                 '& button:first-of-type': { borderRadius: '24px 0 0 24px' }, '& button:last-of-type': { borderRadius: '0 24px 24px 0' },
                 '& .Mui-selected': { bgcolor: 'var(--workspace-selected) !important', color: 'var(--workspace-on-selected) !important' } }}
-              onChange={(_, value) => { if (value) { setTarget(value); setPreviewIndex(0); clearErrors(); } }}>
+              onChange={(_, value) => { if (value) { setTarget(value); if (value === 'group') { rotation.setIds([]); setLoadingRecipients(false); } setPreviewIndex(0); clearErrors(); } }}>
               <ToggleButton value="number">Nomor pribadi</ToggleButton><ToggleButton value="group">Grup WhatsApp</ToggleButton>
-            </ToggleButtonGroup>}
+            </ToggleButtonGroup>
             {target === 'number' ? <RecipientField agentId={agentId} value={recipientsText} onChange={value => { setRecipientsText(value); clearErrors(); }} error={errors.recipients} onLoadingChange={setLoadingRecipients} compact customVariables />
-              : <GroupRecipients groups={groups} selected={selectedGroups} onChange={value => { setSelectedGroups(value); clearErrors(); }} loading={groupsQuery.isPending} failed={groupsQuery.isError} onReload={() => void groupsQuery.refetch()} error={errors.recipients} />}
+              : <GroupRecipients agentId={agentId} groups={groups} selected={selectedGroups} onChange={value => { setSelectedGroups(value); clearErrors(); }} loading={groupsQuery.isPending} failed={groupsQuery.isError} onReload={() => void groupsQuery.refetch()} error={errors.recipients} />}
             <Accordion disableGutters elevation={0}>
               <AccordionSummary expandIcon={<ExpandMoreIcon />}>
                 <SettingsIcon sx={{ color: 'text.secondary', mr: 1.5, alignSelf: 'center', fontSize: 21 }} />
                 <Box><Typography variant="body2">Pengaturan pengiriman</Typography><Typography variant="caption" color="text.secondary">Jeda {minDelay}–{maxDelay} detik</Typography></Box></AccordionSummary>
               <AccordionDetails><Stack spacing={2}>
                 <DelayFields {...{ minDelay, maxDelay, restEvery, restDuration, setMinDelay, setMaxDelay, setRestEvery, setRestDuration }} error={delayError} onEditDelay={clearErrors} />
-                {!scheduled && <><Divider /><BroadcastRotationSettings rotation={rotation} /></>}
+                {!scheduled && target === 'number' && <><Divider /><BroadcastRotationSettings rotation={rotation} /></>}
               </Stack></AccordionDetails>
             </Accordion>
             {scheduled && <Stack spacing={1.75}>

@@ -7,6 +7,7 @@ import LockIcon from '@mui/icons-material/LockOutlined';
 import { useAIConfig } from '../useAIConfig';
 import { aiChanges, type AIConfig } from '../services/aiSettings';
 import PageHeader from './PageHeader';
+import { chatFields } from '../services/aiSettings';
 import AIProviderFields from './AIProviderFields';
 import AIVisionSettings from './AIVisionSettings';
 import AIKnowledgeSearch from './AIKnowledgeSearch';
@@ -29,14 +30,14 @@ export default function AISettingsPanel({ active }: { active: boolean }) {
       </Stack>}
   </Box>;
 
-  const deepSeek = draft.ai_provider === 'deepseek';
-  const key = deepSeek ? draft.deepseek_api_key : draft.api_key;
-  const model = deepSeek ? draft.deepseek_model : draft.api_model;
-  const current = deepSeek ? { ...draft, api_key: imageKey ?? saved.api_key } : draft;
+  const [keyField, modelField] = chatFields(draft.ai_provider);
+  const key = draft[keyField];
+  const model = draft[modelField];
+  const current = draft.ai_provider !== 'openrouter' ? { ...draft, api_key: imageKey ?? saved.api_key } : draft;
   const changes = aiChanges(saved, current, !usesDeepSeekVision(draft.ai_provider, draft.deepseek_model));
   const changed = (Object.keys(saved) as (keyof AIConfig)[]).some(name => current[name] !== saved[name]);
   const canSave = !!Object.keys(changes).length && !saving && (!changes.ai_provider || (!!key.trim() && !!model.trim()));
-  const savedModel = saved.ai_provider === 'deepseek' ? saved.deepseek_model : saved.api_model;
+  const savedModel = saved[chatFields(saved.ai_provider)[1]];
   const submit = async () => {
     if (canSave && await save(changes)) setImageKey(undefined);
   };

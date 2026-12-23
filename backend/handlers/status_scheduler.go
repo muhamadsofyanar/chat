@@ -132,7 +132,7 @@ func callStatusSender(ctx context.Context, s models.ScheduledStatus, send func(c
 			err = &services.StatusSendUncertainError{Err: fmt.Errorf("pengiriman terhenti")}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	if !time.Now().Before(startDeadline(s.RunAt, s.StartBy)) {
 		return services.ErrScheduleExpired

@@ -62,6 +62,32 @@ func InboxGroupAdmin(c *gin.Context) {
 	c.JSON(200, gin.H{"data": data})
 }
 
+func GroupDetails(c *gin.Context) {
+	id, ok := resolveAgent(c)
+	if !ok {
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 18*time.Second)
+	defer cancel()
+	info, err := services.WA(id).GroupRoster(ctx, c.Query("jid"))
+	if err != nil {
+		c.JSON(502, gin.H{"error": "Daftar anggota belum tersedia. Periksa koneksi dan keanggotaan grup."})
+		return
+	}
+	admin := false
+	for _, person := range info.Members {
+		if person.Self {
+			admin = person.Admin
+		}
+	}
+	permission := "allowed"
+	if info.Announce && !admin {
+		permission = "admin_only"
+	}
+	c.JSON(200, gin.H{"data": info.Members, "name": info.Name, "admin": admin, "permission": permission})
+}
+
 func InboxGroupIntro(c *gin.Context) {
 	id, ok := resolveAgent(c)
 	if !ok {

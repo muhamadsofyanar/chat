@@ -12,7 +12,7 @@ type ModelOption = { id: string; name: string };
 // Loading a catalog never changes the selected model or saved configuration.
 export default function AIModelSelect({ label, model, onModel, provider = 'openrouter', apiKey = '', kind = 'chat', enabled = true }: {
   label: string; model: string; onModel: (value: string) => void;
-  provider?: 'openrouter' | 'deepseek'; apiKey?: string; kind?: 'chat' | 'vision';
+  provider?: 'openrouter' | 'deepseek' | 'codingportal' | 'custom'; apiKey?: string; kind?: 'chat' | 'vision';
   enabled?: boolean;
 }) {
   const scope = useMemo(() => ({ provider, apiKey, kind, enabled }), [provider, apiKey, kind, enabled]);

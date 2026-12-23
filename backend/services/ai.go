@@ -193,8 +193,17 @@ func presetByKey(key string) aiPreset {
 
 // activePreset selects the saved chat provider; credentials never cross providers.
 func activePreset() aiPreset {
-	if ActiveAIProvider() == "deepseek" {
+	return presetForProvider(ActiveAIProvider())
+}
+
+func presetForProvider(provider string) aiPreset {
+	switch provider {
+	case "deepseek":
 		return deepSeekPreset()
+	case "codingportal":
+		return codingPortalPreset()
+	case "custom":
+		return customPreset()
 	}
 	return openRouterPreset()
 }

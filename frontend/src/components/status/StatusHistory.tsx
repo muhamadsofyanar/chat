@@ -13,9 +13,9 @@ import WhatsAppText from '../inbox/WhatsAppText';
 import { formatStatusDate } from './statusForm';
 
 type Props = { now: number; items: ScheduledStatus[]; loading: boolean; fetching: boolean; failed: boolean; connected: boolean; cancelling: boolean; onRefresh: () => void; onCancel: (item: ScheduledStatus) => void };
-const labels: Record<string, string> = { expired: 'Kedaluwarsa', scheduled: 'Terjadwal', running: 'Sedang dikirim', done: 'Terposting', failed: 'Gagal', cancelled: 'Dibatalkan', interrupted: 'Perlu diperiksa' };
+const labels: Record<string, string> = { expired: 'Kedaluwarsa', scheduled: 'Terjadwal', running: 'Sedang dikirim', done: 'Diterima WhatsApp', failed: 'Gagal', cancelled: 'Dibatalkan', interrupted: 'Perlu diperiksa' };
 const colors = { expired: 'warning', scheduled: 'warning', running: 'info', done: 'success', failed: 'error', cancelled: 'default', interrupted: 'warning' } as const;
-const filters = [{ value: 'all', label: 'Semua status' }, { value: 'queue', label: 'Antrean' }, { value: 'done', label: 'Terposting' }, { value: 'attention', label: 'Perlu perhatian' }, { value: 'expired', label: 'Kedaluwarsa' }, { value: 'cancelled', label: 'Dibatalkan' }];
+const filters = [{ value: 'all', label: 'Semua status' }, { value: 'queue', label: 'Antrean' }, { value: 'done', label: 'Diterima WhatsApp' }, { value: 'attention', label: 'Perlu perhatian' }, { value: 'expired', label: 'Kedaluwarsa' }, { value: 'cancelled', label: 'Dibatalkan' }];
 function matches(status: string, filter: string) { return filter === 'all' || (filter === 'queue' ? ['scheduled', 'running'].includes(status) : filter === 'attention' ? ['failed', 'interrupted', 'expired'].includes(status) : status === filter); }
 
 function HistoryRow({ item, now, connected, cancelling, onCancel }: { item: ScheduledStatus } & Pick<Props, 'now' | 'connected' | 'cancelling' | 'onCancel'>) {
@@ -33,8 +33,11 @@ function HistoryRow({ item, now, connected, cancelling, onCancel }: { item: Sche
           <WhatsAppText text={item.text || `${media} tanpa caption`} />
         </Box>
         {longText && <Button size="small" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} sx={{ px: 0, mt: .5 }}>{expanded ? 'Ringkas isi' : 'Lihat isi lengkap'}</Button>}
-        <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'text.secondary' }}>{item.status === 'done' ? `Terposting ${formatStatusDate(item.updated_at || item.run_at)}` : `Jadwal ${formatStatusDate(item.run_at)}`}</Typography>
+        <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'text.secondary' }}>{item.status === 'done' ? `Diterima WhatsApp ${formatStatusDate(item.updated_at || item.run_at)}` : `Jadwal ${formatStatusDate(item.run_at)}`}</Typography>
         <Collapse mountOnEnter unmountOnExit in={['failed', 'interrupted'].includes(item.status)}><Alert severity={item.status === 'interrupted' ? 'warning' : 'error'} sx={{ mt: 1.5 }}>{item.error || (item.status === 'interrupted' ? 'Periksa Status di WhatsApp sebelum membuat kiriman ulang.' : 'Pengiriman belum berhasil.')}</Alert></Collapse>
+        {item.status === 'interrupted' && <Typography variant="caption" component="p" sx={{mt: 1}}>
+          Periksa WhatsApp di HP → Pembaruan → Status saya. Aplikasi tidak mengirim ulang otomatis.
+        </Typography>}
         {item.status === 'scheduled' && item.start_by &&
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .5 }}>
             {due && !connected ? 'Menunggu WhatsApp hingga ' : 'Kirim sebelum '}{formatStatusDate(item.start_by)}

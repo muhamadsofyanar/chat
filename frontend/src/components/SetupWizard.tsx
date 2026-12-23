@@ -10,6 +10,7 @@ import MissingIcon from '@mui/icons-material/RadioButtonUncheckedRounded';
 import { useAIReadiness, useCreateAgent, useSaveAgent } from '../hooks';
 import type { Agent, KnowledgeItem } from '../types';
 import { swalToast } from '../services/swal';
+import { chatFields } from '../services/aiSettings';
 import { useAIConfig } from '../useAIConfig';
 import KnowledgeIndexAction from './knowledge/KnowledgeIndexAction';
 import type { SetupMaterial } from './knowledge/SetupKnowledge';
@@ -74,8 +75,9 @@ export default function SetupWizard(props: Props) {
   const published = knowledge.filter(item => knowledgeAvailable(item));
   const ready = !savingStep && connected && profileReady && checks.length > 0 && readiness.data?.ready && !readiness.isFetching && !readiness.isError;
   const aiProvider = aiConfig.ai_provider;
-  const aiKey = aiProvider === 'deepseek' ? aiConfig.deepseek_api_key : aiConfig.api_key;
-  const aiModel = aiProvider === 'deepseek' ? aiConfig.deepseek_model : aiConfig.api_model;
+  const [keyField, modelField] = chatFields(aiProvider);
+  const aiKey = aiConfig[keyField];
+  const aiModel = aiConfig[modelField];
   const changes = aiSaved ? aiChanges(aiSaved, aiConfig) : {};
   const aiConfigured = !!aiSaved && !!aiKey.trim() && !!aiModel.trim() && !Object.keys(changes).length;
 

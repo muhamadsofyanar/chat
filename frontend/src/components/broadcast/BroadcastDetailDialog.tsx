@@ -8,6 +8,8 @@ import {
 import { useTheme } from '@mui/material/styles';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
 import SearchIcon from '@mui/icons-material/SearchRounded';
+import api from '../../services/api';
+import { swalConfirm, swalToast } from '../../services/swal';
 import { useBroadcastDetail } from '../../hooks';
 import type { BroadcastDetailData } from '../../types';
 import BlastDialogHeader from './BlastDialogHeader';
@@ -76,7 +78,24 @@ function RecipientResults({ detail }: { detail: BroadcastDetailData }) {
   </Stack>;
 }
 
-function Results({ detail }: { detail: BroadcastDetailData }) {
+function Results({ detail, agentId }: { detail: BroadcastDetailData; agentId: number }) {
+  const [resultPreset, setResultPreset] = useState('');
+  const [presetSaving, setPresetSaving] = useState(false);
+  const saveResultPreset = async () => {
+    if (!detail || presetSaving || detail.broadcast.status !== 'done') return;
+    const groups = [...new Set(detail.recipients.filter(r => r.status === 'sent' && r.number.endsWith('@g.us')).map(r => r.number))];
+    const name = resultPreset.trim();
+    if (!name || !groups.length || groups.length > 200) return;
+    setPresetSaving(true);
+    try {
+      const path = `/agents/${agentId}/group-presets`;
+      const {data} = await api.get(path);
+      if (data.data.some((p: {name: string}) => p.name.toLowerCase() === name.toLowerCase()) && !await swalConfirm('Timpa preset?', 'Daftar grup preset ini akan diganti dengan hasil terkirim.')) return;
+      await api.put(path, {name, groups});
+      swalToast(`Preset disimpan (${groups.length} grup).`);
+      setResultPreset('');
+    } catch { swalToast('Preset gagal disimpan.', 'error'); } finally { setPresetSaving(false); }
+  };
   const b = detail.broadcast;
   const pause = protectionReason(b.pause_reason);
   return <>
@@ -89,6 +108,16 @@ function Results({ detail }: { detail: BroadcastDetailData }) {
       {!!b.uncertain && <Alert severity="warning" sx={{ mt: 1 }}>Pengiriman yang belum terkonfirmasi tidak akan diulang saat Blast dilanjutkan. Periksa chat penerima terlebih dahulu.</Alert>}
     </Box>
     <BroadcastQuarantineSummary rotation={detail.rotation} />
+    {detail.broadcast.target_type === 'group' && detail.broadcast.status === 'done' && detail.broadcast.sent > 0 && (
+      <Stack spacing={1} sx={{ my: 1.5 }}>
+        <Typography variant="subtitle2">Simpan grup terkirim sebagai preset</Typography>
+        <Typography variant="caption">Hanya grup berstatus terkirim. Izin dan persetujuan tetap harus diperiksa untuk pesan berikutnya.</Typography>
+        <Stack direction={{xs:'column', sm:'row'}} spacing={1}>
+          <TextField size="small" label="Nama preset baru atau lama" value={resultPreset} onChange={e => setResultPreset(e.target.value)} fullWidth />
+          <Button variant="outlined" disabled={presetSaving || !resultPreset.trim() || detail.broadcast.sent > 200} onClick={() => void saveResultPreset()}>Simpan ({detail.broadcast.sent})</Button>
+        </Stack>
+      </Stack>
+    )}
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(260px, 0.8fr) minmax(0, 1.2fr)' }, gap: 3, alignItems: 'start', mt: 2 }}>
       <Stack sx={{ gap: 1.5, minWidth: 0, overflowWrap: 'anywhere' }}>
         <Typography component="h3" sx={{ fontSize: 17, fontWeight: 500 }}>Konten Blast</Typography>
@@ -130,7 +159,7 @@ export default function BroadcastDetailDialog({ agentId, id, scheduled, onClose 
       closeLabel="Tutup detail Blast" onClose={onClose} />
     <DialogContent dividers sx={{ p: { xs: 2, sm: 3 }, borderBottom: 0 }}>
       {isError ? <Alert severity="error" action={<Button color="inherit" onClick={() => void refetch()}>Coba lagi</Button>}>Hasil Blast belum bisa dimuat.</Alert> :
-        detail ? <Results key={id} detail={detail} /> : <Box sx={{ textAlign: 'center', py: 3 }}><CircularProgress aria-label="Memuat hasil Blast" /></Box>}
+        detail ? <Results key={id} agentId={agentId} detail={detail} /> : <Box sx={{ textAlign: 'center', py: 3 }}><CircularProgress aria-label="Memuat hasil Blast" /></Box>}
     </DialogContent>
     <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 1.5 }}>
       <Button onClick={onClose}>Tutup</Button>

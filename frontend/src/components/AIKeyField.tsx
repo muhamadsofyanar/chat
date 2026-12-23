@@ -19,6 +19,13 @@ const providers = {
     create: 'Di API keys, pilih Create. Beri nama ChatLoop, lalu simpan.',
     prefix: 'sk-or-…',
   },
+  codingportal: {
+    name: 'Premium Portal',
+    url: 'https://ppe.premiumportal.id/dashboard/ai-gateway?tab=api-key',
+    signIn: 'Masuk ke Premium Portal dan buka AI Gateway.',
+    create: 'Buka API Key dan gunakan kunci untuk ChatLoop. Pilih Muat model lalu simpan.',
+    prefix: 'API key Premium Portal',
+  },
   deepseek: {
     name: 'DeepSeek',
     url: 'https://platform.deepseek.com/api_keys',

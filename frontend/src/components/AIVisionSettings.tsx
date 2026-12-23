@@ -44,7 +44,7 @@ export default function AIVisionSettings({ draft, saved, onModel, onKey }: Props
     </ButtonBase>
     <Collapse in={show} timeout={reduced ? 0 : 200} unmountOnExit>
       <Stack id="vision-fields" spacing={1.75} sx={{ pt: 2, pb: .5, px: .5 }}>
-        {draft.ai_provider === 'deepseek' && <AIKeyField provider="openrouter" value={draft.api_key} onChange={onKey} />}
+        {draft.ai_provider !== 'openrouter' && <AIKeyField provider="openrouter" value={draft.api_key} onChange={onKey} />}
         {visionReady ?
           <AIModelSelect label="Model gambar" kind="vision" apiKey={saved.api_key}
             model={draft.vision_model} onModel={onModel} /> :

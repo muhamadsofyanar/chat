@@ -5945,7 +5945,7 @@
           "Broadcast"
         ],
         "summary": "Buat broadcast",
-        "description": "Kirim pesan massal asinkron dengan jeda, istirahat, opt-out, dan rotasi nomor.\n\n- Gunakan Idempotency-Key yang sama saat mengulangi permintaan pembuatan broadcast yang sama.\n\n- Maksimal 1.000 penerima per request. Nomor kosong dan duplikat setelah normalisasi dibuang; total adalah jumlah penerima hasil normalisasi.\n\n- Endpoint ini membuat broadcast teks ke nomor pribadi. Pengiriman asinkron; pantau status dan hasil per penerima.\n\n- WhatsApp offline mengembalikan HTTP 400 pada endpoint ini.\n\n- agent_ids opsional dan hanya boleh berisi nomor lain milik akun yang sama serta sedang tersambung.",
+        "description": "Kirim pesan massal asinkron dengan jeda, istirahat, opt-out, dan rotasi nomor.\n\n- Gunakan Idempotency-Key yang sama saat mengulangi permintaan pembuatan broadcast yang sama.\n\n- Maksimal 1.000 penerima per request. Nomor kosong dan duplikat setelah normalisasi dibuang; total adalah jumlah penerima hasil normalisasi.\n\n- Untuk grup gunakan target_type group dengan maksimal 200 JID grup atau satu preset_name. Rotasi pengirim tidak berlaku untuk grup. Pengiriman asinkron; pantau status dan hasil per penerima.\n\n- WhatsApp offline mengembalikan HTTP 400 pada endpoint ini.\n\n- agent_ids opsional dan hanya boleh berisi nomor lain milik akun yang sama serta sedang tersambung.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -5965,8 +5965,7 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "message",
-                  "recipients"
+                  "message"
                 ],
                 "properties": {
                   "message": {
@@ -5987,7 +5986,7 @@
                         "number": {
                           "type": "string",
                           "pattern": "[0-9]",
-                          "description": "Nomor pribadi dengan kode negara, misalnya +65…, +81…, +62…, atau digit internasional. Awalan 00 diterima. Format lokal 0… dianggap Indonesia. Nomor berawalan 8 tidak otomatis ditambah 62. Hasil normalisasi 7–15 digit; bukan verifikasi terdaftar di WhatsApp.",
+                          "description": "Nomor pribadi dengan kode negara, misalnya +65…, +81…, +62…, atau digit internasional. Awalan 00 diterima. Format lokal 0… dianggap Indonesia. Nomor berawalan 8 tidak otomatis ditambah 62. Hasil normalisasi 7–15 digit; bukan verifikasi terdaftar di WhatsApp. Untuk grup, isi JID grup WhatsApp yang diikuti pengirim.",
                           "example": "6281234567890"
                         },
                         "name": {
@@ -6033,8 +6032,51 @@
                       "minimum": 0
                     },
                     "description": "Opsional: rotasi nomor tersambung milik akun yang sama. ID 0 dan duplikat diabaikan."
+                  },
+                  "target_type": {
+                    "type": "string",
+                    "enum": [
+                      "number",
+                      "group"
+                    ],
+                    "default": "number"
+                  },
+                  "preset_name": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "description": "Nama preset milik nomor pengirim. Gunakan target_type group tanpa recipients."
                   }
-                }
+                },
+                "oneOf": [
+                  {
+                    "required": [
+                      "recipients"
+                    ],
+                    "not": {
+                      "required": [
+                        "preset_name"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "target_type",
+                      "preset_name"
+                    ],
+                    "properties": {
+                      "target_type": {
+                        "enum": [
+                          "group"
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "recipients"
+                      ]
+                    }
+                  }
+                ]
               },
               "example": {
                 "message": "Halo {nama}, promo hari ini tersedia.",
@@ -11139,6 +11181,83 @@
             }
           }
         }
+      }
+    },
+    "/group-presets": {
+      "get": {
+        "operationId": "getGroupPresets",
+        "tags": [
+          "Grup"
+        ],
+        "summary": "Daftar preset grup",
+        "responses": {
+          "200": {
+            "description": "Berhasil"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putGroupPresets",
+        "tags": [
+          "Grup"
+        ],
+        "summary": "Simpan preset grup",
+        "responses": {
+          "200": {
+            "description": "Berhasil"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "groups"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "groups": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                      "type": "string",
+                      "pattern": "@g\\.us$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGroupPresets",
+        "tags": [
+          "Grup"
+        ],
+        "summary": "Hapus preset berdasarkan nama",
+        "responses": {
+          "200": {
+            "description": "Berhasil"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }

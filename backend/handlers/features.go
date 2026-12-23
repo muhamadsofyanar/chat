@@ -853,13 +853,14 @@ func InboxContacts(c *gin.Context) {
 		if isService && names[r.Sender] == "" {
 			names[r.Sender] = services.WhatsAppServiceName(r.Sender)
 		}
-		if isGroup && names[r.Sender] == "" {
-			if groupNames[r.Sender] != "" {
+		if isGroup {
+			if live := strings.TrimSpace(services.WA(id).GroupName(r.Sender)); live != "" {
+				names[r.Sender] = live
+			} else if names[r.Sender] == "" || names[r.Sender] == r.Sender || names[r.Sender] == "Grup WhatsApp" {
 				names[r.Sender] = groupNames[r.Sender]
-			} else if cachedName := services.WA(id).GroupName(r.Sender); cachedName != "" {
-				names[r.Sender] = cachedName
-			} else {
-				names[r.Sender] = "Grup WhatsApp"
+				if names[r.Sender] == "" {
+					names[r.Sender] = "Grup WhatsApp"
+				}
 			}
 		}
 		msg := strings.TrimSpace(r.LastMsg)

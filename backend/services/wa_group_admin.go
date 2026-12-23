@@ -165,6 +165,26 @@ func groupPerson(ctx context.Context, client *whatsmeow.Client, g *types.GroupIn
 	return person
 }
 
+// Read-only roster for an account that is a member, including non-admins.
+func (w *waInstance) GroupRoster(ctx context.Context, raw string) (GroupOverview, error) {
+	client, g, err := w.inboxMemberGroup(ctx, raw)
+	if err != nil {
+		return GroupOverview{}, err
+	}
+	w.rememberInboxGroup(g)
+	names, _ := w.CachedContactNames(ctx)
+	out := GroupOverview{Group: raw, Name: g.Name, Announce: g.IsAnnounce, Members: make([]GroupPerson, 0, len(g.Participants))}
+	for _, p := range g.Participants {
+		if ctx.Err() != nil {
+			return GroupOverview{}, ErrGroupUpdate
+		}
+		member := groupPerson(ctx, client, g, p, names)
+		member.ID = ""
+		out.Members = append(out.Members, member)
+	}
+	return out, nil
+}
+
 func (w *waInstance) InboxGroupEditor(ctx context.Context, raw, shortcut string) (GroupOverview, error) {
 	switch shortcut {
 	case "", "add", "topic", "photo":

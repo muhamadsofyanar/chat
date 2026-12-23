@@ -3820,7 +3820,7 @@ func (w *waInstance) GetGroups() ([]WAGroup, error) {
 		w.rememberInboxGroup(g)
 		names[g.JID.String()] = g.Name
 		out = append(out, WAGroup{
-			JID: g.JID.String(), Name: g.Name, Participants: len(g.Participants),
+			JID: g.JID.String(), Name: g.Name, Participants: max(g.ParticipantCount, len(g.Participants)),
 			BotIsAdmin: botIsAdminOf(client, g),
 		})
 	}
@@ -3913,7 +3913,7 @@ func (w *waInstance) CachedParticipantNames(ctx context.Context, participants []
 				if err != nil {
 					continue
 				}
-				for _, value := range []string{info.FullName, info.FirstName} {
+				for _, value := range []string{info.FullName, info.FirstName, info.BusinessName, info.PushName} {
 					if name = strings.TrimSpace(value); name != "" {
 						break
 					}

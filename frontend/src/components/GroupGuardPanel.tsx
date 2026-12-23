@@ -15,6 +15,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import TuneIcon from '@mui/icons-material/Tune';
 import EmptyState from './common/EmptyState';
+import GroupDetailsPanel from './inbox/GroupDetailsPanel';
 import GroupGuardConfigDialog from './group-guard/GroupGuardConfigDialog';
 import GroupModerationFeed from './group-guard/GroupModerationFeed';
 import { LoadingState, SummaryGrid } from './group-guard/GroupGuardShared';
@@ -24,7 +25,7 @@ import type { WAGroup } from '../types';
 
 const GroupAdminDialog = lazy(() => import('./inbox/GroupAdminDialog'));
 
-type GroupFilter = 'all' | 'active' | 'needs-admin';
+type GroupFilter = 'all' | 'active' | 'admin' | 'needs-admin';
 
 export default function GroupGuardPanel({ agentId }: { agentId: number }) {
   const [tab, setTab] = useState(0);
@@ -70,7 +71,7 @@ function GroupList({ agentId }: { agentId: number }) {
     const keyword = query.trim().toLowerCase();
     return groups
       .filter(group => !keyword || group.name.toLowerCase().includes(keyword) || group.jid.toLowerCase().includes(keyword))
-      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : !group.bot_is_admin))
+      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : filter === 'admin' ? group.bot_is_admin : !group.bot_is_admin))
       .sort((a, b) => Number(b.guard_enabled) - Number(a.guard_enabled) || a.name.localeCompare(b.name, 'id'));
   }, [filter, groups, query]);
 
@@ -140,6 +141,7 @@ function GroupList({ agentId }: { agentId: number }) {
           >
             <ToggleButton value="all">Semua</ToggleButton>
             <ToggleButton value="active">Aktif</ToggleButton>
+            <ToggleButton value="admin">Saya admin</ToggleButton>
             <ToggleButton value="needs-admin">Perlu admin</ToggleButton>
           </ToggleButtonGroup>
           <Tooltip title="Segarkan daftar grup">
@@ -202,6 +204,7 @@ function GroupList({ agentId }: { agentId: number }) {
                   </Typography>
                 </Box>
                 <Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 'auto' }, justifyContent: 'flex-end' }}>
+                  <GroupDetailsPanel compact agentId={agentId} jid={group.jid} />
                   {group.bot_is_admin && <Button size="small" onClick={() => setAdminGroup(group.jid)}>Kelola</Button>}
                   <Button size="small" variant={group.guard_enabled ? 'outlined' : 'contained'} startIcon={<TuneIcon />} onClick={() => setEditing(group)}>
                     {group.guard_enabled ? 'Atur' : 'Siapkan'}

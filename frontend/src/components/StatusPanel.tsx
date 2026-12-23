@@ -37,6 +37,8 @@ export default function StatusPanel({ agentId, connected = false }: { agentId: n
   const [now, setNow] = useState(Date.now);
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const [lastId, setLastId] = useState<number | null>(null);
+  const last = history.data?.find(item => item.id === lastId);
   const submitGuard = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const content = statusText(text, link);
@@ -85,7 +87,8 @@ export default function StatusPanel({ agentId, connected = false }: { agentId: n
         payload.append('run_at', iso);
         payload.append('late_minutes', String(lateMinutes));
       }
-      await create.mutateAsync(payload);
+      const result = await create.mutateAsync(payload);
+      setLastId(result?.data?.id ?? null);
       setText(''); setLink(''); clearFile();
       swalToast(mode === 'now' ? 'Status masuk antrean. Pantau hasilnya di riwayat.' : 'Jadwal status tersimpan.');
     } catch (failure) {
@@ -99,6 +102,12 @@ export default function StatusPanel({ agentId, connected = false }: { agentId: n
   };
 
   return <Box>
+    {last && <Alert sx={{mb: 2}} severity={last.status === 'done' ? 'success' :
+      last.status === 'failed' || last.status === 'expired' ? 'error' : last.status === 'interrupted' ? 'warning' : 'info'}>
+      Status #{last.id} · {last.error || (last.status === 'done' ? 'Diterima WhatsApp. Periksa tampilan di HP.' :
+        last.status === 'running' ? 'Menunggu konfirmasi WhatsApp. Jangan kirim ulang.' :
+        last.status === 'scheduled' ? 'Terjadwal atau menunggu giliran.' : 'Periksa riwayat di bawah.')}
+    </Alert>}
     <PageHeader title="Status / Story" subtitle="Siapkan status, atur waktu tayang, dan pantau hasil pengirimannya." />
     <Paper variant="outlined" sx={{ mb: 3, overflow: 'hidden' }}>
       <Box sx={{ px: { xs: 2, sm: 3 }, py: 2, borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.paper' }}>

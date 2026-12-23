@@ -146,6 +146,7 @@ import { AddInboxTemplate } from './inbox/InboxTemplates';
 import { useGroupMentions } from './inbox/useGroupMentions';
 import { displayMentions } from './inbox/groupMentions';
 import type { GroupIntro, GroupShortcut } from './inbox/groupTools';
+import GroupDetailsPanel from './inbox/GroupDetailsPanel';
 import GroupIntroCard, { type GroupIntroProps } from './inbox/GroupIntroCard';
 import { editMentionDraft, mentionPayload, type MentionDraft } from './inbox/groupMentions';
 import { useTemplateShortcuts } from './inbox/useTemplateShortcuts';
@@ -3390,7 +3391,9 @@ export default function InboxPanel({
     () => contacts?.find((ct) => ct.sender === sender),
     [contacts, sender],
   );
-  const selectedName = selectedContact?.name || (newContact?.number === sender ? newContact.name : undefined);
+  const groupState = useInboxInfo<GroupIntro>(agentId, 'group-intro', { group: sender }, senderIsGroup && chatVisible && whatsappConnected);
+  const group = senderIsGroup && groupState.data?.group === sender ? groupState.data : undefined;
+  const selectedName = group?.name || selectedContact?.name || (newContact?.number === sender ? newContact.name : undefined);
   const selectedInitial = contactInitial(selectedName);
   const [peerAction, setPeerAction] = useState<PeerAction | null>(null);
   const { marks: ignoredNumbers, setMany: ignoreNumbers } = useInboxMarks(preferenceScope, 'ignored');
@@ -3400,9 +3403,6 @@ export default function InboxPanel({
   const blocked = !!peer?.blocked;
   const typingLabel = useSyncExternalStore(typing.subscribe, () => typing.label(sender));
   const customerTyping = !!typingLabel && !blocked && !senderIsReadOnly;
-  // Also check access on long conversations whose introductory card is off screen.
-  const groupState = useInboxInfo<GroupIntro>(agentId, 'group-intro', { group: sender }, senderIsGroup && chatVisible && whatsappConnected);
-  const group = senderIsGroup && groupState.data?.group === sender ? groupState.data : undefined;
   const groupBlocked = group?.send_blocked || '';
   const sendUnavailable = blocked ? 'Nomor diblokir di WhatsApp.' : whatsappConnected ? groupBlocked : connectionDescription(waStatus);
   const showCalls = canManageInbox ? () => setCallsOpen(true) : undefined;
@@ -5168,10 +5168,13 @@ export default function InboxPanel({
                 {selectedName || (senderIsGroup ? 'Grup WhatsApp' : `+${sender}`)}
               </Typography>
               <Typography sx={{ fontSize: 15, color: WA.meta, mt: 0.35 }}>
-                {senderIsGroup ? 'Percakapan grup' : `+${sender.replace(/^\+/, '')}`}
+                {senderIsGroup ? (group?.count ? group.count + ' anggota' : 'Percakapan grup') : `+${sender.replace(/^\+/, '')}`}
               </Typography>
             </Box>
 
+            {senderIsGroup && canManageInbox && whatsappConnected && !group?.left && (
+              <GroupDetailsPanel key={agentId + sender} agentId={agentId} jid={sender} onChat={number => openNewChat(number)} />
+            )}
             <Button onClick={() => setContactSidePanel('media')} endIcon={<ChevronRightIcon />}
               sx={{ mx: 1.5, mt: 1.5, px: 2, py: 1.5, minHeight: 52, justifyContent: 'space-between', color: WA.text, bgcolor: WA.panel,
                 textTransform: 'none', border: '1px solid', borderColor: WA.border, borderRadius: '8px', '&:hover': { bgcolor: WA.listHover } }}>

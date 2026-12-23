@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"strings"
@@ -25,7 +26,16 @@ var ErrScheduleExpired = errors.New("batas waktu pengiriman terlewat")
 type StatusSendUncertainError struct{ Err error }
 
 func (e *StatusSendUncertainError) Error() string {
-	return "hasil pengiriman belum dapat dipastikan; periksa Status WhatsApp sebelum mengirim ulang"
+	reason := "Konfirmasi WhatsApp belum diterima"
+	switch {
+	case errors.Is(e.Err, whatsmeow.ErrMessageTimedOut), errors.Is(e.Err, context.DeadlineExceeded):
+		reason = "Batas waktu konfirmasi WhatsApp habis"
+	case errors.Is(e.Err, context.Canceled):
+		reason = "Proses berhenti saat menunggu konfirmasi"
+	case errors.Is(e.Err, whatsmeow.ErrNotConnected), errors.Is(e.Err, io.EOF):
+		reason = "Koneksi WhatsApp terputus saat pengiriman"
+	}
+	return reason + ". Periksa Status Saya di HP sebelum mengirim ulang."
 }
 func (e *StatusSendUncertainError) Unwrap() error { return e.Err }
 
@@ -50,7 +60,7 @@ func (w *waInstance) PostStatusBefore(ctx context.Context, text, mimetype string
 	if client == nil {
 		return fmt.Errorf("WhatsApp belum tersambung")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	return postStatusBefore(ctx, client, text, mimetype, media, deadline)
 }
@@ -130,11 +140,34 @@ func postStatusBefore(ctx context.Context, client statusWAClient, text, mimetype
 	if !deadline.IsZero() && !time.Now().Before(deadline) {
 		return ErrScheduleExpired
 	}
-	_, err := client.SendMessage(ctx, types.StatusBroadcastJID, msg)
-	if err != nil {
+	// Audience lookup and device encryption happen before the acknowledgement timer.
+	_, err := client.SendMessage(ctx, types.StatusBroadcastJID, msg, whatsmeow.SendRequestExtra{Timeout: 120 * time.Second})
+	return classifyStoryResult(err)
+}
+
+// Only failures confirmed before dispatch or rejected by the server are definite.
+// Never retry a send without an acknowledgement or expose raw participant data.
+func classifyStoryResult(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case strings.HasPrefix(err.Error(), "failed to get broadcast list members:"):
+		if strings.Contains(err.Error(), "failed to get status privacy") {
+			return errors.New("Privasi status belum terbaca. Periksa pengaturan privasi Status di HP dan koneksi perangkat.")
+		}
+		return errors.New("Daftar penerima status belum terbaca. Periksa sinkronisasi kontak WhatsApp.")
+	case errors.Is(err, whatsmeow.ErrNotLoggedIn):
+		return errors.New("Perangkat belum masuk ke WhatsApp. Periksa koneksi nomor.")
+	case errors.Is(err, whatsmeow.ErrServerReturnedError):
+		code := regexp.MustCompile("server returned error ([0-9]{3,5})$").FindStringSubmatch(err.Error())
+		if len(code) == 2 {
+			return fmt.Errorf("WhatsApp menolak status (kode %s). Periksa kesehatan nomor dan privasi Status di HP.", code[1])
+		}
+		return errors.New("WhatsApp menolak status. Periksa kesehatan nomor di HP.")
+	default:
 		return &StatusSendUncertainError{Err: err}
 	}
-	return nil
 }
 
 var statusLinkPattern = regexp.MustCompile(`(?i)https?://[^\s<>]+`)

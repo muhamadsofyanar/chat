@@ -107,6 +107,28 @@ func classifyBroadcastSendError(err error) (broadcastSendErrorAction, int) {
 }
 
 // CreateBroadcast membuat kampanye broadcast (multipart: bisa dengan lampiran) & menjalankannya di background.
+func verifiedGroupRecipients(input []broadcastGuardRecipient, groups []services.WAGroup) ([]broadcastGuardRecipient, error) {
+	joined := make(map[string]string, len(groups))
+	for _, g := range groups {
+		joined[g.JID] = g.Name
+	}
+	seen := make(map[string]bool)
+	var accepted []broadcastGuardRecipient
+	for _, r := range input {
+		jid := strings.TrimSpace(r.Number)
+		name, found := joined[jid]
+		if !found || !services.IsGroupJID(jid) || len(jid) > 64 {
+			return nil, fmt.Errorf("grup tidak tersedia untuk nomor ini, perbarui pilihan grup")
+		}
+		if !seen[jid] {
+			r.Number, r.Name = jid, name
+			accepted = append(accepted, r)
+			seen[jid] = true
+		}
+	}
+	return accepted, nil
+}
+
 func CreateBroadcast(c *gin.Context) {
 	id, ok := resolveAgent(c)
 	if !ok {
@@ -226,23 +248,10 @@ func CreateBroadcast(c *gin.Context) {
 			c.JSON(502, gin.H{"error": "Gagal memeriksa keanggotaan grup. Muat ulang daftar grup."})
 			return
 		}
-		joined := make(map[string]string, len(groups))
-		for _, g := range groups {
-			joined[g.JID] = g.Name
-		}
-		seen := make(map[string]bool)
-		for _, r := range reqRecipients {
-			jid := strings.TrimSpace(r.Number)
-			name, found := joined[jid]
-			if !found || !services.IsGroupJID(jid) {
-				c.JSON(400, gin.H{"error": "Grup tidak tersedia untuk nomor ini. Perbarui pilihan grup."})
-				return
-			}
-			if !seen[jid] {
-				r.Number, r.Name = jid, name
-				guardRecipients = append(guardRecipients, r)
-				seen[jid] = true
-			}
+		guardRecipients, err = verifiedGroupRecipients(reqRecipients, groups)
+		if err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
 		}
 	} else {
 		for _, r := range reqRecipients {

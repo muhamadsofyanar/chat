@@ -15,6 +15,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import ShieldIcon from '@mui/icons-material/ShieldOutlined';
 import TuneIcon from '@mui/icons-material/Tune';
 import EmptyState from './common/EmptyState';
+import GroupDetailsPanel from './inbox/GroupDetailsPanel';
 import GroupGuardConfigDialog from './group-guard/GroupGuardConfigDialog';
 import GroupModerationFeed from './group-guard/GroupModerationFeed';
 import { LoadingState, SummaryGrid } from './group-guard/GroupGuardShared';
@@ -202,6 +203,7 @@ function GroupList({ agentId }: { agentId: number }) {
                   </Typography>
                 </Box>
                 <Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 'auto' }, justifyContent: 'flex-end' }}>
+                  <GroupDetailsPanel compact agentId={agentId} jid={group.jid} />
                   {group.bot_is_admin && <Button size="small" onClick={() => setAdminGroup(group.jid)}>Kelola</Button>}
                   <Button size="small" variant={group.guard_enabled ? 'outlined' : 'contained'} startIcon={<TuneIcon />} onClick={() => setEditing(group)}>
                     {group.guard_enabled ? 'Atur' : 'Siapkan'}

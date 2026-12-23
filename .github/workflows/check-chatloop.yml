@@ -20,6 +20,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+          node tests/restore-ai.mjs
       - uses: actions/setup-go@v5
         if: always()
         with:
@@ -29,3 +30,12 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go build -trimpath -buildvcs=false -o /tmp/chatloop ./backend
+      - name: Verify group targets and status outcomes offline
+        env:
+          CGO_ENABLED: "0"
+          GIN_MODE: release
+        run: |
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          for dir in services handlers; do
+            (cd backend/$dir && go test -trimpath -buildvcs=false $(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -print) restore_*_test.go)
+          done

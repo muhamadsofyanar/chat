@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { Alert, Box, Button, Checkbox, CircularProgress, InputAdornment, List, ListItemButton, ListItemText, Stack, TextField, Typography } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
+import GroupDetailsPanel from '../inbox/GroupDetailsPanel';
 import api from '../../services/api';
 import { useQuery } from '@tanstack/react-query';
 import { swalConfirm } from '../../services/swal';
@@ -74,10 +75,13 @@ export default function GroupRecipients({ agentId, groups, selected, onChange, l
       : failed ? <Alert severity="error" action={<Button color="inherit" onClick={onReload}>Coba lagi</Button>}>Grup belum bisa dimuat. Pastikan WhatsApp terhubung.</Alert>
         : !filtered.length ? <Typography color="text.secondary" variant="body2" sx={{ py: 3, textAlign: 'center' }}>{groups.length ? 'Grup tidak ditemukan.' : 'Belum ada grup.'}</Typography>
           : <List disablePadding sx={{ maxHeight: 300, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
-            {filtered.map(group => <ListItemButton key={group.jid} onClick={() => onChange(selected.includes(group.jid) ? selected.filter(id => id !== group.jid) : [...selected, group.jid])}>
+            {filtered.map(group => <Stack key={group.jid} direction="row" alignItems="center">
+              <ListItemButton sx={{minWidth: 0}} onClick={() => onChange(selected.includes(group.jid) ? selected.filter(id => id !== group.jid) : [...selected, group.jid])}>
               <Checkbox edge="start" checked={selected.includes(group.jid)} tabIndex={-1} slotProps={{ input: { 'aria-label': `Pilih grup ${group.name || group.jid}` } }} />
               <ListItemText primary={group.name || group.jid} secondary={`${group.participants} anggota`} slotProps={{ primary: { noWrap: true } }} />
-            </ListItemButton>)}
+            </ListItemButton>
+              <GroupDetailsPanel compact agentId={agentId} jid={group.jid} />
+            </Stack>)}
           </List>}
     <Typography variant="caption" color={error ? 'error' : 'text.secondary'}>{error || `${selected.length} grup dipilih`}</Typography>
   </Stack>;

@@ -37,5 +37,5 @@ jobs:
         run: |
           export JWT_SECRET="$(openssl rand -hex 32)"
           for dir in services handlers; do
-            (cd backend/$dir && go test -trimpath -buildvcs=false $(find . -maxdepth 1 -name '*.go' ! -name '*_test.go' -print) restore_*_test.go)
+            (cd backend/$dir && go test -trimpath -buildvcs=false $(go list -f '{{join .GoFiles " "}}' .) restore_*_test.go)
           done

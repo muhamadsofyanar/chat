@@ -25,7 +25,7 @@ import type { WAGroup } from '../types';
 
 const GroupAdminDialog = lazy(() => import('./inbox/GroupAdminDialog'));
 
-type GroupFilter = 'all' | 'active' | 'needs-admin';
+type GroupFilter = 'all' | 'active' | 'admin' | 'needs-admin';
 
 export default function GroupGuardPanel({ agentId }: { agentId: number }) {
   const [tab, setTab] = useState(0);
@@ -71,7 +71,7 @@ function GroupList({ agentId }: { agentId: number }) {
     const keyword = query.trim().toLowerCase();
     return groups
       .filter(group => !keyword || group.name.toLowerCase().includes(keyword) || group.jid.toLowerCase().includes(keyword))
-      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : !group.bot_is_admin))
+      .filter(group => filter === 'all' || (filter === 'active' ? group.guard_enabled : filter === 'admin' ? group.bot_is_admin : !group.bot_is_admin))
       .sort((a, b) => Number(b.guard_enabled) - Number(a.guard_enabled) || a.name.localeCompare(b.name, 'id'));
   }, [filter, groups, query]);
 
@@ -141,6 +141,7 @@ function GroupList({ agentId }: { agentId: number }) {
           >
             <ToggleButton value="all">Semua</ToggleButton>
             <ToggleButton value="active">Aktif</ToggleButton>
+            <ToggleButton value="admin">Saya admin</ToggleButton>
             <ToggleButton value="needs-admin">Perlu admin</ToggleButton>
           </ToggleButtonGroup>
           <Tooltip title="Segarkan daftar grup">

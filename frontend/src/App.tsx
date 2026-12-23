@@ -19,8 +19,8 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   return (
-    <ThemeModeProvider>
-      <BrowserRouter>
+    <BrowserRouter>
+      <ThemeModeProvider>
         <Routes>
           <Route path="/" element={<Navigate to="/login" replace />} />
           <Route path="/login" element={<Login />} />
@@ -33,7 +33,7 @@ export default function App() {
 
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
-      </BrowserRouter>
-    </ThemeModeProvider>
+      </ThemeModeProvider>
+    </BrowserRouter>
   );
 }
